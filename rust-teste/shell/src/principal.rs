@@ -730,6 +730,18 @@ unsafe fn conserta_nvidia(top: HWND) {
     }
     let _ = EnumChildWindows(top, Some(filho), LPARAM(0));
 }
+/// o Win soltou numa janela nossa em foco (a mesa), que o gancho do teclado não vê: se o Raw Input viu o Win sozinho
+/// (sem outra tecla no meio, como no Win+E), faz a ação do Win
+pub fn win_sozinha_fora_do_gancho() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(60)); // o Raw Input do soltar chega na outra thread
+        let t = ULTIMO_WIN.load(Ordering::Relaxed);
+        if t != 0 && unsafe { GetTickCount() }.wrapping_sub(t) < 500 && !PAINEL_NO_WIN.load(Ordering::Relaxed) {
+            ULTIMO_WIN.store(0, Ordering::Relaxed);
+            dispara_acao(crate::teclas::win_sozinha());
+        }
+    });
+}
 unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj != 0 || h.0.is_null() {
         return;
@@ -758,14 +770,25 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, Some(&mut pid));
     let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-    if !(exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe")) {
+    if !(crate::spotlight::e_iniciar_windows(&exe)) {
         return;
     }
     ULTIMO_WIN.store(0, Ordering::Relaxed);
     log_fora("teclado: o Iniciar/Pesquisa do Windows abriu com o Win; fechado".into());
     crate::spotlight::fecha_iniciar_windows();
     if !PAINEL_NO_WIN.load(Ordering::Relaxed) && !crate::launchpad::is_open() && !crate::spotlight::is_open() {
-        dispara_acao(crate::teclas::win_sozinha());
+        // só depois que o Iniciar sair da frente: aberto antes, o Launchpad perdia o foco para ele e fechava na hora
+        std::thread::spawn(|| {
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+                if !crate::spotlight::e_iniciar_windows(&crate::apps::exe_of_pid(pid).to_lowercase()) {
+                    break;
+                }
+            }
+            dispara_acao(crate::teclas::win_sozinha());
+        });
     }
 }
 unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {

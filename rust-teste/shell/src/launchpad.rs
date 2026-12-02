@@ -1102,7 +1102,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(to, Some(&mut pid));
                     let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-                    if exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe") {
+                    if crate::spotlight::e_iniciar_windows(&exe) {
                         log!("launchpad: o Win foi ao Windows com o Launchpad aberto; fechando o Iniciar também");
                         crate::spotlight::fecha_iniciar_windows();
                     }

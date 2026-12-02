@@ -2761,6 +2761,19 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             }
             return LRESULT(0);
         }
+        // a tecla Windows com a mesa em foco (um clique nela): o Windows entrega a tecla a esta janela e o gancho do teclado
+        // não a vê, então o Iniciar do Windows abria (como no Launchpad/Spotlight). A tecla muda no descer faz o Windows não
+        // abrir o Iniciar ao soltar; sozinha, a ação do Win (Launchpad) é feita no soltar
+        WM_KEYDOWN if wp.0 == VK_LWIN.0 as usize || wp.0 == VK_RWIN.0 as usize => {
+            if l.0 & (1 << 30) == 0 {
+                crate::shell::win_no_painel(wp.0 as u16);
+            }
+            return LRESULT(0);
+        }
+        WM_KEYUP if wp.0 == VK_LWIN.0 as usize || wp.0 == VK_RWIN.0 as usize => {
+            crate::principal::win_sozinha_fora_do_gancho();
+            return LRESULT(0);
+        }
         WM_KEYDOWN => {
             if !is_primary {
                 return LRESULT(0);

@@ -3721,7 +3721,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     }
                     // o Iniciar/Pesquisa do Windows na frente (um Win que o gancho não viu): fecha os dois na hora
                     let exe = if pid != 0 { crate::apps::exe_of_pid(pid).to_lowercase() } else { String::new() };
-                    if exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe") {
+                    if crate::spotlight::e_iniciar_windows(&exe) {
                         log!("spotlight: o Iniciar/Pesquisa do Windows abriu por cima do Spotlight; fechando os dois");
                         fecha_iniciar_windows();
                         close(false);
@@ -4207,7 +4207,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(to, Some(&mut pid));
                 let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-                if st.open && (exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe")) {
+                if st.open && (crate::spotlight::e_iniciar_windows(&exe)) {
                     log!("spotlight: o Win foi ao Windows ({}) com o Spotlight aberto; fechando os dois", exe.rsplit('\\').next().unwrap_or(""));
                     fecha_iniciar_windows();
                     close(false);
@@ -4230,6 +4230,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
     }
     DefWindowProcW(h, m, w, l)
 }
+/// o Iniciar/Pesquisa do Windows pelo nome do programa: no Windows 11 é o searchhost, no 10 é o searchapp (a Pesquisa que o Win abre)
+pub fn e_iniciar_windows(exe: &str) -> bool {
+    exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe") || exe.ends_with("searchapp.exe")
+}
 /// fecha o Iniciar/Pesquisa do Windows que um Win não visto pelo gancho abriu por cima do nosso painel: Esc enquanto ele
 /// estiver na frente (o 1º Esc às vezes chega antes de ele aceitar teclas), por até ~1,5 s
 pub fn fecha_iniciar_windows() {
@@ -4238,7 +4242,7 @@ pub fn fecha_iniciar_windows() {
             let mut pid = 0u32;
             GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
             let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-            exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe")
+            crate::spotlight::e_iniciar_windows(&exe)
         };
         let mut fora = 0;
         for _ in 0..15 {
