@@ -65,6 +65,8 @@ const T_ANIM: usize = 2;
 const WM_QUADRO: u32 = WM_APP + 77;
 static RELOGIO: AtomicBool = AtomicBool::new(false);
 static QUADRO_PENDENTE: AtomicBool = AtomicBool::new(false);
+// o último passo da animação de rolagem (T_ANIM), para medir o tempo real entre quadros
+thread_local!(static ANIM_ULT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
 fn liga_relogio(h: HWND) {
     if RELOGIO.swap(true, Ordering::SeqCst) {
         return;
@@ -3027,10 +3029,21 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_MOUSEWHEEL => {
                 let p_ = app2d::screen_to_client(h, l);
-                let d = -app2d::wheel_delta(w_) / 120.0 * 48.0;
+                // a rolagem do Windows (3 linhas por dente, por padrão) a ~40 pt por linha; eram 48 pt por dente, quase nada
+                let linhas = {
+                    let mut n = 3u32;
+                    let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut n as *mut u32 as *mut c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+                    if n == 0 || n > 20 { 3.0 } else { n as f32 }
+                };
+                let d = -app2d::wheel_delta(w_) / 120.0 * linhas * 40.0;
                 if (p_.x as f32 / s) < a().m.side_w {
                     a().side_scroll = (a().side_scroll + d).clamp(0.0, side_max_scroll());
                 } else {
+                    if a().scroll == a().scroll_target {
+                        // parada: o relógio da animação recomeça daqui (o último quadro era de muito antes e o
+                        // primeiro passo pulava quase tudo de uma vez, e a rolagem parecia travar)
+                        ANIM_ULT.with(|u| u.set(None));
+                    }
                     a().scroll_target = (a().scroll_target + d).clamp(0.0, max_scroll());
                     a().barra_ate = GetTickCount() + 900;
                     SetTimer(h, T_BARRA, 950, None);
@@ -3074,9 +3087,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         // passo pelo tempo real
                         // relógio fino (o GetTickCount anda de 15,6 em 15,6 ms: com um passo por quadro a 144 Hz, o
                         // tempo vinha 0 ou 16 e a rolagem andava aos saltos)
-                        thread_local!(static ULT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
                         let agora = std::time::Instant::now();
-                        let dt = ULT.with(|u| u.replace(Some(agora))).map(|t| agora.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(15.0).clamp(1.0, 60.0);
+                        let dt = ANIM_ULT.with(|u| u.replace(Some(agora))).map(|t| agora.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(15.0).clamp(1.0, 60.0);
                         let diff = a().scroll_target - a().scroll;
                         if diff.abs() < 0.5 {
                             a().scroll = a().scroll_target;
