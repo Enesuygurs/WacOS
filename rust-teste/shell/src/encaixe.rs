@@ -305,6 +305,18 @@ unsafe extern "system" fn timer_proc(_: HWND, _: u32, _: usize, _: u32) {
         hide();
     }
 }
+/// a última janela arrastada pela barra de título (não redimensionada)
+static ULTIMO_ARRASTO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// a janela foi solta numa zona de encaixe (borda, canto, barra de menus): os limites não a puxam de volta para a área.
+/// Os dois agem no fim do arrasto; os limites deslizavam a janela para baixo da barra por cima do "preencher" e ela
+/// ficava onde estava
+pub fn vai_encaixar(h: HWND) -> bool {
+    if h.0 as isize != ULTIMO_ARRASTO.load(std::sync::atomic::Ordering::Relaxed) || !enabled() || !candidate(h) {
+        return false;
+    }
+    let mut t = RECT::default();
+    target(h, &mut t) != 0
+}
 fn candidate(h: HWND) -> bool {
     unsafe {
         if h.0.is_null() || GetAncestor(h, GA_ROOT) != h || shell::nossa(h) || apps::is_shell_window(h) {
@@ -337,6 +349,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
             return;
         }
         st.drag = h;
+        ULTIMO_ARRASTO.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
         let _ = GetWindowRect(h, &mut st.start);
         hide();
         st.timer = SetTimer(None, 0, 15, Some(timer_proc));
@@ -359,8 +372,10 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
         let _ = GetWindowRect(d, &mut now);
         let has_dll = !GetPropW(d, w!("MacJanela")).is_invalid();
         let (sw, sh) = (st.start.right - st.start.left, st.start.bottom - st.start.top);
-        if !has_dll && (now.right - now.left != sw || now.bottom - now.top != sh) {
-            return; // redimensionou
+        // redimensionou? Só a largura conta: solta acima do topo da tela, o Windows puxa a janela para baixo e corta
+        // alguns px da altura (500 -> 477), e com a altura na conta o "preencher" nunca valia sem a DLL
+        if !has_dll && now.right - now.left != sw {
+            return;
         }
         if k != 0 {
             if k == 2 && !has_dll {
