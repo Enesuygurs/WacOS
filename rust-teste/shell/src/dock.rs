@@ -2116,7 +2116,11 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
         if it.kind == Kind::Sep {
             br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.18) });
             let (h, cy) = (tile * 0.93, (bg.top + bg.bottom) / 2.0);
+            // sem suavização: o centro de cada divisória cai numa fração de pixel diferente, e com a suavização uma
+            // saía nítida e a outra borrada em dois pixels mais claros (pareciam linhas diferentes)
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             rt.DrawLine(pt(it.cx, cy - h / 2.0), pt(it.cx, cy + h / 2.0), &br, 1.0, None);
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             continue;
         }
         if st.dragging && i as i32 == st.press && it.kind == Kind::App {
