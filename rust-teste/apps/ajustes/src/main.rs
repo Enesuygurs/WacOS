@@ -1013,6 +1013,9 @@ fn update_side_visible() {
 
 // ================= Layout do conteúdo
 fn row_height(r: &Row, w_: f32) -> f32 {
+    if r.nota {
+        return (9.0 + text_height(&r.label, &a().f.small, w_ - 20.0) + 11.0).max(38.0);
+    }
     if r.kind == Kind::Custom || r.height > 0.0 {
         return r.height;
     }
@@ -1029,14 +1032,22 @@ fn row_height(r: &Row, w_: f32) -> f32 {
         h += 14.0; // espaço para a marca "Padrão" embaixo do trilho
     }
     if !r.detail.is_empty() {
-        let tw = w_ - 20.0 - if r.icon != 0 { 34.0 } else { 0.0 } - match r.kind {
-            Kind::Toggle => 50.0,
-            Kind::Button => 120.0,
-            _ => 0.0,
-        };
-        h = h.max(12.0 + 17.0 + text_height(&r.detail, &a().f.small, tw) + 9.0);
+        let (topo, reserva) = detail_box(r);
+        let tw = w_ - 20.0 - if r.icon != 0 { 32.0 } else { 0.0 } - reserva;
+        h = h.max(topo + text_height(&r.detail, &a().f.small, tw) + 12.0);
     }
     h
+}
+/// a explicação embaixo do rótulo: onde começa (pt do topo da linha) e quanto da direita fica para o controle. A mesma
+/// conta na altura e no desenho: antes a altura media numa largura e o desenho quebrava noutra (mais estreita, a do
+/// valor do menu), e o texto passava do fundo da linha. Com controle baixo (botão, chave) o texto fica ao lado dele;
+/// com menu, valor ou link, usa a largura toda, logo abaixo do controle
+fn detail_box(r: &Row) -> (f32, f32) {
+    match r.kind {
+        Kind::Toggle => (29.0, if a().tahoe { 50.0 } else { 40.0 }),
+        Kind::Button => (29.0, button_rect(&r.button, 0.0, 0.0).right - button_rect(&r.button, 0.0, 0.0).left + 10.0),
+        _ => (35.0, 0.0),
+    }
 }
 fn header_height(g: &Group, w_: f32) -> f32 {
     if g.title.is_empty() && g.subtitle.is_empty() {
@@ -1475,9 +1486,11 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
         } else {
             text(c, &r.label, rf(x, rr_.top + 10.0, right.max(x + 40.0), rr_.top + 28.0), &body, tx);
             let small = a().f.small.clone();
-            let h = text_height(&r.detail, &small, right - x);
+            let (topo, reserva) = detail_box(r);
+            let dr = rr_.right - 10.0 - reserva;
+            let h = text_height(&r.detail, &small, dr - x);
             let _ = small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            text(c, &r.detail, rf(x, rr_.top + 29.0, right, rr_.top + 29.0 + h + 2.0), &small, tx2);
+            text(c, &r.detail, rf(x, rr_.top + topo, dr, rr_.top + topo + h + 2.0), &small, tx2);
             let _ = small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
     }

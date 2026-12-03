@@ -105,7 +105,9 @@ pub fn note(t: &str) -> Row {
     let t = t.to_string();
     Row {
         kind: Kind::Custom,
-        height: 38.0,
+        // a altura vem do texto (row_height): com 38 fixos, a nota de duas linhas encostava no fundo
+        label: t.clone(),
+        nota: true,
         draw: Some(Rc::new(move |c: &Ctx, rr: RectF| unsafe {
             let _ = c.note.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             text(c, &t, rf(rr.left + 10.0, rr.top + 9.0, rr.right - 10.0, rr.bottom), &c.note, c.text2);
@@ -288,7 +290,13 @@ pub fn conta() -> Page {
                 c.rt.PopLayer();
             }
         } else {
+            // sem foto da conta: a mesma silhueta do cabeçalho da barra lateral
             fill_ellipse(c, m, 40.0, col(0.6, 0.6, 0.63, 1.0));
+            if let Some(gf) = cjk::format(app2d::dw(), "Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 40.0, "pt-br") {
+                let _ = gf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = gf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                text(c, &g1(0xE77B), rf(m.x - 40.0, m.y - 40.0, m.x + 40.0, m.y + 40.0), &gf, col(1.0, 1.0, 1.0, 1.0));
+            }
         }
         if let Some(tf) = display_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD) {
             let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);

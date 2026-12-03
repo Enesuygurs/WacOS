@@ -95,6 +95,8 @@ pub struct Row {
     pub dot: Option<FDot>,
     pub draw: Option<FDraw>,
     pub click_at: Option<FClickAt>,
+    /// nota (paginas::note): o texto fica em `label` e a altura segue o número de linhas
+    pub nota: bool,
 }
 impl Default for Row {
     fn default() -> Self {
@@ -127,6 +129,7 @@ impl Default for Row {
             dot: None,
             draw: None,
             click_at: None,
+            nota: false,
         }
     }
 }

@@ -2380,7 +2380,7 @@ fn click(p: Ponto, right: bool) {
         }
         Kind::Batt => {
             let st = s().st.clone();
-            let b = tr("Bateria: %d%%").replace("%d%%", &format!("{}%", st.pct));
+            let b = comum::cf!(tr("Bateria: %d%%"), st.pct as i32); // a tradução pode mudar a ordem (turco: "Pil: %%%d")
             let fonte = tr(if st.charging { "Fonte de Energia: Carregador" } else { "Fonte de Energia: Bateria" });
             if show_at(hit, &[it(&b, 0).disabled(true), it(&fonte, 0).disabled(true), sep(), it(&tr("Ajustes de Bateria…"), 1)]) != 0 {
                 shell::open_settings("energia");
