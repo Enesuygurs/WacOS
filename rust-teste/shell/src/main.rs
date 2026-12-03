@@ -111,6 +111,9 @@ fn main() {
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
     }
+    if let Some(r) = principal::gancho_ajudante(&args) {
+        std::process::exit(r);
+    }
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-indice=")) {
         indice::teste(q); // só lê o indice.db salvo
         return;

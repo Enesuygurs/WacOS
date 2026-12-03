@@ -246,13 +246,101 @@ fn le_atalho_spot() -> i32 {
         _ => 0,
     }
 }
+// ---- o gancho do teclado também num processo ajudante (WacOSShell.exe --gancho-teclado <janela> <pid>)
+// Com uma janela do próprio Shell na frente (a mesa depois de um clique, o Launchpad, o Spotlight), o Windows não chama
+// o gancho deste processo: a tecla vai direto à janela, e o Win+Tab, o Win+S e o Win sozinho eram os do Windows. O
+// ajudante não tem janela, nunca fica na frente; o gancho dele manda cada tecla (só com uma janela nossa na frente) à
+// janela do vigia, nesta mesma thread, e devolve se ela foi engolida
+const COPIA_TECLA: usize = 0x5443_4C41;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TeclaCopia {
+    w: u32,
+    k: KBDLLHOOKSTRUCT,
+}
+static AJUDANTE: Mutex<Option<std::process::Child>> = Mutex::new(None);
+/// o processo do gancho ajudante está rodando
+pub fn ajudante_vivo() -> bool {
+    AJUDANTE.lock().ok().and_then(|mut g| g.as_mut().map(|c| matches!(c.try_wait(), Ok(None)))).unwrap_or(false)
+}
+/// a janela da frente é deste processo
+fn frente_nossa() -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        pid == GetCurrentProcessId()
+    }
+}
+/// "não fiz nada com a tecla": o gancho chama o próximo; o ajudante, também
+const PASSA: isize = isize::MIN + 7;
 unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    GANCHO_VISTO.store(GetTickCount(), Ordering::Relaxed);
     let next = || CallNextHookEx(HHOOK(KB_HOOK.load(Ordering::Relaxed) as *mut _), code, w, l);
     if code != HC_ACTION as i32 {
         return next();
     }
-    let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+    // janela nossa na frente: a tecla é do ajudante (se o Windows chamar este também, ela não passa duas vezes)
+    if frente_nossa() && ajudante_vivo() {
+        return next();
+    }
+    let r = tecla(w, &*(l.0 as *const KBDLLHOOKSTRUCT));
+    if r.0 == PASSA {
+        next()
+    } else {
+        r
+    }
+}
+/// WacOSShell.exe --gancho-teclado <janela do vigia> <pid do Shell>
+pub fn gancho_ajudante(args: &[String]) -> Option<i32> {
+    let i = args.iter().position(|a| a == "--gancho-teclado")?;
+    let alvo = args.get(i + 1).and_then(|v| v.parse::<isize>().ok()).unwrap_or(0);
+    let pid = args.get(i + 2).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    static ALVO: AtomicIsize = AtomicIsize::new(0);
+    static PID: AtomicU32 = AtomicU32::new(0);
+    ALVO.store(alvo, Ordering::Relaxed);
+    PID.store(pid, Ordering::Relaxed);
+    unsafe extern "system" fn gancho(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            let mut fp = 0u32;
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut fp));
+            if fp != 0 && fp == PID.load(Ordering::Relaxed) {
+                let t = TeclaCopia { w: w.0 as u32, k: *(l.0 as *const KBDLLHOOKSTRUCT) };
+                let cd = COPYDATASTRUCT { dwData: COPIA_TECLA, cbData: std::mem::size_of::<TeclaCopia>() as u32, lpData: &t as *const _ as *mut std::ffi::c_void };
+                let mut res = 0usize;
+                let ok = SendMessageTimeoutW(HWND(ALVO.load(Ordering::Relaxed) as *mut std::ffi::c_void), WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, Some(&mut res));
+                if ok.0 != 0 && res == 1 {
+                    return LRESULT(1);
+                }
+            }
+        }
+        CallNextHookEx(None, code, w, l)
+    }
+    unsafe {
+        // o Shell fechou (ou caiu): o ajudante sai junto
+        if let Ok(ph) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let phv = ph.0 as isize;
+            std::thread::spawn(move || {
+                WaitForSingleObject(HANDLE(phv as *mut std::ffi::c_void), INFINITE);
+                std::process::exit(0);
+            });
+        } else {
+            return Some(1);
+        }
+        shell::thread_de_gancho();
+        let hi = GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default();
+        if SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), hi, 0).is_err() {
+            return Some(1);
+        }
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            DispatchMessageW(&m);
+        }
+    }
+    Some(0)
+}
+/// a tecla, vinda do gancho deste processo ou do ajudante: LRESULT(1) engole, PASSA deixa seguir
+unsafe fn tecla(w: WPARAM, k: &KBDLLHOOKSTRUCT) -> LRESULT {
+    GANCHO_VISTO.store(GetTickCount(), Ordering::Relaxed);
+    let next = || LRESULT(PASSA);
     // pedido de 02/12/2026: com a tecla Windows trocada por F13 no registro (Scancode Map), o F13 físico é o Win do WacOS
     // e o Windows nunca recebe um Win de verdade (sem Iniciar); combinações do Windows ganham um Win injetado
     let vk = if k.vkCode == 0x7C && TECLA_F13.load(Ordering::Relaxed) { VK_LWIN.0 as u32 } else { k.vkCode };
@@ -792,6 +880,16 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     }
 }
 unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_COPYDATA {
+        // uma tecla do gancho ajudante (janela nossa na frente): 1 = engolida
+        let cd = &*(l.0 as *const COPYDATASTRUCT);
+        if cd.dwData == COPIA_TECLA && cd.cbData as usize == std::mem::size_of::<TeclaCopia>() && !cd.lpData.is_null() {
+            let t = *(cd.lpData as *const TeclaCopia);
+            let r = tecla(WPARAM(t.w as usize), &t.k);
+            return LRESULT((r.0 != PASSA && r.0 != 0) as isize);
+        }
+        return LRESULT(0);
+    }
     if m != WM_INPUT {
         return DefWindowProcW(h, m, w_, l);
     }
@@ -892,6 +990,14 @@ fn key_thread() {
             let d = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: v };
             if RegisterRawInputDevices(&[d], std::mem::size_of::<RAWINPUTDEVICE>() as u32).is_err() {
                 log_fora("teclado: sem o vigia do gancho (Raw Input recusado)".into());
+            }
+            // o gancho ajudante, para as teclas com uma janela nossa na frente (o mesmo exe, outro processo)
+            if let Ok(exe) = std::env::current_exe() {
+                use std::os::windows::process::CommandExt;
+                match std::process::Command::new(exe).arg("--gancho-teclado").arg((v.0 as isize).to_string()).arg(GetCurrentProcessId().to_string()).creation_flags(0x0800_0000).spawn() {
+                    Ok(c) => *AJUDANTE.lock().unwrap() = Some(c),
+                    Err(e) => log_fora(format!("teclado: o gancho ajudante não abriu ({e})")),
+                }
             }
         }
         let mut m = MSG::default();
