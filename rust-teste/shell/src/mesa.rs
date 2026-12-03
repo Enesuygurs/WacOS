@@ -1022,7 +1022,13 @@ fn reload() {
             let mut it = Item { key: lower(&path), dir: md.is_dir(), mtime: md.last_write_time(), col: -1, row: -1, kind: -1, ..Default::default() };
             it.name = display_name(&path, &fname);
             it.path = path;
-            if let Some(o) = old.get_mut(&it.key) {
+            // o item renomeado agora há pouco herda a miniatura do antigo (sem ela, a prévia sumia até recarregar)
+            let chave = if old.contains_key(&it.key) {
+                it.key.clone()
+            } else {
+                RENOMEIO.lock().unwrap().as_ref().filter(|(_, n)| *n == it.key).map(|(a, _)| a.clone()).unwrap_or_default()
+            };
+            if let Some(o) = old.get_mut(&chave) {
                 (it.col, it.row, it.sel, it.loading) = (o.col, o.row, o.sel, o.loading);
                 if o.mtime == it.mtime {
                     it.px = std::mem::take(&mut o.px);
@@ -2020,6 +2026,17 @@ fn end_edit(commit: bool) {
                 text += &real[real.len() - ext.len()..];
             }
         }
+        // o lugar (casa e, no posicionamento livre, o deslocamento) vai para o nome novo ANTES de renomear: a operação
+        // de arquivo processa mensagens e o vigia da pasta relê no meio dela; sem o lugar já guardado, o ícone
+        // aparecia por um instante na casa livre mais próxima e só depois voltava
+        let novo = it.path.rsplit_once('\\').map(|(pasta, _)| lower(&format!("{pasta}\\{text}"))).unwrap_or_default();
+        *RENOMEIO.lock().unwrap() = if novo.is_empty() { None } else { Some((it.key.clone(), novo.clone())) };
+        if !novo.is_empty() {
+            st.pos.insert(novo.clone(), (it.col, it.row));
+            if it.ox != 0.0 || it.oy != 0.0 {
+                st.off.insert(novo.clone(), (it.ox, it.oy));
+            }
+        }
         let r = file_op(|op| unsafe {
             op.SetOperationFlags(FOF_ALLOWUNDO)?;
             let si: IShellItem = SHCreateItemFromParsingName(pc(&wz(&it.path)), None)?;
@@ -2027,9 +2044,23 @@ fn end_edit(commit: bool) {
         });
         log!("mesa: renomeado para \"{text}\" ({:?})", r);
         if r == Ok(true) {
+            // confirmado: o nome antigo sai; se o vigia já releu, o item novo volta ao lugar (o nome pode ter mudado de
+            // caixa ou ganhado a extensão escondida)
+            if novo != it.key {
+                st.pos.remove(&it.key);
+                st.off.remove(&it.key);
+            }
+            for x in st.items.iter_mut().filter(|x| x.key == novo) {
+                (x.col, x.row, x.ox, x.oy) = (it.col, it.row, it.ox, it.oy);
+            }
+            save_positions();
             // a posição acompanha o nome novo (o vigia de pasta relê)
             st.drop_hint = POINT { x: it.col, y: it.row };
             st.drop_hint_at = unsafe { GetTickCount() };
+        } else if !novo.is_empty() && novo != it.key {
+            *RENOMEIO.lock().unwrap() = None;
+            st.pos.remove(&novo);
+            st.off.remove(&novo);
         }
     }
     redraw();
@@ -2056,6 +2087,12 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
     }
     CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(s().edit_old), h, m, wp, l)
 }
+/// renomear com um clique no nome (o item já selecionado), depois da pausa do duplo clique
+const T_RENOMEAR: usize = 41;
+static RENOMEAR: AtomicI32 = AtomicI32::new(-1);
+static SO_ELE: AtomicBool = AtomicBool::new(false);
+/// (chave antiga, chave nova) do último renomear, para o item novo herdar a miniatura na releitura
+static RENOMEIO: Mutex<Option<(String, String)>> = Mutex::new(None);
 fn begin_edit_at(idx: i32) {
     let st = s();
     let Some(p) = primary() else { return };
@@ -2535,6 +2572,15 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
+        WM_TIMER if wp.0 == T_RENOMEAR => {
+            let _ = KillTimer(h, T_RENOMEAR);
+            let i = RENOMEAR.swap(-1, Ordering::Relaxed);
+            let sel = selected();
+            if i >= 0 && sel.len() == 1 && sel[0] == i as usize && st.edit.0.is_null() && GetCapture() != h && GetForegroundWindow() == h {
+                begin_edit_at(i);
+            }
+            return LRESULT(0);
+        }
         WM_TIMER if wp.0 == 77 => {
             let _ = KillTimer(h, 77);
             if let Some(x) = mon {
@@ -2601,8 +2647,11 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                 redraw();
                 return LRESULT(0);
             }
+            let _ = KillTimer(h, T_RENOMEAR);
             if i >= 0 {
                 let iu = i as usize;
+                // já era o único selecionado: um clique no nome renomeia depois de uma pausa (WM_LBUTTONUP)
+                SO_ELE.store(st.items[iu].sel && selected().len() == 1, Ordering::Relaxed);
                 if ctrl {
                     st.items[iu].sel = !st.items[iu].sel;
                 } else if !st.items[iu].sel {
@@ -2682,6 +2731,14 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                 for (i, it) in st.items.iter_mut().enumerate() {
                     it.sel = i == pr;
                 }
+                // clique no nome do item que já era o único selecionado: renomeia depois de uma pausa, como no Finder
+                // do Mac (um duplo clique nesse meio tempo abre e cancela)
+                let p = lp_point(l);
+                let lb = label_box(&st.items[pr]);
+                if SO_ELE.load(Ordering::Relaxed) && (p.x as f32) >= lb.left && (p.x as f32) < lb.right && (p.y as f32) >= lb.top && (p.y as f32) < lb.bottom {
+                    RENOMEAR.store(pr as i32, Ordering::Relaxed);
+                    SetTimer(h, T_RENOMEAR, GetDoubleClickTime() + 150, None);
+                }
             }
             st.press = -1;
             st.band = false;
@@ -2696,6 +2753,7 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             return LRESULT(0);
         }
         WM_LBUTTONDBLCLK => {
+            let _ = KillTimer(h, T_RENOMEAR);
             if !is_primary {
                 return LRESULT(0);
             }
@@ -2782,6 +2840,7 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
                     }
                 }
                 VK_DELETE => delete_selection(shift),
+                VK_BACK if ctrl => delete_selection(shift), // o Cmd+Delete do Mac: para a Lixeira
                 VK_F5 => reload(),
                 VK_ESCAPE => {
                     for it in st.items.iter_mut() {
