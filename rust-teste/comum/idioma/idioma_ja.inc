@@ -289,3 +289,5 @@
 { L"Esc cancela", L"Escでキャンセル" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"ショートカットをクリックして新しいキーを押します（Escでキャンセル）。選んだショートカットはWacOSとアプリの既定のショートカットより優先されます。" },
 { L"Mostrar barra quando o Dock estiver oculto", L"Dock が非表示のときにバーを表示" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"オフにすると、メニューバーは表示されず、ウインドウが画面の上端まで使います。" },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"オフにすると、Dockは表示されず、画面の領域も確保しません（MyDockFinderなど別のDockを使う場合）。" },

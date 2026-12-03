@@ -484,3 +484,5 @@
 { L"Esc cancela", L"Esc cancels" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Click a shortcut and press the new keys (Esc cancels). The chosen shortcut takes priority over the built-in WacOS shortcuts and the apps." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Show bar when the Dock is hidden" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"When off, the menu bar is hidden and windows use the top of the screen." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"When off, the Dock is hidden and reserves no space on screen (to use another one, like MyDockFinder)." },

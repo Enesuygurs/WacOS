@@ -454,3 +454,5 @@
 { L"Esc cancela", L"按 Esc 取消" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"点击一个快捷键并按下新的按键（按 Esc 取消）。所选快捷键优先于 WacOS 和应用的内置快捷键。" },
 { L"Mostrar barra quando o Dock estiver oculto", L"程序坞隐藏时显示横条" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"关闭后，菜单栏不显示，窗口会使用屏幕顶部。" },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"关闭后，程序坞不显示，也不占用屏幕空间（用于改用其他程序坞，如 MyDockFinder）。" },

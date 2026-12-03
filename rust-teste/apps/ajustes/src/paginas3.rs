@@ -217,16 +217,26 @@ pub fn mesa_dock() -> Page {
     }, move |i| set_setting("dock_monitor", &d2[(i.max(0) as usize).min(d2.len() - 1)]));
     mon_row.enabled = devs.len() > 2;
     // Inteligente: só esconde quando uma janela encosta no Dock (pedido de um usuário no Reddit)
-    // issue #179 (PR #187): "Desligado" tira o Dock de vez (para usar outro, como o MyDockFinder), sem reservar espaço
-    let hide = popup("Ocultar o Dock", &["Nunca", "Automaticamente", "Quando uma janela encostar nele", "Desligado (nunca aparece)"], || match setting("ocultar", "0").as_str() {
+    // issue #179 (PR #187): o Dock desligado (ocultar=desligado) sai de vez (para usar outro, como o MyDockFinder), sem
+    // reservar espaço. Agora é o botão "Dock" no topo, como o da Ilha Dinâmica; o modo de ocultar de antes fica guardado
+    let dock_on = setting("ocultar", "0") != "desligado";
+    let dock = toggle("Dock", || setting("ocultar", "0") != "desligado", |v| {
+        if v {
+            let antes = setting("ocultar_antes_desligar", "0");
+            set_setting("ocultar", if antes == "desligado" { "0" } else { &antes });
+        } else {
+            set_setting("ocultar_antes_desligar", &setting("ocultar", "0"));
+            set_setting("ocultar", "desligado");
+        }
+        rebuild();
+    }, "Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).");
+    let hide = popup("Ocultar o Dock", &["Nunca", "Automaticamente", "Quando uma janela encostar nele"], || match setting("ocultar", "0").as_str() {
         "1" => 1,
         "inteligente" => 2,
-        "desligado" => 3,
         _ => 0,
     }, |i| set_setting("ocultar", match i {
         1 => "1",
         2 => "inteligente",
-        3 => "desligado",
         _ => "0",
     }));
     // barrinha na borda onde o Dock oculto fica (sugestão do Discord)
@@ -252,7 +262,11 @@ pub fn mesa_dock() -> Page {
     // issue #452: as janelas voltam para dentro ao soltar por cima da barra de menus ou do Dock (como no Mac)
     let limites = flag1("Manter as janelas entre a barra de menus e o Dock", "limitar_janelas", "1");
     let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
-    p.groups.push(g(vec![size, mag, mag_size, pos, mon_row, hide, barra, min_icon, anim, ind, previa, previa_tam, previa_atraso, limites, dl, pers], "Dock", ""));
+    let mut linhas = vec![dock];
+    if dock_on {
+        linhas.extend([size, mag, mag_size, pos, mon_row, hide, barra, min_icon, anim, ind, previa, previa_tam, previa_atraso, limites, dl, pers]);
+    }
+    p.groups.push(g(linhas, "Dock", ""));
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
     let icons = toggle("Mostrar ícones na mesa", || setting("mesa_icones", "1") != "0", |v| set_setting("mesa_icones", if v { "1" } else { "0" }), "");
     let pers_mesa = link("Personalizar a Mesa…", || push_page("Personalizar a Mesa", personalizar_mesa), 0, 0);

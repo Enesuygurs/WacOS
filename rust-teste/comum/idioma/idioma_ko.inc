@@ -289,3 +289,5 @@
 { L"Esc cancela", L"Esc 키로 취소" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"단축키를 클릭하고 새 키를 누르세요(Esc 키로 취소). 선택한 단축키는 WacOS와 앱의 기본 단축키보다 우선합니다." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Dock이 가려져 있을 때 막대 표시" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"끄면 메뉴 막대가 나타나지 않고 윈도우가 화면 위쪽까지 사용합니다." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"끄면 Dock이 나타나지 않고 화면 공간도 차지하지 않습니다(MyDockFinder 같은 다른 Dock을 사용할 때)." },

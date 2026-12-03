@@ -289,3 +289,5 @@
 { L"Esc cancela", L"Esc iptal eder" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Bir kısayola tıklayıp yeni tuşlara basın (Esc iptal eder). Seçilen kısayol WacOS ve uygulamaların sabit kısayollarından önce gelir." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Dock gizliyken çubuk göster" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"Kapalıyken menü çubuğu görünmez ve pencereler ekranın üstünü kullanır." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"Kapalıyken Dock görünmez ve ekranda yer ayırmaz (MyDockFinder gibi başka bir Dock kullanmak için)." },

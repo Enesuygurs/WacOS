@@ -427,29 +427,27 @@ pub fn central_controle() -> Page {
         show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
         show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
         show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
+        // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
+        show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
     ], "Módulos da Central de Controle", "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus."));
-    // ícones da bandeja: guardados, na setinha » ou todos na barra
-    let tray = with_icon(popup("Ícones dos aplicativos", &["Guardados (botão direito na Central de Controle)", "Agrupados no menu »", "Sempre na barra de menus"], || {
-        if setting("barra_icones_todos", "0") == "1" {
-            2
-        } else if setting("barra_seta", "0") == "1" {
-            1
-        } else {
-            0
-        }
-    }, |i| {
-        set_setting("barra_icones_todos", if i == 2 { "1" } else { "0" });
-        set_setting("barra_seta", if i == 1 { "1" } else { "0" });
-    }), 0xE71D, C_GRAY);
-    let mut bar_glass = with_icon(toggle("Barra de menus de vidro (Liquid Glass)", is1("barra_vidro", "0"), flag_set("barra_vidro"), "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede."), 0xE790, C_BLUE);
-    bar_glass.enabled = setting("liquid_glass", "0") == "1" && setting("reduzir_transparencia", "0") != "1" && setting("leopard", "0") != "1";
-    // PR #358: os ícones mínimos embutidos (por app compatível) e o filtro cinza dos originais
-    let tray_style = with_icon(popup("Estilo dos ícones da barra de menus", &["Original", "Minimal"], || if setting("barra_icone_estilo", "minimal") == "original" { 0 } else { 1 }, |i| set_setting("barra_icone_estilo", if i == 0 { "original" } else { "minimal" })), 0xE790, C_GRAY);
-    let tray_gray = with_icon(toggle("Filtro em tons de cinza para ícones originais", || setting("barra_icone_cinza", "1") != "0", |v| set_setting("barra_icone_cinza", if v { "1" } else { "0" }), "Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis."), 0xE771, C_GRAY);
-    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_glass], "Barra de Menus", "Ícones que os aplicativos põem na área de notificação do Windows."));
-    // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
-    let uso = |rotulo: &str, chave: &'static str, icone: u16| with_icon(toggle(rotulo, is1(chave, "0"), flag_set(chave), ""), icone, C_GRAY);
-    p.groups.push(g(vec![uso("CPU", "barra_cpu", 0xE950), uso("GPU", "barra_gpu", 0xE7F4), uso("Memória", "barra_memoria", 0xE964), uso("Disco", "barra_disco", 0xEDA2)], "Uso do Sistema", "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. Clique para abrir o Monitor de Atividade."));
+    p.groups.extend(barra_menus().groups);
+    p
+}
+
+// ================= Barra de Menus (os grupos dela, embaixo dos módulos da Central de Controle)
+fn barra_menus() -> Page {
+    let mut p = Page::default();
+    // issue #179 (PR #187): a barra pode sair de vez (para usar outra, como a YASB). Como na Ilha Dinâmica, o resto
+    // da página só aparece com ela ligada
+    let on = setting("barra_desligada", "0") != "1";
+    let mut barra = vec![toggle("Barra de Menus", || setting("barra_desligada", "0") != "1", |v| {
+        set_setting("barra_desligada", if v { "0" } else { "1" });
+        rebuild();
+    }, "Desligada, a barra de menus não aparece e as janelas usam o topo da tela.")];
+    if !on {
+        p.groups.push(g(barra, "Barra de Menus", ""));
+        return p;
+    }
     let clock = with_icon(popup("Relógio", &["Dia, data e hora", "Só a hora"], || (setting("relogio_curto", "0") == "1") as i32, |i| set_setting("relogio_curto", if i == 1 { "1" } else { "0" })), 0xE787, C_GRAY);
     // issue #43: 24 horas ou 12 horas (AM/PM); Automático segue o formato de hora do Windows
     let formato = with_icon(popup("Formato da hora", &["Automático", "24 horas", "12 horas (AM/PM)"], || match setting("relogio_formato", "auto").as_str() {
@@ -500,12 +498,34 @@ pub fn central_controle() -> Page {
     // issue #150: o logo do Windows no lugar da maçã, no canto da barra
     let logo = with_icon(
         popup("Logo da barra de menus", &["Maçã", "Windows"], || (setting("logo_barra", "apple") == "windows") as i32, |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" })),
-        0xE782,
+        0xE80F, // o E782 não existe na Segoe MDL2 Assets do Windows 10 (o ícone saía quebrado)
         C_GRAY,
     );
-    // issue #179 (PR #187): tira a barra de menus de vez (para usar outra, como a YASB); volta desligando aqui
-    let desligar = with_icon(toggle("Desligar a barra de menus", is1("barra_desligada", "0"), flag_set("barra_desligada"), "A barra de menus não aparece e as janelas usam o topo da tela. Para ela voltar, desligue esta opção aqui (abra o Ajustes pelo Spotlight ou por Win+I)."), 0xE8A7, C_GRAY);
-    p.groups.push(g0(vec![clock, formato, segundos, temp, desligar, ocultar, tela_cheia, altura, logo, baixo, todos, priv_]));
+    // ícones da bandeja: guardados, na setinha » ou todos na barra
+    let tray = with_icon(popup("Ícones dos aplicativos", &["Guardados (botão direito na Central de Controle)", "Agrupados no menu »", "Sempre na barra de menus"], || {
+        if setting("barra_icones_todos", "0") == "1" {
+            2
+        } else if setting("barra_seta", "0") == "1" {
+            1
+        } else {
+            0
+        }
+    }, |i| {
+        set_setting("barra_icones_todos", if i == 2 { "1" } else { "0" });
+        set_setting("barra_seta", if i == 1 { "1" } else { "0" });
+    }), 0xE71D, C_GRAY);
+    let mut bar_glass = with_icon(toggle("Barra de menus de vidro (Liquid Glass)", is1("barra_vidro", "0"), flag_set("barra_vidro"), "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede."), 0xE790, C_BLUE);
+    bar_glass.enabled = setting("liquid_glass", "0") == "1" && setting("reduzir_transparencia", "0") != "1" && setting("leopard", "0") != "1";
+    // PR #358: os ícones mínimos embutidos (por app compatível) e o filtro cinza dos originais
+    let tray_style = with_icon(popup("Estilo dos ícones da barra de menus", &["Original", "Minimal"], || if setting("barra_icone_estilo", "minimal") == "original" { 0 } else { 1 }, |i| set_setting("barra_icone_estilo", if i == 0 { "original" } else { "minimal" })), 0xE790, C_GRAY);
+    let tray_gray = with_icon(toggle("Filtro em tons de cinza para ícones originais", || setting("barra_icone_cinza", "1") != "0", |v| set_setting("barra_icone_cinza", if v { "1" } else { "0" }), "Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis."), 0xE771, C_GRAY);
+    // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
+    let uso = |rotulo: &str, chave: &'static str, icone: u16| with_icon(toggle(rotulo, is1(chave, "0"), flag_set(chave), ""), icone, C_GRAY);
+    barra.extend([ocultar, tela_cheia, altura, logo, baixo, todos, priv_]);
+    p.groups.push(g(barra, "Barra de Menus", ""));
+    p.groups.push(g0(vec![clock, formato, segundos, temp]));
+    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
+    p.groups.push(g(vec![uso("CPU", "barra_cpu", 0xE950), uso("GPU", "barra_gpu", 0xE7F4), uso("Memória", "barra_memoria", 0xE964), uso("Disco", "barra_disco", 0xEDA2)], "Uso do Sistema", "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. Clique para abrir o Monitor de Atividade."));
     p
 }
 

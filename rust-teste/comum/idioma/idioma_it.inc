@@ -289,3 +289,5 @@
 { L"Esc cancela", L"Esc annulla" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Fai clic su una scorciatoia e premi i nuovi tasti (Esc annulla). La scorciatoia scelta ha la precedenza su quelle di WacOS e delle app." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Mostra una barra quando il Dock è nascosto" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"Se disattivata, la barra dei menu non appare e le finestre usano la parte alta dello schermo." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"Se disattivato, il Dock non appare e non riserva spazio sullo schermo (per usarne un altro, come MyDockFinder)." },

@@ -289,3 +289,5 @@
 { L"Esc cancela", L"Échap annule" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Cliquez sur un raccourci et appuyez sur les nouvelles touches (Échap annule). Le raccourci choisi passe avant ceux de WacOS et des apps." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Afficher une barre quand le Dock est masqué" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"Désactivée, la barre des menus est masquée et les fenêtres utilisent le haut de l’écran." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"Désactivé, le Dock est masqué et ne réserve aucun espace à l’écran (pour en utiliser un autre, comme MyDockFinder)." },

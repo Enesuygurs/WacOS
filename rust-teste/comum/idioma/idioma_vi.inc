@@ -253,3 +253,5 @@
 { L"Esc cancela", L"Esc để hủy" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Nhấp vào một phím tắt rồi nhấn các phím mới (Esc để hủy). Phím tắt đã chọn được ưu tiên hơn phím tắt có sẵn của WacOS và ứng dụng." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Hiện thanh khi Dock bị ẩn" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"Khi tắt, thanh menu bị ẩn và cửa sổ dùng phần trên cùng của màn hình." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"Khi tắt, Dock bị ẩn và không chiếm chỗ trên màn hình (để dùng Dock khác, như MyDockFinder)." },

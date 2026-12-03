@@ -289,3 +289,5 @@
 { L"Esc cancela", L"Esc anuluje" },
 { L"Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps.", L"Kliknij skrót i naciśnij nowe klawisze (Esc anuluje). Wybrany skrót ma pierwszeństwo przed stałymi skrótami WacOS i aplikacji." },
 { L"Mostrar barra quando o Dock estiver oculto", L"Pokazuj pasek, gdy Dock jest ukryty" },
+{ L"Desligada, a barra de menus não aparece e as janelas usam o topo da tela.", L"Po wyłączeniu pasek menu jest ukryty, a okna zajmują górę ekranu." },
+{ L"Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).", L"Po wyłączeniu Dock jest ukryty i nie zajmuje miejsca na ekranie (aby użyć innego, np. MyDockFinder)." },
