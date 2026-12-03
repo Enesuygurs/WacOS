@@ -8225,7 +8225,8 @@ pub fn set_fullscreen(locked: bool) {
     apply_full(full_on_primary());
 }
 /// a notificação na Ilha (no lugar do banner do canto); false = a Ilha está desligada
-pub fn notificacao(app: &str, titulo: &str, texto: &str) -> bool {
+/// `clique`: o que um clique na espiada faz (abrir o app da notificação)
+pub fn notificacao(app: &str, titulo: &str, texto: &str, clique: Option<Box<dyn Fn()>>) -> bool {
     let st = s();
     if st.wnd.0.is_null() || !st.on || !st.notes_on || st.full {
         return false;
@@ -8239,7 +8240,7 @@ pub fn notificacao(app: &str, titulo: &str, texto: &str) -> bool {
         app.to_string()
     };
     px_toca("Pop"); // ilha_sons
-    show_peek(Peek { title, sub, glyph: 0xEA8F, color: WHITE, ..Default::default() }, 4500);
+    show_peek(Peek { title, sub, glyph: 0xEA8F, color: WHITE, click: clique, ..Default::default() }, 4500);
     true
 }
 pub fn volume(level: f32, mute: bool) -> bool {

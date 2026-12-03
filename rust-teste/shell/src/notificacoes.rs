@@ -2583,7 +2583,9 @@ fn banner_show_note(nt: Note) {
         return;
     }
     // Ilha Dinâmica ligada: a notificação aparece nela, no lugar do banner do canto
-    if !st.open && !st.closing && ilha::notificacao(&nt.app, &nt.title, &nt.body) {
+    // um clique na ilha abre o app, como no banner do canto
+    let n2 = nt.clone();
+    if !st.open && !st.closing && ilha::notificacao(&nt.app, &nt.title, &nt.body, Some(Box::new(move || open_app(&n2)))) {
         log!("notificação na ilha: {}", nt.app);
         return;
     }
