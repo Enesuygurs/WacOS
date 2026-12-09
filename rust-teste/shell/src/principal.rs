@@ -955,7 +955,7 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, Some(&mut pid));
     let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-    if !(exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe")) {
+    if !crate::spotlight::e_iniciar_windows(&exe) {
         return;
     }
     ULTIMO_WIN.store(0, Ordering::Relaxed);
