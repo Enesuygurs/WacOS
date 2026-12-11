@@ -78,6 +78,12 @@ enum HitId {
     PwEye,
     PwCancel,
     PwJoin,
+    /// Sequoia: a setinha de "Outras Redes" (recolhe/abre)
+    OutrasAbre,
+    /// Sequoia: "Outro…" (rede oculta)
+    Outro,
+    /// a linha do cabo (Ethernet): só informa, o clique não faz nada
+    Cabo,
 }
 
 struct Glass {
@@ -117,6 +123,8 @@ struct S {
     pw_field: TextField,
     pw_show: bool,
     caret_at: u32,
+    /// Sequoia: "Outras Redes" recolhida
+    outras_fechadas: bool,
     tf: Option<[IDWriteTextFormat; 4]>,
 }
 
@@ -675,6 +683,9 @@ fn panel_h() -> f32 {
     if st.pw_target.is_some() {
         return PW_H + if st.err_msg.is_some() { 20.0 } else { 0.0 };
     }
+    if sequoia() {
+        return SQ_TOP + sq_cabo_h(&st.scan) + sq_lista_h(&st.scan, st.outras_fechadas).min(SQ_MAX_LIST) + SQ_FOOT;
+    }
     let wired_h = if st.scan.wired && !st.scan.iface_connected { ROW_H + 4.0 } else { 0.0 };
     let lh = list_content_h(&st.scan).min(MAX_LIST_H);
     TOP_H + wired_h + lh + FOOT_H
@@ -783,8 +794,230 @@ unsafe fn draw_toggle_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush
     let kx = tr_.left + th / 2.0 + p * (tw - th);
     br.SetColor(&col(0.0, 0.0, 0.0, 0.18));
     dc.FillEllipse(&ell(pt(kx, cy + 0.5), th / 2.0 - 1.2, th / 2.0 - 1.2), br);
-    br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+    br.SetColor(&if dark { col(0.89, 0.89, 0.89, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
     dc.FillEllipse(&ell(pt(kx, cy), th / 2.0 - 1.5, th / 2.0 - 1.5), br);
+}
+
+// ================= Sequoia: o menu de Wi-Fi com as medidas do Mac (298 de largura, linhas de 32, margem de 14, seções
+// separadas por linhas, o círculo do Wi-Fi com a força do sinal, "Outras Redes" recolhível e "Outro…" no fim)
+const SQ_W: f32 = 298.0;
+const SQ_M: f32 = 14.0;
+const SQ_TOP: f32 = 41.0;
+const SQ_PAD: f32 = 5.0;
+const SQ_HEAD: f32 = 22.0;
+const SQ_ROW: f32 = 32.0;
+const SQ_OUTRO: f32 = 24.0;
+const SQ_FOOT: f32 = 31.0;
+const SQ_MAX_LIST: f32 = 330.0;
+
+fn sequoia() -> bool {
+    !liquid::on()
+}
+
+/// a seção da rede com cabo (Ethernet ligado e o Wi-Fi sem rede): só no topo, fora da rolagem
+fn sq_cabo_h(scan: &WifiScan) -> f32 {
+    if scan.wired && !scan.iface_connected { SQ_PAD + SQ_ROW + SQ_PAD } else { 0.0 }
+}
+
+fn sq_lista_h(scan: &WifiScan, outras_fechadas: bool) -> f32 {
+    if !scan.has_adapter || !scan.radio_on {
+        return SQ_PAD + SQ_ROW + SQ_PAD;
+    }
+    if scan.access_denied {
+        let con = if scan.iface_connected { SQ_ROW } else { 0.0 };
+        return SQ_PAD + con + 42.0 + SQ_ROW * 2.0 + SQ_PAD;
+    }
+    let (conn, known, other) = list_parts(scan);
+    let mut h = 0.0;
+    if conn.is_some() {
+        h += SQ_PAD + SQ_HEAD + SQ_ROW + SQ_PAD;
+    }
+    if !known.is_empty() {
+        h += SQ_PAD + SQ_HEAD + known.len() as f32 * SQ_ROW + SQ_PAD;
+    }
+    h += SQ_PAD + SQ_HEAD;
+    if !outras_fechadas {
+        h += other.len().max(1) as f32 * SQ_ROW + SQ_OUTRO;
+    }
+    h + SQ_PAD
+}
+
+enum SqIcone<'a> {
+    Sinal(u32),
+    Simbolo(&'a str, u16),
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn sq_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, mw: f32, dark: bool, label: &str, ativa: bool, cadeado: bool, icone: SqIcone, direita: Option<&str>, id: HitId, y: f32) {
+    let st = s();
+    let row = rf(5.0, y, mw - 5.0, y + SQ_ROW);
+    let sobre = st.hover == Some(id);
+    if sobre {
+        br.SetColor(&p.hover);
+        dc.FillRoundedRectangle(&rr(row, 6.0, 6.0), br);
+    }
+    let cy = y + SQ_ROW / 2.0;
+    let cx = SQ_M + 12.0;
+    br.SetColor(&if ativa { BLUE } else if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.10) });
+    dc.FillEllipse(&ell(pt(cx, cy), 12.0, 12.0), br);
+    let tinta = if ativa || dark { col(1.0, 1.0, 1.0, 1.0) } else { col(0.0, 0.0, 0.0, 0.72) };
+    match icone {
+        SqIcone::Sinal(sig) => draw_signal(dc, br, cx, cy + 4.3, sig, tinta),
+        SqIcone::Simbolo(nome, fb) => central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta),
+    }
+    let mut dir = mw - SQ_M;
+    if cadeado {
+        central::sym(dc, br, "lock.fill", 0xE72E, rf(dir - 10.0, cy - 6.0, dir, cy + 6.0), col(p.text.r, p.text.g, p.text.b, p.text.a * 0.85));
+        dir -= 18.0;
+    }
+    if let Some(d) = direita {
+        let tf_r = ui::format(11.5, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        text(dc, br, d, rf(dir - 90.0, y, dir, y + SQ_ROW), &tf_r, if sobre { BLUE } else { p.text2 });
+        dir -= 92.0;
+    }
+    text(dc, br, label, rf(SQ_M + 34.0, y, dir - 4.0, y + SQ_ROW), &tfs()[2], p.text);
+    st.hits.push((id, row));
+}
+
+unsafe fn sq_cabecalho(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, mw: f32, titulo: &str, y: f32) {
+    let tf = ui::format(13.0, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    text(dc, br, titulo, rf(SQ_M, y, mw - SQ_M - 20.0, y + SQ_HEAD), &tf, col(p.text.r, p.text.g, p.text.b, p.text.a * 0.88));
+}
+
+/// o menu inteiro no Sequoia (fora o modo de senha, que é o mesmo nos dois estilos)
+unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, rt: &ID2D1RenderTarget, p: &Pal, mw: f32, h: f32, dark: bool) {
+    let st = s();
+    let tf = tfs();
+    let px = 1.0 / sc();
+    let sep = |y: f32| {
+        br.SetColor(&p.sep);
+        dc.FillRectangle(&rf(SQ_M, y, mw - SQ_M, y + px), br);
+    };
+
+    // topo: "Wi-Fi" e a chave
+    text(dc, br, "Wi‑Fi", rf(SQ_M, 8.5, mw - 70.0, 30.5), &tf[0], p.text);
+    if st.scan.has_adapter {
+        let sw_r = rf(mw - 13.5 - 38.0, 8.5, mw - 13.5, 30.5);
+        draw_toggle(dc, br, sw_r, st.sw_pos, dark);
+        st.hits.push((HitId::Toggle, sw_r));
+    }
+    let mut y = SQ_TOP;
+    sep(y);
+
+    if st.scan.wired && !st.scan.iface_connected {
+        y += SQ_PAD;
+        sq_linha(dc, br, p, mw, dark, &tr("Ethernet — Conectado"), true, false, SqIcone::Simbolo("cable.connector", 0xE839), None, HitId::Cabo, y);
+        y += SQ_ROW + SQ_PAD;
+        sep(y);
+    }
+
+    // a lista rolável
+    let foot_y = h - SQ_FOOT;
+    let clip = rf(0.0, y + 1.0, mw, foot_y);
+    st.list_clip = clip;
+    let total_h = sq_lista_h(&st.scan, st.outras_fechadas);
+    let view_h = (foot_y - y).max(1.0);
+    st.max_scroll = (total_h - view_h).max(0.0);
+    st.scroll_target = st.scroll_target.clamp(0.0, st.max_scroll);
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+    let mut ly = y - st.scroll_y;
+
+    if !st.scan.has_adapter || !st.scan.radio_on {
+        let msg = if !st.scan.has_adapter { tr("Nenhum adaptador Wi‑Fi encontrado") } else { tr("O Wi‑Fi está desligado") };
+        text(dc, br, &msg, rf(SQ_M, ly + SQ_PAD, mw - SQ_M, ly + SQ_PAD + SQ_ROW), &tf[2], p.text2);
+    } else if st.scan.access_denied {
+        ly += SQ_PAD;
+        if st.scan.iface_connected {
+            let lbl = if st.scan.current_ssid.is_empty() { format!("Wi-Fi: {}", tr("Conectado")) } else { st.scan.current_ssid.clone() };
+            let rlbl = if st.hover == Some(HitId::Disconnect) { Some(tr("Desconectar")) } else { None };
+            sq_linha(dc, br, p, mw, dark, &lbl, true, false, SqIcone::Sinal(100), rlbl.as_deref(), HitId::Disconnect, ly);
+            ly += SQ_ROW;
+        }
+        let msg = tr("A permissão de localização está desligada; o Windows bloqueia a lista de redes para outros apps.");
+        text(dc, br, &msg, rf(SQ_M, ly + 2.0, mw - SQ_M, ly + 40.0), &tf[3], p.text2);
+        ly += 42.0;
+        sq_linha(dc, br, p, mw, dark, &tr("Lista de Wi‑Fi do Windows…"), true, false, SqIcone::Simbolo("wifi", 0xE701), None, HitId::WinFlyout, ly);
+        ly += SQ_ROW;
+        sq_linha(dc, br, p, mw, dark, &tr("Ativar Localização…"), false, false, SqIcone::Simbolo("location.fill", 0xE707), None, HitId::LocationSet, ly);
+    } else {
+        let (conn, known, other) = list_parts(&st.scan);
+        let conectando_ssid = st.connecting_ssid.clone();
+        let conectando = |n: &WifiNet| if conectando_ssid.as_deref() == Some(n.ssid.as_str()) { Some(tr("Conectando…")) } else { None };
+        if let Some(ci) = conn {
+            let n = st.scan.nets[ci].clone();
+            ly += SQ_PAD;
+            sq_cabecalho(dc, br, p, mw, &tr("Rede Conhecida"), ly);
+            ly += SQ_HEAD;
+            let rlbl = if st.hover == Some(HitId::Disconnect) { Some(tr("Desconectar")) } else { conectando(&n) };
+            sq_linha(dc, br, p, mw, dark, &n.ssid, true, n.secure, SqIcone::Sinal(n.signal), rlbl.as_deref(), HitId::Disconnect, ly);
+            ly += SQ_ROW + SQ_PAD;
+            sep(ly);
+        }
+        if !known.is_empty() {
+            ly += SQ_PAD;
+            sq_cabecalho(dc, br, p, mw, &tr("Redes Conhecidas"), ly);
+            ly += SQ_HEAD;
+            for idx in known {
+                let n = st.scan.nets[idx].clone();
+                sq_linha(dc, br, p, mw, dark, &n.ssid, false, n.secure, SqIcone::Sinal(n.signal), conectando(&n).as_deref(), HitId::Net(idx), ly);
+                ly += SQ_ROW;
+            }
+            ly += SQ_PAD;
+            sep(ly);
+        }
+        // "Outras Redes" com a setinha: clicando, recolhe ou abre a lista (como no Mac)
+        ly += SQ_PAD;
+        sq_cabecalho(dc, br, p, mw, &tr("Outras Redes"), ly);
+        let cab = rf(5.0, ly, mw - 5.0, ly + SQ_HEAD);
+        let (chx, chy) = (mw - SQ_M - 5.0, ly + SQ_HEAD / 2.0);
+        br.SetColor(&if st.hover == Some(HitId::OutrasAbre) { p.text } else { p.text2 });
+        let pts = if st.outras_fechadas { [pt(chx - 2.0, chy - 4.5), pt(chx + 2.5, chy), pt(chx - 2.0, chy + 4.5)] } else { [pt(chx - 4.5, chy - 2.0), pt(chx, chy + 2.5), pt(chx + 4.5, chy - 2.0)] };
+        dc.DrawLine(pts[0], pts[1], br, 1.5, None);
+        dc.DrawLine(pts[1], pts[2], br, 1.5, None);
+        st.hits.push((HitId::OutrasAbre, cab));
+        ly += SQ_HEAD;
+        if !st.outras_fechadas {
+            if other.is_empty() {
+                let msg = if st.scanning { tr("Procurando…") } else { tr("Nenhuma rede encontrada") };
+                text(dc, br, &msg, rf(SQ_M, ly, mw - SQ_M, ly + SQ_ROW), &tf[2], p.text2);
+                ly += SQ_ROW;
+            } else {
+                for idx in other {
+                    let n = st.scan.nets[idx].clone();
+                    sq_linha(dc, br, p, mw, dark, &n.ssid, false, n.secure, SqIcone::Sinal(n.signal), conectando(&n).as_deref(), HitId::Net(idx), ly);
+                    ly += SQ_ROW;
+                }
+            }
+            // "Outro…": rede oculta (a lista do Windows tem "Rede oculta")
+            let orow = rf(5.0, ly, mw - 5.0, ly + SQ_OUTRO);
+            if st.hover == Some(HitId::Outro) {
+                br.SetColor(&p.hover);
+                dc.FillRoundedRectangle(&rr(orow, 6.0, 6.0), br);
+            }
+            text(dc, br, &tr("Outro…"), rf(SQ_M, ly, mw - SQ_M, ly + SQ_OUTRO), &tf[2], p.text);
+            st.hits.push((HitId::Outro, orow));
+        }
+    }
+
+    if st.max_scroll > 0.5 {
+        let track_h = (view_h - 8.0).max(12.0);
+        let thumb_h = ((view_h / total_h) * track_h).clamp(18.0, track_h);
+        let thumb_y = clip.top + 4.0 + (st.scroll_y / st.max_scroll) * (track_h - thumb_h);
+        br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.25) } else { col(0.0, 0.0, 0.0, 0.22) });
+        dc.FillRoundedRectangle(&rr(rf(mw - 5.5, thumb_y, mw - 2.5, thumb_y + thumb_h), 1.5, 1.5), br);
+    }
+    rt.PopAxisAlignedClip();
+
+    // rodapé: Ajustes de Wi-Fi…
+    sep(foot_y);
+    let set_r = rf(5.0, foot_y + 3.0, mw - 5.0, h - 3.0);
+    if st.hover == Some(HitId::Settings) {
+        br.SetColor(&p.hover);
+        dc.FillRoundedRectangle(&rr(set_r, 6.0, 6.0), br);
+    }
+    text(dc, br, &tr("Ajustes de Wi‑Fi…"), rf(SQ_M, foot_y, mw - SQ_M, h), &tf[2], p.text);
+    st.hits.push((HitId::Settings, set_r));
 }
 
 unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
@@ -877,6 +1110,12 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         if can_join {
             st.hits.push((HitId::PwJoin, join_r));
         }
+        dc.PopLayer();
+        return;
+    }
+
+    if sequoia() {
+        paint_sequoia(dc, &br, &rt, &p, mw, h, dark);
         dc.PopLayer();
         return;
     }
@@ -1128,7 +1367,7 @@ fn hit_at(x: f32, y: f32) -> Option<HitId> {
     let st = s();
     let in_list = in_rect(&st.list_clip, x, y);
     st.hits.iter().rev().find(|(id, r)| {
-        let is_list_item = matches!(id, HitId::Net(_) | HitId::Disconnect | HitId::WinFlyout | HitId::LocationSet);
+        let is_list_item = matches!(id, HitId::Net(_) | HitId::Disconnect | HitId::WinFlyout | HitId::LocationSet | HitId::OutrasAbre | HitId::Outro);
         (!is_list_item || in_list) && in_rect(r, x, y)
     }).map(|h| h.0)
 }
@@ -1335,6 +1574,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     fechar();
                     shell::abrir_simples("ms-availablenetworks:", "");
                 }
+                Some(HitId::OutrasAbre) => {
+                    st.outras_fechadas = !st.outras_fechadas;
+                    replace_window();
+                    paint();
+                }
+                Some(HitId::Outro) => {
+                    fechar();
+                    shell::abrir_simples("ms-availablenetworks:", "");
+                }
                 Some(HitId::LocationSet) => {
                     fechar();
                     shell::abrir_simples("ms-settings:privacy-location", "");
@@ -1475,7 +1723,7 @@ pub fn toggle(item: RECT) {
         open_wifi_settings();
         return;
     }
-    st.mw = if liquid::on() { 308.0 } else { 320.0 };
+    st.mw = if liquid::on() { 308.0 } else { SQ_W };
     st.open = true;
     st.open_at = anim::now();
     st.last_frame = st.open_at;
