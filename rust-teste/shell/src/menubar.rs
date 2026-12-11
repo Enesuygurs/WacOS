@@ -1897,10 +1897,109 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             x += b.w + device_gap;
         }
     };
+    // uso de IA (barra_ia, desligado por padrão): o anel cheio até o limite mais perto de acabar e o rótulo escolhido
+    // nos Ajustes, ou os estilos compactos (anel de progresso, barra de progresso, só texto); só aparece com logs
+    let draw_ia = |r: &mut f32| {
+        if !crate::ia_uso::ligado() {
+            return;
+        }
+        let r_ini = *r;
+        let ia_est = shell::setting("barra_ia_estilo", "nomes");
+        if matches!(ia_est.as_str(), "anel" | "barra" | "texto") {
+            if let Some((itens, vivo)) = ia_itens() {
+                let tf_ring = ui::format(6.8, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let tf_lbl = ui::format(8.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let tf_val = ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let (ring_d, ring_rad, bar_w, gap) = (17.0f32, 7.5f32, 30.0f32, 5.0f32);
+                let widths: Vec<f32> = itens
+                    .iter()
+                    .map(|it| {
+                        let lw = ui::text_width(&tf_lbl, &it.titulo);
+                        match ia_est.as_str() {
+                            "anel" => ring_d,
+                            "barra" => bar_w.max(lw + 2.0),
+                            _ => ui::text_width(&tf_val, &it.valor).max(lw).max(24.0) + 2.0,
+                        }
+                    })
+                    .collect();
+                let total_w: f32 = widths.iter().sum::<f32>() + (itens.len().saturating_sub(1)) as f32 * gap;
+                let bx = slot(total_w, Kind::Ia, 0, r);
+                let fg = fg_or_lit();
+                let cy = hh / 2.0;
+                let mut ux = bx.left;
+                for (i, (it, &cw)) in itens.iter().zip(widths.iter()).enumerate() {
+                    let prog_col = match it.pct {
+                        Some(p) => {
+                            let (cr, cg, cb) = crate::ia_painel::nivel(p);
+                            rgb(cr as i32, cg as i32, cb as i32, 1.0)
+                        }
+                        None => fg,
+                    };
+                    match ia_est.as_str() {
+                        "anel" => {
+                            let rcx = ux + cw / 2.0;
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
+                            rt.DrawEllipse(&comum::ell(pt(rcx, cy), ring_rad, ring_rad), &br, 1.65, None);
+                            match it.pct {
+                                Some(p) if p > 0.0 => {
+                                    br.SetColor(&prog_col);
+                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, p);
+                                }
+                                None if vivo => {
+                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.72));
+                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, 25.0);
+                                }
+                                _ => {}
+                            }
+                            br.SetColor(&fg);
+                            txt(rt, it.sigla, &tf_ring, rf(rcx - ring_rad, cy - ring_rad, rcx + ring_rad, cy + ring_rad), &br);
+                        }
+                        "barra" => {
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.85));
+                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
+                            let (by, bh) = (cy + 1.5, 4.2f32);
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
+                            rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + cw, by + bh), bh / 2.0, bh / 2.0), &br);
+                            match it.pct {
+                                Some(p) if p > 0.0 => {
+                                    let fw = (cw * (p.min(100.0) / 100.0) as f32).max(bh);
+                                    br.SetColor(&prog_col);
+                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
+                                }
+                                None if vivo => {
+                                    let fw = (cw * 0.35).max(bh);
+                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.75));
+                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.78));
+                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
+                            br.SetColor(&prog_col);
+                            txt(rt, &it.valor, &tf_val, rf(ux - 2.0, cy - 2.0, ux + cw + 2.0, cy + 10.0), &br);
+                        }
+                    }
+                    ux += cw + if i + 1 < itens.len() { gap } else { 0.0 };
+                }
+            }
+        } else if let Some((t, pior, vivo)) = ia_rotulo() {
+            let tw = if t.is_empty() { 0.0 } else { ui::text_width(&tf_n, &t) + 5.0 };
+            let bx = slot(14.0 + tw, Kind::Ia, 0, r);
+            let fg = fg_or_lit();
+            anel_ia(rt, &br, bx.left + 7.0, hh / 2.0, 6.0, pior, vivo, fg);
+            br.SetColor(&fg);
+            if !t.is_empty() {
+                txt(rt, &t, &tf_n, rf(bx.left + 19.0, 0.0, bx.right + 2.0, hh), &br);
+            }
+        }
+        *IA_W.get() = r_ini - *r;
+    };
     // PR #458 (Enesuygurs, issue #409): o ícone de rede aparece sempre com "Mostrar na Barra de Menus" ligado. Antes sumia
     // no cabo com o Wi-Fi desconectado e em quem não tem placa Wi-Fi, e não havia ícone de Ethernet.
     // Wi-Fi conectado > cabo (Ethernet) > Wi-Fi riscado
-    // Wi-Fi, bateria, som, Bluetooth, fonte de entrada, Spotlight e Siri na ordem guardada (Command/Ctrl + arrastar muda); arrastando um deles (da barra ou da
+    // Wi-Fi, bateria, som, Bluetooth, fonte de entrada, Spotlight, Siri e IA na ordem guardada (Command/Ctrl + arrastar muda); arrastando um deles (da barra ou da
     // Central de Controle), o que é arrastado sai do lugar e os vizinhos se afastam para abrir o vão onde ele vai cair
     let principal = bar == s().bar;
     let vao = if principal { VAO.get().clone() } else { Vao::default() };
@@ -1912,6 +2011,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         "barra_teclado" => shell::setting("barra_teclado", "1") == "1",
         "barra_spotlight" => !leo && shell::setting("barra_spotlight", "1") == "1",
         "barra_siri" => siri::pronta() && shell::setting("barra_siri", "1") != "0",
+        "barra_ia" => ia_visivel(),
         _ => false,
     };
     let vis: Vec<&'static str> = ordem().into_iter().filter(|k| Some(*k) != vao.arrastado && visivel(k)).collect();
@@ -1984,6 +2084,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                     rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
                 }
             }
+            "barra_ia" => draw_ia(&mut r),
             _ => draw_bluetooth(&mut r),
         }
         // o centro sem os vãos: é por ele que o arrasto acha entre quais dois itens o vão abre
@@ -2042,99 +2143,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             txt(rt, &t, &tf_n, rf(bx.left + 20.0, 0.0, bx.right + 2.0, hh), &br);
         }
     }
-    // uso de IA (barra_ia, desligado por padrão): o anel cheio até o limite mais perto de acabar e o rótulo escolhido
-    // nos Ajustes, ou os estilos compactos (anel de progresso, barra de progresso, só texto); só aparece com logs
-    if crate::ia_uso::ligado() {
-        let ia_est = shell::setting("barra_ia_estilo", "nomes");
-        if matches!(ia_est.as_str(), "anel" | "barra" | "texto") {
-            if let Some((itens, vivo)) = ia_itens() {
-                let tf_ring = ui::format(6.8, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-                let tf_lbl = ui::format(8.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-                let tf_val = ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-                let (ring_d, ring_rad, bar_w, gap) = (17.0f32, 7.5f32, 30.0f32, 5.0f32);
-                let widths: Vec<f32> = itens
-                    .iter()
-                    .map(|it| {
-                        let lw = ui::text_width(&tf_lbl, &it.titulo);
-                        match ia_est.as_str() {
-                            "anel" => ring_d,
-                            "barra" => bar_w.max(lw + 2.0),
-                            _ => ui::text_width(&tf_val, &it.valor).max(lw).max(24.0) + 2.0,
-                        }
-                    })
-                    .collect();
-                let total_w: f32 = widths.iter().sum::<f32>() + (itens.len().saturating_sub(1)) as f32 * gap;
-                let bx = slot(total_w, Kind::Ia, 0, &mut r);
-                let fg = fg_or_lit();
-                let cy = hh / 2.0;
-                let mut ux = bx.left;
-                for (i, (it, &cw)) in itens.iter().zip(widths.iter()).enumerate() {
-                    let prog_col = match it.pct {
-                        Some(p) => {
-                            let (cr, cg, cb) = crate::ia_painel::nivel(p);
-                            rgb(cr as i32, cg as i32, cb as i32, 1.0)
-                        }
-                        None => fg,
-                    };
-                    match ia_est.as_str() {
-                        "anel" => {
-                            let rcx = ux + cw / 2.0;
-                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
-                            rt.DrawEllipse(&comum::ell(pt(rcx, cy), ring_rad, ring_rad), &br, 1.65, None);
-                            match it.pct {
-                                Some(p) if p > 0.0 => {
-                                    br.SetColor(&prog_col);
-                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, p);
-                                }
-                                None if vivo => {
-                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.72));
-                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, 25.0);
-                                }
-                                _ => {}
-                            }
-                            br.SetColor(&fg);
-                            txt(rt, it.sigla, &tf_ring, rf(rcx - ring_rad, cy - ring_rad, rcx + ring_rad, cy + ring_rad), &br);
-                        }
-                        "barra" => {
-                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.85));
-                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
-                            let (by, bh) = (cy + 1.5, 4.2f32);
-                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
-                            rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + cw, by + bh), bh / 2.0, bh / 2.0), &br);
-                            match it.pct {
-                                Some(p) if p > 0.0 => {
-                                    let fw = (cw * (p.min(100.0) / 100.0) as f32).max(bh);
-                                    br.SetColor(&prog_col);
-                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
-                                }
-                                None if vivo => {
-                                    let fw = (cw * 0.35).max(bh);
-                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.75));
-                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
-                                }
-                                _ => {}
-                            }
-                        }
-                        _ => {
-                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.78));
-                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
-                            br.SetColor(&prog_col);
-                            txt(rt, &it.valor, &tf_val, rf(ux - 2.0, cy - 2.0, ux + cw + 2.0, cy + 10.0), &br);
-                        }
-                    }
-                    ux += cw + if i + 1 < itens.len() { gap } else { 0.0 };
-                }
-            }
-        } else if let Some((t, pior, vivo)) = ia_rotulo() {
-            let tw = if t.is_empty() { 0.0 } else { ui::text_width(&tf_n, &t) + 5.0 };
-            let bx = slot(14.0 + tw, Kind::Ia, 0, &mut r);
-            let fg = fg_or_lit();
-            anel_ia(rt, &br, bx.left + 7.0, hh / 2.0, 6.0, pior, vivo, fg);
-            br.SetColor(&fg);
-            if !t.is_empty() {
-                txt(rt, &t, &tf_n, rf(bx.left + 19.0, 0.0, bx.right + 2.0, hh), &br);
-            }
-        }
+    // uso de IA no lugar padrão (à esquerda do Tempo); movido com Ctrl + arrastar, vai para a fila dos que mudam de lugar
+    if !ordem().contains(&"barra_ia") && vao.arrastado != Some("barra_ia") {
+        draw_ia(&mut r);
     }
     let px = (17.0 * sc).round() as u32;
     let icons = tray::icons();
@@ -2581,7 +2592,13 @@ pub fn cor_texto() -> Cor {
 /// os itens do sistema que mudam de lugar, da esquerda para a direita (o padrão é a ordem do Mac)
 /// (a Siri não entra no padrão: fica entre a Central e o relógio até ser movida)
 const ORDEM_PADRAO: [&str; 6] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight"];
-const MOVEIS: [&str; 7] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight", "barra_siri"];
+const MOVEIS: [&str; 8] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight", "barra_siri", "barra_ia"];
+/// a largura (com as folgas) que o item de IA ocupou no último desenho: ela muda com o estilo e os números
+static IA_W: Global<f32> = Global::new(0.0);
+/// o item de IA aparece: ligado nos Ajustes e com o log de algum provedor
+fn ia_visivel() -> bool {
+    crate::ia_uso::resumo().is_some_and(|r| r.provedores().next().is_some())
+}
 fn ordem() -> Vec<&'static str> {
     let guardada = shell::setting("barra_ordem", "");
     let mut o: Vec<&'static str> = guardada.split(',').filter_map(|k| MOVEIS.iter().find(|p| **p == k.trim()).copied()).collect();
@@ -2633,6 +2650,7 @@ fn largura_item(chave: &str) -> f32 {
         "barra_bateria" => s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0),
         "barra_spotlight" => 15.0,
         "barra_siri" => 16.0,
+        "barra_ia" => return IA_W.get().max(9.0 + 2.0 * pad()),
         "barra_teclado" => s().tf_badge.clone().map(|tfb| 15f32.max(ui::text_width(&tfb, &input_badge(st.hkl)) + 7.0)).unwrap_or(15.0),
         _ => 9.0,
     };
@@ -2724,7 +2742,7 @@ pub fn vao_fim(soltar: bool) {
         render_all();
     }
 }
-/// Wi-Fi, Bluetooth, Som, bateria, fonte de entrada, Spotlight e Siri na barra: Command (Ctrl) + arrastar para fora da barra tira o item dela, como no Mac;
+/// Wi-Fi, Bluetooth, Som, bateria, fonte de entrada, Spotlight, Siri e o uso de IA na barra: Command (Ctrl) + arrastar para fora da barra tira o item dela, como no Mac;
 /// soltando em cima da barra, muda de lugar
 static TIRAR: Global<Option<(&'static str, &'static str, u16, POINT, bool)>> = Global::new(None);
 fn item_tiravel(k: Kind) -> Option<(&'static str, &'static str, u16)> {
@@ -2736,6 +2754,7 @@ fn item_tiravel(k: Kind) -> Option<(&'static str, &'static str, u16)> {
         Kind::Input => Some(("barra_teclado", "keyboard", 0xE765)),
         Kind::Spot if !liquid::leopard() => Some(("barra_spotlight", "magnifyingglass", 0xE721)),
         Kind::Siri => Some(("barra_siri", "apple.intelligence", 0xE720)),
+        Kind::Ia => Some(("barra_ia", "sparkles", 0xE7F8)),
         _ => None,
     }
 }
