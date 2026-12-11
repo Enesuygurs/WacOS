@@ -842,6 +842,7 @@ fn sq_lista_h(scan: &WifiScan, outras_fechadas: bool) -> f32 {
     h + SQ_PAD
 }
 
+#[derive(Clone, Copy)]
 enum SqIcone<'a> {
     Sinal(u32),
     Simbolo(&'a str, u16),
@@ -857,23 +858,30 @@ unsafe fn sq_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, 
         dc.FillRoundedRectangle(&rr(row, 6.0, 6.0), br);
     }
     let cy = y + SQ_ROW / 2.0;
-    let cx = SQ_M + 12.0;
-    br.SetColor(&if ativa { BLUE } else if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.10) });
-    dc.FillEllipse(&ell(pt(cx, cy), 12.0, 12.0), br);
-    let tinta = if ativa || dark { col(1.0, 1.0, 1.0, 1.0) } else { col(0.0, 0.0, 0.0, 0.72) };
-    match icone {
-        SqIcone::Sinal(sig) => draw_signal(dc, br, cx, cy + 4.3, sig, tinta),
-        SqIcone::Simbolo(nome, fb) => central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta),
+    // os símbolos são os mesmos de antes (o do Wi-Fi no círculo, o sinal e o cadeado à direita): só a grade mudou
+    let _ = dark;
+    let cx = SQ_M + 11.0;
+    br.SetColor(&if ativa { BLUE } else { p.circle });
+    dc.FillEllipse(&ell(pt(cx, cy), 11.5, 11.5), br);
+    let tinta = if ativa { col(1.0, 1.0, 1.0, 1.0) } else { p.circle_glyph };
+    let (nome, fb) = match icone {
+        SqIcone::Sinal(_) => ("wifi", 0xE701),
+        SqIcone::Simbolo(nome, fb) => (nome, fb),
+    };
+    central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta);
+    let mut dir = mw - SQ_M - 8.0;
+    if let SqIcone::Sinal(sig) = icone {
+        draw_signal(dc, br, mw - SQ_M - 10.0, cy + 4.5, sig, p.text);
+        dir -= 24.0;
     }
-    let mut dir = mw - SQ_M;
     if cadeado {
-        central::sym(dc, br, "lock.fill", 0xE72E, rf(dir - 10.0, cy - 6.0, dir, cy + 6.0), col(p.text.r, p.text.g, p.text.b, p.text.a * 0.85));
+        central::sym(dc, br, "lock.fill", 0xE72E, rf(dir - 13.0, cy - 5.5, dir - 2.0, cy + 5.5), p.text2);
         dir -= 18.0;
     }
     if let Some(d) = direita {
         let tf_r = ui::format(11.5, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        text(dc, br, d, rf(dir - 90.0, y, dir, y + SQ_ROW), &tf_r, if sobre { BLUE } else { p.text2 });
-        dir -= 92.0;
+        text(dc, br, d, rf(dir - 78.0, y, dir - 2.0, y + SQ_ROW), &tf_r, if sobre { BLUE } else { p.text2 });
+        dir -= 78.0;
     }
     text(dc, br, label, rf(SQ_M + 34.0, y, dir - 4.0, y + SQ_ROW), &tfs()[2], p.text);
     st.hits.push((id, row));
