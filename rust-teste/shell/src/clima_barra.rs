@@ -393,12 +393,16 @@ pub fn toggle(item: RECT) {
     if menubar::embaixo() {
         y = mi.rcMonitor.top.max(item.top - h - (6.0 * k).round() as i32); // abre para cima
     }
+    // como no menu Som e no painel de Wi-Fi: desenha o primeiro quadro antes de mostrar, senão a imagem da última
+    // abertura pisca inteira antes da animação (parece abrir, fechar e abrir de novo)
     unsafe {
-        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
     }
     paint();
     unsafe {
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(st.wnd);
         let _ = SetFocus(st.wnd);
     }

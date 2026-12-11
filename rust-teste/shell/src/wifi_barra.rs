@@ -1758,12 +1758,19 @@ pub fn toggle(item: RECT) {
     if menubar::embaixo() {
         y = mi.rcMonitor.top.max(item.top - h - (6.0 * k).round() as i32);
     }
+    // o primeiro quadro (o começo da animação) é desenhado ANTES de a janela aparecer. A janela escondida guarda a
+    // imagem da última vez que esteve aberta; mostrada antes de desenhar, essa imagem velha (o painel inteiro) aparece
+    // por um instante e só depois a animação começa do pequeno: parece que o painel abre, fecha e abre de novo.
+    // É o mesmo erro que já foi corrigido no menu Som e no painel de IA; todo painel novo da barra deve seguir esta ordem:
+    // posicionar sem mostrar -> desenhar -> mostrar.
     unsafe {
-        let _ = SetWindowPos(st.g.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = SetWindowPos(st.g.wnd, HWND_TOPMOST, x, y, w_, h, SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.g.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.g.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
     }
     paint();
     unsafe {
+        let _ = SetWindowPos(st.g.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.g.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(st.g.wnd);
         let _ = SetFocus(st.g.wnd);
         SetTimer(st.g.wnd, T_POLL, 2500, None);
