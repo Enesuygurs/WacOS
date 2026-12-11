@@ -737,6 +737,10 @@ unsafe fn draw_signal(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, cx: f3
 }
 
 unsafe fn draw_toggle(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s_: RectF, pos: f32, dark: bool) {
+    if !liquid::on() {
+        draw_toggle_sequoia(dc, br, s_, pos, dark);
+        return;
+    }
     let p = pos.clamp(0.0, 1.0);
     let off_c = if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.16) };
     let bg = col(
@@ -756,6 +760,31 @@ unsafe fn draw_toggle(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s_: Re
     let cy = (s_.top + s_.bottom) / 2.0;
     br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
     dc.FillRoundedRectangle(&rr(rf(kx - kw / 2.0, cy - kr, kx + kw / 2.0, cy + kr), kr, kr), br);
+}
+
+/// Sequoia: a chave do menu de Wi-Fi do Mac (38 × 22) com o pino redondo e a sombra leve; a pílula larga é só do Tahoe
+unsafe fn draw_toggle_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s_: RectF, pos: f32, dark: bool) {
+    let p = pos.clamp(0.0, 1.0);
+    let (tw, th) = (38.0f32, 22.0f32);
+    let cy = (s_.top + s_.bottom) / 2.0;
+    let tr_ = rf(s_.right - tw, cy - th / 2.0, s_.right, cy + th / 2.0);
+    let off_c = if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.09) };
+    br.SetColor(&col(
+        off_c.r + (BLUE.r - off_c.r) * p,
+        off_c.g + (BLUE.g - off_c.g) * p,
+        off_c.b + (BLUE.b - off_c.b) * p,
+        off_c.a + (BLUE.a - off_c.a) * p,
+    ));
+    dc.FillRoundedRectangle(&rr(tr_, th / 2.0, th / 2.0), br);
+    if !dark && p < 0.5 {
+        br.SetColor(&col(0.0, 0.0, 0.0, 0.06));
+        dc.DrawRoundedRectangle(&rr(tr_, th / 2.0, th / 2.0), br, 0.6, None);
+    }
+    let kx = tr_.left + th / 2.0 + p * (tw - th);
+    br.SetColor(&col(0.0, 0.0, 0.0, 0.18));
+    dc.FillEllipse(&ell(pt(kx, cy + 0.5), th / 2.0 - 1.2, th / 2.0 - 1.2), br);
+    br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+    dc.FillEllipse(&ell(pt(kx, cy), th / 2.0 - 1.5, th / 2.0 - 1.5), br);
 }
 
 unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
