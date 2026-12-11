@@ -68,6 +68,23 @@ pub fn programa_nao_jogo(orig: &str) -> bool {
 }
 /// o .exe é de jogo / launcher / anti-cheat? (caminho completo; não abre o processo)
 pub fn programa_de_jogo(orig: &str) -> bool {
+    // a resposta de cada programa fica guardada: as marcas ao lado do .exe são procuradas no disco uma vez só
+    // (antes, cada tela cheia repetia dezenas de consultas e a interface chegou a travar por quase 7 s)
+    static VISTOS: std::sync::Mutex<Option<std::collections::HashMap<String, bool>>> = std::sync::Mutex::new(None);
+    if let Some(r) = VISTOS.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(orig).copied())) {
+        return r;
+    }
+    let r = programa_de_jogo_disco(orig);
+    if let Ok(mut m) = VISTOS.lock() {
+        let m = m.get_or_insert_with(Default::default);
+        if m.len() > 512 {
+            m.clear();
+        }
+        m.insert(orig.to_string(), r);
+    }
+    r
+}
+fn programa_de_jogo_disco(orig: &str) -> bool {
     if programa_nao_jogo(orig) {
         return false;
     }
