@@ -4413,6 +4413,8 @@ pub fn watchdog(args: &[String]) -> bool {
         };
         let mut done = false;
         // Shell travado: encerra e abre ele de novo (no lugar de devolver o Explorador)
+        // o novo Shell recebe --depois-de <pid>: com o PC ocupado o antigo pode levar mais de 5 s para sair e ainda segurar
+        // o mutex de instância única; sem isso o novo saía calado e ficava sem Shell nenhum
         let restart = |why: &str, done: &mut bool| {
             vlog(why);
             let killed = TerminateProcess(proc_, 1).is_ok();
@@ -4423,7 +4425,7 @@ pub fn watchdog(args: &[String]) -> bool {
             }
             let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); // o ponteiro pode ter ficado grande
             std::thread::sleep(std::time::Duration::from_millis(500));
-            if std::process::Command::new(&exe).current_dir(parent(&exe)).spawn().is_ok() {
+            if std::process::Command::new(&exe).arg("--depois-de").arg(pid.to_string()).current_dir(parent(&exe)).spawn().is_ok() {
                 vlog("Shell aberto de novo");
             } else {
                 vlog("não consegui abrir o Shell de novo; abrindo o Explorador");
@@ -4596,7 +4598,7 @@ pub fn watchdog(args: &[String]) -> bool {
                     let caiu = (codigo & 0xF000_0000) == 0xC000_0000 || codigo == 3;
                     if lived > 30.0 && (caiu || (winlogon_is_ours() && GetShellWindow().0.is_null())) {
                         vlog("reiniciando o Shell após queda");
-                        if std::process::Command::new(&exe).current_dir(parent(&exe)).spawn().is_err() && GetShellWindow().0.is_null() {
+                        if std::process::Command::new(&exe).arg("--depois-de").arg(pid.to_string()).current_dir(parent(&exe)).spawn().is_err() && GetShellWindow().0.is_null() {
                             start_explorer("vigia: o Shell não reabriu");
                         }
                     } else if GetShellWindow().0.is_null() {

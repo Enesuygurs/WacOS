@@ -1200,7 +1200,21 @@ pub fn pronta() -> bool {
     if p == 0 || p >= PROVEDORES.len() {
         return false;
     }
-    !PROVEDORES[p].precisa_chave || sr::arquivo_chave(p).exists()
+    if !PROVEDORES[p].precisa_chave {
+        return true;
+    }
+    // a barra pergunta a cada quadro: a resposta do disco vale por 5 s (a chave pode ser gravada pelos Ajustes,
+    // em outro processo, e aparece no máximo 5 s depois)
+    thread_local! {
+        static VISTO: std::cell::Cell<(usize, bool, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, false, None)) };
+    }
+    let (vp, vr, quando) = VISTO.with(|v| v.get());
+    if vp == p && quando.is_some_and(|q| q.elapsed().as_secs() < 5) {
+        return vr;
+    }
+    let r = sr::arquivo_chave(p).exists();
+    VISTO.with(|v| v.set((p, r, Some(std::time::Instant::now()))));
+    r
 }
 /// mostra o painel (a mola de abrir); já aberto, fica onde está e só muda o conteúdo
 fn mostra_painel(teste: bool) {
