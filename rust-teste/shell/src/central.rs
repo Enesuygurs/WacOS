@@ -183,16 +183,16 @@ static CTLS: &[Ctl] = &[
     Ctl { id: "wifi", name: "Wi‑Fi", cat: "Conectividade", w: 2, h: 1, sym: "wifi", fb: 0xE701 },
     Ctl { id: "tocando", name: "Tocando Agora", cat: "Tocando Agora", w: 2, h: 2, sym: "play.fill", fb: 0xE768 },
     Ctl { id: "bluetooth", name: "Bluetooth", cat: "Conectividade", w: 2, h: 1, sym: "proprio.bluetooth", fb: 0xE702 },
-    Ctl { id: "airdrop", name: "AirDrop", cat: "Conectividade", w: 2, h: 1, sym: "dot.radiowaves.left.and.right", fb: 0xE72D },
+    Ctl { id: "airdrop", name: "AirDrop", cat: "Conectividade", w: 2, h: 1, sym: "proprio.airdrop", fb: 0xE72D },
     // os mesmos controles no tamanho pequeno (um círculo de 1×1), como o Mac deixa escolher ao editar (pedido do
     // broco no Discord: "bluetooth and airdrop should also be circles"). O padrão continua a cápsula, igual às
     // capturas do macOS 26/27; quem quiser o círculo troca em Editar Controles
     Ctl { id: "wifi_p", name: "Wi‑Fi", cat: "Conectividade", w: 1, h: 1, sym: "wifi", fb: 0xE701 },
     Ctl { id: "bluetooth_p", name: "Bluetooth", cat: "Conectividade", w: 1, h: 1, sym: "proprio.bluetooth", fb: 0xE702 },
-    Ctl { id: "airdrop_p", name: "AirDrop", cat: "Conectividade", w: 1, h: 1, sym: "dot.radiowaves.left.and.right", fb: 0xE72D },
+    Ctl { id: "airdrop_p", name: "AirDrop", cat: "Conectividade", w: 1, h: 1, sym: "proprio.airdrop", fb: 0xE72D },
     Ctl { id: "foco_p", name: "Foco", cat: "Foco", w: 1, h: 1, sym: "moon.fill", fb: 0xE708 },
     Ctl { id: "mission", name: "Mission Control", cat: "Mesa e Finder", w: 1, h: 1, sym: "rectangle.3.group", fb: 0xE7C4 },
-    Ctl { id: "organizador", name: "Organizador Visual", cat: "Mesa e Finder", w: 1, h: 1, sym: "squares.leading.rectangle", fb: 0xE7C4 },
+    Ctl { id: "organizador", name: "Organizador Visual", cat: "Mesa e Finder", w: 1, h: 1, sym: "proprio.organizador", fb: 0xE7C4 },
     Ctl { id: "espelhar", name: "Espelhar Tela", cat: "Tela e Brilho", w: 1, h: 1, sym: "rectangle.on.rectangle", fb: 0xEC15 },
     Ctl { id: "escuro", name: "Modo Escuro", cat: "Tela e Brilho", w: 1, h: 1, sym: "circle.lefthalf.filled", fb: 0xE793 },
     Ctl { id: "captura", name: "Captura de Tela", cat: "Captura de Tela", w: 1, h: 1, sym: "camera.viewfinder", fb: 0xE722 },
@@ -1536,14 +1536,59 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, r: R
     dc.DrawText(&w(s), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
 pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor) {
+    sym_peso(dc, br, name, fb, r, cl, 0.0);
+}
+/// o mesmo, com o traço engrossado `peso` px de cada lado: na Central do Sequoia os símbolos são semibold, bem mais
+/// cheios que os SVG (peso regular) de icones\simbolos
+unsafe fn sym_peso(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor, peso: f32) {
     br.SetColor(&cl);
+    // AirDrop e Organizador Visual: os símbolos da Central do Mac não existem entre os SF Symbols públicos (a pasta
+    // icones\simbolos não tem nenhum dos dois), então são desenhados aqui, com o traço do Bluetooth.
+    // AirDrop: um ponto no centro e três arcos concêntricos abertos embaixo.
+    // Organizador Visual: três quadradinhos cheios em coluna à esquerda e um retângulo arredondado vazado à direita
+    if name == "proprio.airdrop" || name == "proprio.organizador" {
+        let (cx, cy, hh) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left).min(r.bottom - r.top));
+        let wd = hh * 0.085 + peso * 2.0;
+        if name == "proprio.airdrop" {
+            let raio = hh * 0.53;
+            // a abertura embaixo deixa o desenho mais curto embaixo: desce o centro para ficar no meio do quadro
+            let cy = cy + raio * 0.146;
+            let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+            let ss = ui::d2d().CreateStrokeStyle(&props, None).ok();
+            for k in [1.0f32, 0.68, 0.36] {
+                let rr = raio * k - wd / 2.0;
+                let (dx, dy) = (rr * 0.7071, rr * 0.7071);
+                if let Ok(g) = ui::d2d().CreatePathGeometry() {
+                    if let Ok(sk) = g.Open() {
+                        sk.BeginFigure(pt(cx - dx, cy + dy), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sk.AddArc(&D2D1_ARC_SEGMENT { point: pt(cx + dx, cy + dy), size: D2D_SIZE_F { width: rr, height: rr }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE, arcSize: D2D1_ARC_SIZE_LARGE });
+                        sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                        let _ = sk.Close();
+                        dc.DrawGeometry(&g, br, wd, ss.as_ref());
+                    }
+                }
+            }
+            dc.FillEllipse(&ell(pt(cx, cy), raio * 0.13, raio * 0.13), br);
+        } else {
+            let (lw, lh) = (hh * 1.47, hh);
+            let (x0, y0) = (cx - lw / 2.0, cy - lh / 2.0);
+            let q = lw * 0.15;
+            for i in 0..3 {
+                let y = y0 + (lh - q) * i as f32 / 2.0;
+                dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(x0, y, x0 + q, y + q), radiusX: q * 0.22, radiusY: q * 0.22 }, br);
+            }
+            let caixa = rf(x0 + lw * 0.29 + wd / 2.0, y0 + wd / 2.0, x0 + lw - wd / 2.0, y0 + lh - wd / 2.0);
+            dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: caixa, radiusX: lw * 0.11, radiusY: lw * 0.11 }, br, wd, None);
+        }
+        return;
+    }
     // Bluetooth e Calculadora: desenhados aqui com a altura e o peso dos símbolos SF (issue #8)
     if name == "proprio.bluetooth" || name == "proprio.calculadora" {
         let (cx, cy, hh) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left).min(r.bottom - r.top));
         let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
         let ss = ui::d2d().CreateStrokeStyle(&props, None).ok();
         if name == "proprio.bluetooth" {
-            let (h, a, wd) = (hh * 0.40, hh * 0.21, hh * 0.085);
+            let (h, a, wd) = (hh * 0.40, hh * 0.21, hh * 0.085 + peso * 2.0);
             if let Ok(g) = ui::d2d().CreatePathGeometry() {
                 if let Ok(sk) = g.Open() {
                     sk.BeginFigure(pt(cx - a, cy - h * 0.5), D2D1_FIGURE_BEGIN_HOLLOW);
@@ -1554,7 +1599,7 @@ pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nam
                 }
             }
         } else {
-            let (wd, q, arm) = (hh * 0.085, hh * 0.25, hh * 0.15);
+            let (wd, q, arm) = (hh * 0.085 + peso * 2.0, hh * 0.25, hh * 0.15);
             draw_strokes(
                 dc,
                 br,
@@ -1574,6 +1619,10 @@ pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nam
     // símbolos em camadas, como o Mac desenha a Central (pedido do broco no Discord: "sections that aren't fully
     // opacity like the timer icon"); o Leopard (10.5) não tinha isso
     let sec = if liquid::leopard() { &[][..] } else { camadas_secundarias(name) };
+    // o Wi-Fi fica no traço do SVG: engrossado, os vãos entre os arcos quase somem (no Mac eles aparecem bem)
+    if peso > 0.0 && name != "wifi" && sec.is_empty() && simbolo::draw_peso(&rt, name, r, &br.cast().unwrap(), peso) {
+        return;
+    }
     if simbolo::draw_camadas(&rt, name, r, &br.cast().unwrap(), sec, 0.45) {
         return;
     }
@@ -1707,8 +1756,11 @@ unsafe fn circle(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, cc
         br.SetColor(&if on { on_color } else { p.off });
         dc.FillEllipse(&ell(cc, r, r), br);
     }
-    let s = r * 0.45; // idem (Sequoia e os círculos apagados do Tahoe)
-    sym(dc, br, sy, fb, rf(cc.x - s, cc.y - s, cc.x + s, cc.y + s), if on { col(1.0, 1.0, 1.0, 1.0) } else { p.off_glyph });
+    // Sequoia: o símbolo ocupa ~55% do círculo e é semibold, como nas capturas do Mac (com 45% e o traço regular
+    // ficava pequeno e fino); os círculos apagados do Tahoe continuam com 45%
+    let sequoia = !liquid::on();
+    let s = r * if sequoia { 0.55 } else { 0.45 };
+    sym_peso(dc, br, sy, fb, rf(cc.x - s, cc.y - s, cc.x + s, cc.y + s), if on { col(1.0, 1.0, 1.0, 1.0) } else { p.off_glyph }, if sequoia { 0.18 } else { 0.0 });
 }
 /// controle deslizante grosso do Sequoia: trilho translúcido, parte cheia branca e botão redondo na ponta
 unsafe fn slider(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, t: RectF, v: f32, sy: &str, fb: u16) {
@@ -1915,7 +1967,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     let rows = [
         (HitId::WifiBtn, HitId::Wifi, "wifi", 0xE701u16, "Wi‑Fi".to_string(), wifi_sub, st.radio[0] == 1),
         (HitId::BtBtn, HitId::Bt, "proprio.bluetooth", 0xE702, "Bluetooth".into(), bt_sub, st.radio[1] == 1),
-        (HitId::Airdrop, HitId::Airdrop, "dot.radiowaves.left.and.right", 0xE72D, "AirDrop".into(), air_sub, st.airdrop > 0),
+        (HitId::Airdrop, HitId::Airdrop, "proprio.airdrop", 0xE72D, "AirDrop".into(), air_sub, st.airdrop > 0),
     ];
     for (i, row) in rows.iter().enumerate() {
         let cy = conn.top + 26.0 + i as f32 * 44.0;
@@ -1937,7 +1989,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     let sw = (COL - G) / 2.0;
     let mc = rf(x2, M + 75.0, x2 + sw, M + CONN_H);
     let mir = rf(x2 + sw + G, M + 75.0, PW - M, M + CONN_H);
-    for (r, sy, fb, label, id) in [(mc, "squares.leading.rectangle", 0xE7C4u16, tr("Organizador\nVisual"), HitId::Stage), (mir, "rectangle.on.rectangle", 0xEC15, tr("Espelhar\nTela"), HitId::Mirror)] {
+    for (r, sy, fb, label, id) in [(mc, "proprio.organizador", 0xE7C4u16, tr("Organizador\nVisual"), HitId::Stage), (mir, "rectangle.on.rectangle", 0xEC15, tr("Espelhar\nTela"), HitId::Mirror)] {
         tile(dc, &br, &p, r);
         let aceso = id == HitId::Stage && palco::on();
         if aceso {
@@ -1949,7 +2001,9 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
             }
         }
         let cx = (r.left + r.right) / 2.0;
-        sym(dc, &br, sy, fb, rf(cx - 10.0, r.top + 12.0, cx + 10.0, r.top + 28.0), if aceso { col(1.0, 1.0, 1.0, 1.0) } else { p.text });
+        // Sequoia: o símbolo maior e semibold, como no Mac
+        let (meio, alto, peso) = if liquid::on() || leo { (10.0, 16.0, 0.0) } else { (10.6, 16.2, 0.18) };
+        sym_peso(dc, &br, sy, fb, rf(cx - meio, r.top + 10.5, cx + meio, r.top + 10.5 + alto), if aceso { col(1.0, 1.0, 1.0, 1.0) } else { p.text }, peso);
         text(dc, &br, &label, rf(r.left + 2.0, r.top + 30.0, r.right - 2.0, r.bottom - 4.0), &tf_tile, p.text);
         hit(id, r);
     }
