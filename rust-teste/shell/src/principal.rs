@@ -424,7 +424,9 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         *st = Kb { win_down: true, win_combo: mods_agora(), win_vk: pend, win_at: WIN_JANELA_AT.load(Ordering::Relaxed), cap_key: st.cap_key, mac_key_vk: st.mac_key_vk, spot_segura: st.spot_segura, finder_held: st.finder_held, ..Default::default() };
     }
     // issue #60: o "soltar" do Win às vezes não passa por aqui (UAC, Ctrl+Alt+Del): vale o estado real
-    if !win && st.win_down && !st.win_segurado && !down_now(VK_LWIN) && !down_now(VK_RWIN) {
+    // (o Win engolido com o Spotlight/Launchpad na frente também: o Windows nunca o viu descer, então para ele a tecla
+    // está solta, e o Win+Espaço que devia fechar o Spotlight perdia o Win no meio)
+    if !win && st.win_down && !st.win_segurado && !(st.win_engolido && (crate::launchpad::is_open() || crate::spotlight::is_open())) && !down_now(VK_LWIN) && !down_now(VK_RWIN) {
         st.win_down = false;
         st.cap_key = 0;
         st.mac_key_vk = 0;
