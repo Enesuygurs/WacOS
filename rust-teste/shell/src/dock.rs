@@ -3831,6 +3831,12 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            // o ponteiro acabou de entrar com a ampliação ligada: o Dock sobe para o topo antes de os ícones crescerem.
+            // Uma janela "sempre por cima" que veio para a frente depois do Dock (vídeo ou jogo em tela inteira, por
+            // exemplo) ficava por cima dele e os ícones ampliados apareciam cortados, embaixo dela
+            if st.magnify && st.mouse_x < 0.0 {
+                sobe_para_ampliar();
+            }
             st.mouse_x = x;
             st.last_mouse_x = x;
             // o ponteiro pode sair sem WM_MOUSELEAVE (depois do clique com captura, ou o Dock descendo por baixo dele
@@ -4693,6 +4699,44 @@ pub fn external_drop(p: POINT) -> Option<i32> {
         paint();
     }
     r
+}
+/// a ampliação começou: o Dock (vidro, ícones e miniaturas) e os menus do Shell vão para o topo da faixa "sempre por
+/// cima" só se alguma janela de outro programa estiver acima do Dock e cobrir a faixa dele. Diferente do raise(), as
+/// alheias não voltam por cima: enquanto o ponteiro está no Dock, os ícones ampliados precisam ficar visíveis
+fn sobe_para_ampliar() {
+    let st = d();
+    if st.icons.0.is_null() {
+        return;
+    }
+    unsafe {
+        let mut faixa = RECT::default();
+        let _ = GetWindowRect(st.icons, &mut faixa);
+        let eu = comum::windows::Win32::System::Threading::GetCurrentProcessId();
+        let mut cobre = false;
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        while !w.0.is_null() && w != st.icons {
+            if IsWindowVisible(w).as_bool() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(w, Some(&mut pid));
+                let mut r = RECT::default();
+                let mut x = RECT::default();
+                if pid != eu && GetWindowRect(w, &mut r).is_ok() && IntersectRect(&mut x, &r, &faixa).as_bool() && !["tooltips_class32", "#32768"].contains(&shell::class_name(w).as_str()) {
+                    cobre = true;
+                    break;
+                }
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+        }
+        if !cobre {
+            return;
+        }
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if !st.thumb_wnd.0.is_null() {
+            let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+    menus_por_cima();
 }
 /// por cima de janelas de tela inteira nossas (Launchpad)
 pub fn raise() {
