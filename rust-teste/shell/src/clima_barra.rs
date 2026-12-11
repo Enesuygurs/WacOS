@@ -65,10 +65,10 @@ struct Pal {
 }
 fn colors() -> Pal {
     if ui::dark() {
-        return Pal { tint: col(0.13, 0.13, 0.15, 0.46), text: col(1.0, 1.0, 1.0, 0.95), text2: col(1.0, 1.0, 1.0, 0.62), sep: col(1.0, 1.0, 1.0, 0.20), hover: col(1.0, 1.0, 1.0, 0.10), chuva: col(0.66, 0.78, 0.90, 0.95) };
+        return Pal { tint: crate::som::colors().tint, text: col(1.0, 1.0, 1.0, 0.95), text2: col(1.0, 1.0, 1.0, 0.62), sep: col(1.0, 1.0, 1.0, 0.20), hover: col(1.0, 1.0, 1.0, 0.10), chuva: col(0.66, 0.78, 0.90, 0.95) };
     }
     Pal {
-        tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) },
+        tint: crate::som::colors().tint,
         text: col(0.0, 0.0, 0.0, 0.86),
         text2: col(0.0, 0.0, 0.0, 0.50),
         sep: col(0.0, 0.0, 0.0, 0.10),
@@ -77,11 +77,7 @@ fn colors() -> Pal {
     }
 }
 fn raio() -> f32 {
-    if liquid::on() {
-        14.0
-    } else {
-        12.0
-    }
+    crate::som::menu_r()
 }
 fn altura() -> f32 {
     let aviso = s().dados.as_ref().is_some_and(|d| d.tempestade);

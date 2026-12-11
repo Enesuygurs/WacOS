@@ -147,7 +147,7 @@ struct Pal {
 fn colors() -> Pal {
     if ui::dark() {
         return Pal {
-            tint: col(0.13, 0.13, 0.14, 0.62),
+            tint: crate::som::colors().tint,
             text: col(1.0, 1.0, 1.0, 0.92),
             text2: col(1.0, 1.0, 1.0, 0.50),
             sep: col(1.0, 1.0, 1.0, 0.12),
@@ -159,7 +159,7 @@ fn colors() -> Pal {
         };
     }
     Pal {
-        tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) },
+        tint: crate::som::colors().tint,
         text: col(0.0, 0.0, 0.0, 0.86),
         text2: col(0.0, 0.0, 0.0, 0.48),
         sep: col(0.0, 0.0, 0.0, 0.10),
@@ -172,7 +172,7 @@ fn colors() -> Pal {
 }
 
 fn raio() -> f32 {
-    if liquid::on() { 14.0 } else { 12.0 }
+    crate::som::menu_r()
 }
 
 fn sc() -> f32 {
@@ -770,7 +770,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
 
     layer(dc, fade);
     if !st.g.glass {
-        br.SetColor(&if dark { col(0.17, 0.17, 0.18, 0.85) } else { col(0.965, 0.965, 0.965, 0.85) });
+        br.SetColor(&if dark { col(0.17, 0.17, 0.18, 0.80) } else { col(0.965, 0.965, 0.965, 0.80) });
         dc.FillRoundedRectangle(&rr(all, r, r), &br);
     }
     if liquid::on() {
