@@ -1529,7 +1529,9 @@ fn shelf_drag_out(i: usize) {
         let Ok(d) = it.BindToHandler::<_, IDataObject>(None, &BHID_DataObject) else { return };
         let src: IDropSource = Fonte.into();
         let mut eff = DROPEFFECT(0);
+        crate::mesa::arrastando(true);
         let hr = DoDragDrop(&d, &src, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &mut eff);
+        crate::mesa::arrastando(false);
         if hr == DRAGDROP_S_DROP && (eff.0 & DROPEFFECT_MOVE.0 != 0 || !std::path::Path::new(&p).exists()) {
             st.shelf.retain(|x| *x != p);
             shelf_save();

@@ -538,6 +538,24 @@ fn bump_pulse() {
 unsafe extern "system" fn pulse_timer(_: HWND, _: u32, _: usize, _: u32) {
     bump_pulse();
 }
+/// arrastando um arquivo (SHDoDragDrop/DoDragDrop): o laço do arraste é do Windows e segura a thread da interface
+/// enquanto o botão está apertado. Sem avisar o vigia, um arraste demorado (mais de 15 s com o botão apertado)
+/// parecia um Shell travado e o vigia derrubava o Shell no meio do arraste
+pub fn arrastando(on: bool) {
+    static EV: AtomicIsize = AtomicIsize::new(0);
+    unsafe {
+        if EV.load(Ordering::Relaxed) == 0 {
+            let n = wz(&format!("SequoiaShellArraste-{}", GetCurrentProcessId()));
+            if let Ok(h) = CreateEventW(None, true, false, pc(&n)) {
+                EV.store(h.0 as isize, Ordering::Relaxed);
+            }
+        }
+        let h = HANDLE(EV.load(Ordering::Relaxed) as _);
+        if !h.is_invalid() {
+            let _ = if on { SetEvent(h) } else { ResetEvent(h) };
+        }
+    }
+}
 fn start_watchdog() {
     let st = s();
     unsafe {
@@ -2776,7 +2794,9 @@ fn start_drag(idx: usize) {
         let ib = icon_box(&st.items[idx]);
         st.grab = POINT { x: c.x - p.r.left - ib.left as i32, y: c.y - p.r.top - ib.top as i32 };
         imagem_do_arraste(&obj, &st.items[idx], st.grab, ib.right - ib.left);
+        arrastando(true);
         let _ = SHDoDragDrop(p.h, &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+        arrastando(false);
     }
     st.drag_src = false;
     st.drag_anchor = -1;
@@ -4498,6 +4518,8 @@ pub fn watchdog(args: &[String]) -> bool {
             let _ = RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F11.0 as u32);
             let hs = [ev, proc_];
             let mut hung_since = 0u32;
+            let mut arraste = HANDLE::default();
+            let mut arraste_desde = 0u32;
             loop {
                 r = MsgWaitForMultipleObjects(Some(&hs), false, 1000, QS_ALLINPUT);
                 if r == WAIT_OBJECT_0 || r.0 == WAIT_OBJECT_0.0 + 1 {
@@ -4518,6 +4540,25 @@ pub fn watchdog(args: &[String]) -> bool {
                     hung_since = 0;
                 }
                 last_loop = now;
+                // arraste de arquivo em andamento (até 2 min): a thread está no laço do Windows, não travada
+                if arraste.is_invalid() {
+                    arraste = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&wz(&format!("SequoiaShellArraste-{pid}")))).unwrap_or_default();
+                }
+                if !arraste.is_invalid() && WaitForSingleObject(arraste, 0) == WAIT_OBJECT_0 {
+                    if arraste_desde == 0 {
+                        arraste_desde = now;
+                    }
+                    if now.wrapping_sub(arraste_desde) < 120_000 {
+                        pulse_since = now;
+                        hung_since = 0;
+                        if !pulse.is_null() {
+                            last_pulse = std::ptr::read_volatile(pulse);
+                        }
+                        continue;
+                    }
+                } else {
+                    arraste_desde = 0;
+                }
                 // pulso parado há 20 s: a interface está presa, mesmo respondendo a mensagens
                 if pulse.is_null() {
                     if pulse_map.is_invalid() {

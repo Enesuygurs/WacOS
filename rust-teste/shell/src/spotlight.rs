@@ -3866,7 +3866,9 @@ fn start_file_drag(h: HWND, rowi: i32) {
         }
         st.fpress = -1;
         st.file_drag = true;
+        crate::mesa::arrastando(true);
         let hr = SHDoDragDrop(h, &d, None, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        crate::mesa::arrastando(false);
         st.file_drag = false;
         let eff = hr.as_ref().map(|e| e.0).unwrap_or(0);
         log!("spotlight: arrastou {path} -> efeito {eff}");
