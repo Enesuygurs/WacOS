@@ -868,12 +868,20 @@ unsafe fn sq_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, 
         SqIcone::Sinal(_) => ("wifi", 0xE701),
         SqIcone::Simbolo(nome, fb) => (nome, fb),
     };
-    central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta);
-    let mut dir = mw - SQ_M - 8.0;
+    // como no Mac: o mesmo símbolo do Wi-Fi dentro do círculo mostra a força do sinal; os arcos que faltam ficam
+    // apagados (as figuras do próprio símbolo, como as ondas do volume: 0 o ponto com o arco de dentro, 1 e 2 os de
+    // fora). Não há outro indicador de sinal à direita, só o cadeado
     if let SqIcone::Sinal(sig) = icone {
-        draw_signal(dc, br, mw - SQ_M - 10.0, cy + 4.5, sig, p.text);
-        dir -= 24.0;
+        let apagadas: &[usize] = if sig >= 72 { &[] } else if sig >= 45 { &[2] } else { &[1, 2] };
+        br.SetColor(&tinta);
+        let rt: ID2D1RenderTarget = dc.cast().unwrap();
+        if !comum::simbolo::draw_camadas(&rt, nome, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), &br.cast().unwrap(), apagadas, 0.3) {
+            central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta);
+        }
+    } else {
+        central::sym(dc, br, nome, fb, rf(cx - 6.5, cy - 6.5, cx + 6.5, cy + 6.5), tinta);
     }
+    let mut dir = mw - SQ_M - 8.0;
     if cadeado {
         central::sym(dc, br, "lock.fill", 0xE72E, rf(dir - 13.0, cy - 5.5, dir - 2.0, cy + 5.5), p.text2);
         dir -= 18.0;
