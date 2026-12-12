@@ -705,7 +705,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         for (i, it) in items.iter().enumerate() {
             let r = rf(mx + 5.0, my + 5.0 + i as f32 * ih, mx + mw - 5.0, my + 5.0 + (i + 1) as f32 * ih);
             if i as i32 == st.menu_hover {
-                br.SetColor(&col(0.04, 0.47, 1.0, 1.0));
+                br.SetColor(&crate::ui::destaque_ou(col(0.04, 0.47, 1.0, 1.0)));
                 dc.FillRoundedRectangle(&rr(r, 4.0, 4.0), &br);
             }
             br.SetColor(&col(1.0, 1.0, 1.0, 0.95));

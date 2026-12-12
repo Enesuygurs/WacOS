@@ -779,7 +779,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, k: f32) {
     let hover_card = st.hover >= 0 && (st.hover as usize) < st.wins.len() && { let w = &st.wins[st.hover as usize]; w.placeholder || IsIconic(w.h).as_bool() };
     if hover_card && !st.closing && !st.comp_anim {
         let c = current(&st.wins[st.hover as usize]);
-        br.SetColor(&col(0.04, 0.52, 1.0, 1.0));
+        br.SetColor(&ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)));
         dc.DrawRoundedRectangle(&rr(rf(c.left / k, c.top / k, c.right / k, c.bottom / k), 10.0, 10.0), &br, 3.0, None);
     } else if st.hover >= 0 && (st.hover as usize) < st.wins.len() && !st.closing && !st.comp_anim {
         let wn = &st.wins[st.hover as usize];
@@ -799,7 +799,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, k: f32) {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
             text(dc, t2, &st.tf_title, rf(tr_.left + 15.0, tr_.top, tr_.right - 15.0, tr_.bottom), &br);
         } else {
-            br.SetColor(&col(0.04, 0.52, 1.0, 1.0));
+            br.SetColor(&ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)));
             dc.DrawRoundedRectangle(&rr(rf(d.left - 3.0, d.top - 3.0, d.right + 3.0, d.bottom + 3.0), 10.0, 10.0), &br, 3.5, None);
             let tww = (ttw + 24.0).min(d.right - d.left + 80.0);
             let cx = (d.left + d.right) / 2.0;
