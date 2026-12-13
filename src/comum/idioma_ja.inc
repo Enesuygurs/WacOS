@@ -1767,6 +1767,8 @@
 { L"Mostrar o Finder", L"Finder を表示" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"オフにすると、Finder はウインドウが開いているときだけ Dock に表示されます。" },
 { L"Altura da barra de menus", L"メニューバーの高さ" },
+{ L"Barra de menus clássica (26 pt)", L"クラシックメニューバー（26 pt）" },
+{ L"A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia.", L"macOS Sequoia の 24 pt ではなく、以前の WacOS の高さを使います。Sequoia テーマのみ。" },
 { L"Menor", L"小さく" },
 { L"Maior", L"大きく" },
 { L"%ls disponíveis", L"%ls 使用可能" },

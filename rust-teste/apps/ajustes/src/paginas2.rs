@@ -529,6 +529,8 @@ fn barra_menus() -> Page {
         0xE8A7,
         C_GRAY,
     );
+    // a barra do Sequoia com a altura de antes (26 pt em vez dos 24 do Mac); quem já usava o WacOS começa com ela
+    let classica = with_icon(toggle("Barra de menus clássica (26 pt)", is1("barra_altura_classica", "0"), flag_set("barra_altura_classica"), "A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia."), 0xE8A7, C_GRAY);
     // issue #150: o logo do Windows no lugar da maçã, no canto da barra
     let logo = with_icon(
         popup("Logo da barra de menus", &["Maçã", "Windows"], || (setting("logo_barra", "apple") == "windows") as i32, |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" })),
@@ -569,7 +571,7 @@ fn barra_menus() -> Page {
     let kb_label = with_icon(popup("Sigla do teclado na barra de menus", &["País (A, BR…)", "Idioma (EN, AR…)"], || (setting("barra_sigla_teclado", "pais") == "idioma") as i32, |i| set_setting("barra_sigla_teclado", if i == 1 { "idioma" } else { "pais" })), 0xE765, C_GRAY);
     // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
     let uso = |rotulo: &str, chave: &'static str, icone: u16| with_icon(toggle(rotulo, is1(chave, "0"), flag_set(chave), ""), icone, C_GRAY);
-    barra.extend([ocultar, imersivo, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]);
+    barra.extend([ocultar, imersivo, tela_cheia, altura, classica, logo, baixo, todos, priv_, priv_wacos]);
     p.groups.push(g(barra, "Barra de Menus", ""));
     p.groups.push(g0(vec![clock, formato, segundos, temp]));
     p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));

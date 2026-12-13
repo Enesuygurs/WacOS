@@ -1778,6 +1778,8 @@
 { L"Mostrar o Finder", L"Show Finder" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"When off, Finder only shows in the Dock while it has a window open." },
 { L"Altura da barra de menus", L"Menu bar height" },
+{ L"Barra de menus clássica (26 pt)", L"Classic menu bar (26 pt)" },
+{ L"A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia.", L"The height from earlier WacOS versions instead of the 24 pt of macOS Sequoia. Sequoia theme only." },
 { L"Menor", L"Smaller" },
 { L"Maior", L"Larger" },
 { L"%ls disponíveis", L"%ls available" },

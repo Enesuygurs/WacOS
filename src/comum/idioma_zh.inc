@@ -1770,6 +1770,8 @@
 { L"Mostrar o Finder", L"显示访达" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"关闭后，访达只在有窗口打开时出现在程序坞中。" },
 { L"Altura da barra de menus", L"菜单栏高度" },
+{ L"Barra de menus clássica (26 pt)", L"经典菜单栏（26 pt）" },
+{ L"A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia.", L"使用以前 WacOS 版本的高度，而不是 macOS Sequoia 的 24 pt。仅限 Sequoia 主题。" },
 { L"Menor", L"较小" },
 { L"Maior", L"较大" },
 { L"%ls disponíveis", L"%ls 可用" },
