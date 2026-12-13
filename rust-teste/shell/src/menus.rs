@@ -434,7 +434,7 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
         }
         let hot = i as i32 == l.hover && !it.disabled;
         if hot {
-            br.SetColor(&if golden { col(0.0, 122.0 / 255.0, 1.0, 1.0) } else { col(0.04, 0.40, 0.95, 1.0) }); // azul de destaque do Mac
+            br.SetColor(&ui::destaque_ou(if golden { col(0.0, 122.0 / 255.0, 1.0, 1.0) } else { col(0.04, 0.40, 0.95, 1.0) })); // cor de destaque do Mac
             let (inn, rad) = if golden { (5.5, 7.0) } else { (INSET, 4.0) };
             rt.FillRoundedRectangle(&rr(rf(inn, it.r.top, l.w - inn, it.r.bottom), rad, rad), &br);
         }

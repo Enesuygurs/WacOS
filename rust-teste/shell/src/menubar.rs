@@ -55,27 +55,21 @@ use comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use crate::tray::{self, TrayIcon};
 use crate::{backdrop, liquid, log, shell, ui};
 
-const BAR_PT_SEQUOIA: f32 = 26.0;
+/// Sequoia: 24 pt, como no Mac sem entalhe (HIG da Apple; medido num print do Sequoia a 2560x1440, 1:1)
+const BAR_PT_SEQUOIA: f32 = 24.0;
+/// Sequoia: quanto o fundo de um título de menu aberto passa do item, de cada lado (print do Mac: 16 do texto, 11 de folga)
+const MENU_FUNDO_EXTRA: f32 = 5.0;
 /// issue #68: Ajustes > Central de Controle > "Altura da barra de menus" (barra_altura = menor | padrao | maior): -3 ou
-/// +6 pt sobre a do tema. Lida no máximo uma vez por segundo (a altura é usada a cada desenho).
+/// +6 pt sobre a do tema. Lida na hora (o ajuste está na memória): com cache, o aviso dos Ajustes chegava antes de ele
+/// vencer e o apply_theme não via a mudança, a janela ficava com a altura velha até reiniciar o Shell
 fn bar_extra() -> f32 {
-    static V: Global<(f32, u64)> = Global::new((0.0, 0));
-    let v = V.get();
-    let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
-    if v.1 == 0 || agora - v.1 > 1000 {
-        v.1 = agora;
-        let a = shell::setting("barra_altura", "padrao");
-        v.0 = if a == "maior" {
-            6.0
-        } else if a == "menor" {
-            -3.0
-        } else {
-            0.0
-        };
+    match shell::setting("barra_altura", "padrao").as_str() {
+        "maior" => 6.0,
+        "menor" => -3.0,
+        _ => 0.0,
     }
-    v.0
 }
-/// altura da barra: Tahoe 30 pt (medido no macOS 26), Leopard 22 pt, Sequoia 26 (mais a escolha do issue #68)
+/// altura da barra: Tahoe 30 pt (medido no macOS 26), Leopard 22 pt, Sequoia 24 (mais a escolha do issue #68)
 pub fn bar_pt() -> f32 {
     (if liquid::on() {
         30.0
@@ -87,11 +81,16 @@ pub fn bar_pt() -> f32 {
 }
 /// espaço de cada lado de um ícone de status (Mac: ~10 pt; Tahoe ~8)
 fn pad() -> f32 {
-    if liquid::on() {
+    if liquid::on() || tema_seq() {
         8.0
     } else {
         10.0
     }
+}
+/// o tema Sequoia (sem o Liquid Glass e sem o Leopard). Medidas do print do Sequoia a 2560x1440 (1:1): 15 a 20 entre
+/// os símbolos da direita, o texto 1 acima do centro, o relógio a 19 da borda
+fn tema_seq() -> bool {
+    !liquid::on() && !liquid::leopard()
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -1398,6 +1397,8 @@ unsafe fn gradient(rt: &ID2D1RenderTarget, stops: &[(f32, Cor)], a: Ponto, b: Po
 }
 unsafe fn txt(rt: &ID2D1RenderTarget, t: &str, tf: &IDWriteTextFormat, r: RectF, b: &ID2D1SolidColorBrush) {
     let w_ = w(t);
+    // Sequoia: as maiúsculas de 6 a 15 numa barra de 24 (1 acima do centro), como no print do Mac
+    let r = if tema_seq() { rf(r.left, r.top - 1.0, r.right, r.bottom - 1.0) } else { r };
     rt.DrawText(&w_, tf, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
 }
 unsafe fn draw_battery(
@@ -1742,8 +1743,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawRoundedRectangle(&comum::rr(rf(r.left + 1.5, 2.5, r.right - 1.5, hh - 2.5), rad - 0.5, rad - 0.5), &br, 0.8, None);
             return;
         }
+        // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 3
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
-        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 2.0, r.right, hh - 2.0), 4.0, 4.0), &br);
+        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 3.0, 3.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
         lit_now.set(false);
@@ -1757,16 +1759,26 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Clima && crate::clima_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
-            highlight(r);
+            // Sequoia: o fundo do nome do app e dos títulos de menu vai 16 além do texto (o item tem 11), como no Mac
+            let mais = if !liquid::on() && !leo && matches!(k, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+            highlight(rf(r.left - mais, r.top, r.right + mais, r.bottom));
         }
     };
     let white = col(1.0, 1.0, 1.0, 1.0);
     let fg_or_lit = || if lit_now.get() { white } else { fgc };
     // esquerda (Tahoe: o menu Apple em x 10, com 34 de largura)
-    let mut x = if liquid::on() { 10.0 } else { 8.0 };
-    add(rf(x, 0.0, x + 34.0, hh), Kind::Logo, 0);
+    // Sequoia (print a 2x): o fundo da maçã de x 6 a 47, a maçã de 12 x 15,5 no meio dele, 1,25 acima do centro
+    let seq = !liquid::on() && !leo;
+    let mut x = if liquid::on() { 10.0 } else if seq { 6.0 } else { 8.0 };
+    let logo_w = if seq { 41.0 } else { 34.0 };
+    add(rf(x, 0.0, x + logo_w, hh), Kind::Logo, 0);
     br.SetColor(&fg_or_lit());
-    let maca = rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5);
+    let maca = if seq {
+        let (cx, cy) = (x + logo_w / 2.0 + 0.3, hh / 2.0 - 0.9);
+        rf(cx - 6.4, cy - 8.0, cx + 6.4, cy + 8.0)
+    } else {
+        rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5)
+    };
     if shell::setting("logo_barra", "apple") == "windows" {
         // issue #150: logo do Windows no lugar da maçã: quatro quadrados retos
         let (cx, cy, sq, gp) = (x + 17.0, hh / 2.0, 6.2f32, 1.2f32);
@@ -1785,13 +1797,19 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     } else if !simbolo::draw(rt, "apple.logo", maca, &br.cast().unwrap()) {
         draw_logo(rt, &br, x + 17.0, hh / 2.0);
     }
-    x += 34.0;
+    x += logo_w;
     let app_name = s().app_name.clone();
-    let aw = ui::text_width(&tf_b, &app_name) + 20.0;
+    // Sequoia: 11 de cada lado do nome do app e dos menus (23 entre os títulos), o texto no meio do fundo; o nome
+    // começa a 54,5 da borda, então o fundo dele começa 3,5 antes do fim do da maçã (só um aparece por vez)
+    let menu_pad = if seq { 11.0 } else { 10.0 };
+    if seq {
+        x -= 3.5;
+    }
+    let aw = ui::text_width(&tf_b, &app_name) + 2.0 * menu_pad;
     if x + aw <= lim_e {
         add(rf(x, 0.0, x + aw, hh), Kind::App, 0);
         br.SetColor(&fg_or_lit());
-        txt(rt, &app_name, &tf_b, rf(x + 10.0, 0.0, x + aw, hh), &br);
+        txt(rt, &app_name, &tf_b, rf(x + menu_pad, 0.0, x + aw, hh), &br);
         x += aw;
     }
     let left_end = x;
@@ -1874,7 +1892,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     // movida com Command (Ctrl) + arrastar, ela passa para a fila dos itens que mudam de lugar, à esquerda da Central
     if siri::pronta() && shell::setting("barra_siri", "1") != "0" && !ordem().contains(&"barra_siri") {
         let bx = slot(16.0, Kind::Siri, 0, &mut r);
-        if !sym("apple.intelligence", bx, 16.0) {
+        if !sym("apple.intelligence", bx, if tema_seq() { 14.5 } else { 16.0 }) {
             rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
         }
     }
@@ -1987,7 +2005,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let bx = slot(18.0, Kind::Net, 0, &mut r);
                 if st.wired && !st.wifi_on {
                     glyph(0xE839, bx); // Ethernet (Segoe Fluent Icons e MDL2 Assets)
-                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, 14.0) {
+                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, if tema_seq() { 13.0 } else { 14.0 }) {
                     glyph(0xE701, bx);
                 }
             }
@@ -1999,7 +2017,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let label = (estilo == EstiloBateria::Separado).then(|| format!("{pct}%"));
                 let icon_width = body_width + 3.5;
                 let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
-                let body = rf(bx.left, hh / 2.0 - 6.0, bx.left + body_width, hh / 2.0 + 6.0);
+                // Sequoia: 12 de altura com o contorno (print do Mac)
+                let meia = if tema_seq() { 5.5 } else { 6.0 };
+                let body = rf(bx.left, hh / 2.0 - meia, bx.left + body_width, hh / 2.0 + meia);
                 draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, inside);
                 if let Some(label) = label {
                     txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
@@ -2034,13 +2054,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             }
             "barra_spotlight" => {
                 let bx = slot(15.0, Kind::Spot, 0, &mut r);
-                if !sym("magnifyingglass", bx, 15.0) {
+                if !sym("magnifyingglass", bx, if tema_seq() { 13.0 } else { 15.0 }) {
                     glyph(0xE721, bx);
                 }
             }
             "barra_siri" => {
                 let bx = slot(16.0, Kind::Siri, 0, &mut r);
-                if !sym("apple.intelligence", bx, 16.0) {
+                if !sym("apple.intelligence", bx, if tema_seq() { 14.5 } else { 16.0 }) {
                     rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
                 }
             }
@@ -2245,13 +2265,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     }
     // menus do app (entre o nome e os ícones)
     for (i, t) in s().titles.clone().iter().enumerate() {
-        let w_ = ui::text_width(&tf_n, t) + 20.0;
+        let w_ = ui::text_width(&tf_n, t) + 2.0 * menu_pad;
         if x + w_ > (r - 8.0).min(lim_e) {
             break;
         }
         add(rf(x, 0.0, x + w_, hh), Kind::Menu, i as i32);
         br.SetColor(&fg_or_lit());
-        txt(rt, t, &tf_n, rf(x + 10.0, 0.0, x + w_, hh), &br);
+        txt(rt, t, &tf_n, rf(x + menu_pad, 0.0, x + w_, hh), &br);
         x += w_;
     }
 }
@@ -2449,13 +2469,13 @@ fn logo_menu() -> Vec<Item> {
         sep(),
         it(&tr("Itens Recentes"), 0).sub(recent),
         sep(),
-        it(&tr("Forçar Encerrar…"), 103),
+        it(&tr("Forçar Encerrar…"), 103).shortcut("Ctrl+Alt+Esc"), // o atalho do Shell (principal.rs), como o ⌥⌘⎋ do Mac
         sep(),
         it(&tr("Repousar"), 104),
         it(&tr("Reiniciar…"), 105),
         it(&tr("Desligar…"), 106),
         sep(),
-        it(&tr("Bloquear Tela"), 107),
+        it(&tr("Bloquear Tela"), 107).shortcut("Win+L"),
         it(&format!("{}{}…", tr("Encerrar Sessão de "), from_w(&user)), 108),
         sep(),
         // reinicia só o WacOS (barra, Dock, mesa, vidro), não o PC: o mesmo "ShellReiniciar" do Ajustes e da atualização
@@ -2809,7 +2829,8 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = GetWindowRect(cur(), &mut wr);
     }
     let h = bs().hits[hit as usize];
-    let mut p = POINT { x: wr.left + (h.r.left * sc).round() as i32, y: wr.bottom };
+    let extra = if !liquid::on() && !liquid::leopard() && matches!(h.kind, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+    let mut p = POINT { x: wr.left + ((h.r.left - extra) * sc).round() as i32, y: wr.bottom };
     // Tahoe: o menu abre 1 pt abaixo da barra e 4 pt à esquerda do título
     if liquid::on() {
         p = POINT { x: wr.left + ((h.r.left + 6.0) * sc).round() as i32, y: wr.bottom + sc.round() as i32 };
@@ -2825,7 +2846,13 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
     }
     let id = ctxmenu::show_items(s().owner, p, items);
     unsafe {
-        let _ = ShowWindow(s().owner, SW_HIDE);
+        if s().trocando {
+            // trocando de menu: a dona fica na frente até o próximo abrir; se ele não abrir (o menu do app não veio),
+            // o temporizador 7 a esconde e devolve a frente ao app
+            SetTimer(s().bar, 7, 600, None);
+        } else {
+            let _ = ShowWindow(s().owner, SW_HIDE);
+        }
     }
     s().closed_hit = hit;
     s().closed_hit_at = unsafe { GetTickCount() };
@@ -3574,6 +3601,17 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         WM_TIMER => {
             if w_.0 == 2 {
                 tique_ocultar();
+                return LRESULT(0);
+            }
+            if w_.0 == 7 {
+                // a troca de menu não abriu outro: esconde a dona e devolve a frente ao app
+                let _ = KillTimer(h, 7);
+                if s().open < 0 && !ctxmenu::is_open() {
+                    let _ = ShowWindow(s().owner, SW_HIDE);
+                    if !s().fg.0.is_null() && IsWindow(s().fg).as_bool() {
+                        let _ = SetForegroundWindow(s().fg);
+                    }
+                }
                 return LRESULT(0);
             }
             if desligada() {

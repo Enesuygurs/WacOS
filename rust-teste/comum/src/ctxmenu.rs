@@ -256,6 +256,12 @@ fn golden() -> bool {
     let t = tahoe();
     t && if *GLASS_SET.get() { GLASS.get().golden } else { FILE_THEME.lock().unwrap().2 }
 }
+/// macOS Sequoia (sem o Liquid Glass e sem o Leopard): as medidas do menu da barra tiradas de um print do Sequoia
+/// (a 2x): linha de 22, separador de 11 com o fio de 1 pt a 14,5 das bordas, texto a 15, atalho a 16 da direita, seta a
+/// 18 da direita, menu com canto 6
+fn sequoia() -> bool {
+    !tahoe() && !leopard()
+}
 /// Mac OS X Leopard (sem o Liquid Glass): menus brancos translúcidos e o item escolhido num degradê azul
 fn leopard() -> bool {
     let t = tahoe();
@@ -850,7 +856,9 @@ fn full_list(raw: &[MItem]) -> Vec<MItem> {
 const PAD_Y: f32 = 5.0;
 const INSET: f32 = 5.0;
 const ITEM_H: f32 = 22.0;
-const SEP_H: f32 = 9.0;
+const SEP_H: f32 = 11.0;
+/// o azul do destaque do menu do Sequoia no tema claro, medido no print (82,148,245): opaco
+const AZUL_SEQUOIA: Cor = Cor { r: 0.322, g: 0.580, b: 0.961, a: 1.0 };
 const HDR_H: f32 = 20.0;
 const FONT_SZ: f32 = 13.0;
 const HDR_FONT: f32 = 11.0;
@@ -890,7 +898,8 @@ fn pad_y() -> f32 {
     }
 }
 fn inset() -> f32 {
-    if golden() {
+    // Sequoia: o destaque a 5,5 da borda (11 px no print a 2x)
+    if golden() || sequoia() {
         5.5
     } else {
         INSET
@@ -918,6 +927,8 @@ fn hot_r() -> f32 {
 fn card_r() -> f32 {
     if golden() {
         11.0
+    } else if sequoia() {
+        6.0
     } else {
         12.0
     }
@@ -1397,6 +1408,8 @@ unsafe fn layout(l: &mut Level, sc: f32) -> (f32, f32) {
         16.0
     } else if tahoe() {
         14.0
+    } else if sequoia() {
+        15.0
     } else {
         16.0
     }) * sc;
@@ -1835,12 +1848,16 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         bg = col(1.0, 1.0, 1.0, 0.94); // Leopard: sempre claro
     }
     let dkt = dk && !leo;
+    let sc_dim = brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.40) } else { col(0.0, 0.0, 0.0, 0.40) });
+    let Some(sc_dim) = sc_dim else { return };
     let (Some(text), Some(dim), Some(sep), Some(hdr), Some(accent), Some(white)) = (
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, if leo { 1.0 } else { 0.88 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.30) } else { col(0.0, 0.0, 0.0, 0.30) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.12) } else { col(0.0, 0.0, 0.0, if leo { 0.14 } else { 0.10 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) }),
-        brush(rt, col(0.0, 0.39, 0.88, 1.0)),
+        // Sequoia: o azul do destaque com a vibração do menu por baixo (no print, o #007AFF sai 81,147,244 sobre o
+        // fundo claro: ~72% de opacidade); nos outros temas, a cor cheia
+        brush(rt, if sequoia() { crate::ajustes::destaque_rgb().map(|(r, g, b)| col(r, g, b, 0.72)).unwrap_or(if dkt { col(0.0, 0.478, 1.0, 0.72) } else { AZUL_SEQUOIA }) } else { crate::ajustes::destaque_rgb().map(|(r, g, b)| col(r, g, b, 1.0)).unwrap_or(col(0.0, 0.39, 0.88, 1.0)) }),
         brush(rt, col(1.0, 1.0, 1.0, 1.0)),
     ) else {
         return;
@@ -1864,6 +1881,13 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
     for (i, m) in l.items().iter().enumerate() {
         let r = l.rects[i];
         if m.sep {
+            if sequoia() {
+                // Sequoia: o fio de 1 pt (2 px a 2x), alinhado à grade de pixels, a 14,5 das bordas
+                let t = sc.round().max(1.0);
+                let yy = ((r.top + r.bottom) / 2.0 - t / 2.0).round();
+                rt.FillRectangle(&rf((14.5 * sc).round(), yy, ww - (14.5 * sc).round(), yy + t), &sep);
+                continue;
+            }
             let yy = ((r.top + r.bottom) / 2.0).floor() + 0.5;
             rt.DrawLine(pt(inset() * sc + 5.0 * sc, yy), pt(ww - inset() * sc - 5.0 * sc, yy), &sep, 1.0, None);
             continue;
@@ -1919,8 +1943,17 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
             rt.DrawText(&w(&m.label), t, &trc, fg, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             if !m.shortcut.is_empty() {
                 let sw = text_width(t, &m.shortcut);
-                let sr = rf(ww - l.text_r - sw, r.top, ww - l.text_r + 2.0 * sc, r.bottom);
-                rt.DrawText(&w(&m.shortcut), t, &sr, if hot && !m.disabled { &white } else { &dim }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                // Sequoia: o atalho a 16 da borda direita, com ou sem submenu no menu (o text_r de 34 é só para a seta)
+                let sdir = if sequoia() { 16.0 * sc } else { l.text_r };
+                let sr = rf(ww - sdir - sw, r.top, ww - sdir + 2.0 * sc, r.bottom);
+                let cor = if hot && !m.disabled {
+                    &white
+                } else if sequoia() && !m.disabled {
+                    &sc_dim
+                } else {
+                    &dim
+                };
+                rt.DrawText(&w(&m.shortcut), t, &sr, cor, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
         }
         let cy = (r.top + r.bottom) / 2.0;
@@ -1961,8 +1994,14 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         }
         if has_sub(m) {
             // seta ›
-            let x = ww - INSET * sc - 12.0 * sc;
-            draw_polyline(rt, fg, &[pt(x, cy - 4.0 * sc), pt(x + 4.0 * sc, cy), pt(x, cy + 4.0 * sc)], 1.5 * sc, false, None);
+            if sequoia() {
+                // Sequoia: 5,5 de largura e 9 de altura, a ponta a 18 da borda direita
+                let x = ww - 18.0 * sc - 5.5 * sc + 0.75 * sc;
+                draw_polyline(rt, fg, &[pt(x, cy - 4.5 * sc + 0.75 * sc), pt(x + 4.0 * sc, cy), pt(x, cy + 4.5 * sc - 0.75 * sc)], 1.5 * sc, false, None);
+            } else {
+                let x = ww - INSET * sc - 12.0 * sc;
+                draw_polyline(rt, fg, &[pt(x, cy - 4.0 * sc), pt(x + 4.0 * sc, cy), pt(x, cy + 4.0 * sc)], 1.5 * sc, false, None);
+            }
         }
     }
     if l.comp && !tahoe() {

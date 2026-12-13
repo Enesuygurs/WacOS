@@ -1138,6 +1138,15 @@ pub fn accent() -> Cor {
     let c = ACCENTS.iter().find(|(n, _)| *n == d).map(|x| x.1).unwrap_or(0x007AFF);
     col(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0)
 }
+/// a cor de destaque escolhida nos Ajustes; com o azul (ou multicor) fica o azul próprio de cada lugar
+pub fn destaque_ou(padrao: Cor) -> Cor {
+    let d = shell::setting("destaque", "azul");
+    if ACCENTS.iter().skip(1).any(|(n, _)| *n == d) {
+        accent()
+    } else {
+        padrao
+    }
+}
 /// icon_style e icon_style_key memorizados por (geração dos ajustes, modo escuro): eram 2 a 4 leituras de ajuste e um
 /// format! por ícone por quadro no Dock, no Launchpad e no Spotlight
 fn estilo_memo() -> (String, String) {
