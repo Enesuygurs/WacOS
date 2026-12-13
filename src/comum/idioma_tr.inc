@@ -1818,3 +1818,8 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Menü çubuğundaki orijinal uygulama simgelerine tek renkli gri tonlama filtresi uygular. Minimal stil yalnızca desteklenen uygulamalar için yerleşik macOS tarzı simgeler kullanır." },
 { L"Armazenamento na Nuvem", L"Bulut Depolama" },
 { L"Locais Remotos", L"Uzak Konumlar" },
+{ L"Por 1 hora", L"1 saat boyunca" },
+{ L"Até esta noite", L"Bu akşama kadar" },
+{ L"Até amanhã de manhã", L"Yarın sabaha kadar" },
+{ L"Até", L"Bitiş:" },
+{ L"Mostrar Quando Ativo", L"Etkinken Göster" },

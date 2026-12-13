@@ -1832,3 +1832,8 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Applies a monochrome grayscale filter to original app icons in the menu bar. Minimal style uses built-in macOS-style icons for supported apps only." },
 { L"Armazenamento na Nuvem", L"Cloud Storage" },
 { L"Locais Remotos", L"Remote Locations" },
+{ L"Por 1 hora", L"For 1 hour" },
+{ L"Até esta noite", L"Until this evening" },
+{ L"Até amanhã de manhã", L"Until tomorrow morning" },
+{ L"Até", L"Until" },
+{ L"Mostrar Quando Ativo", L"Show When Active" },

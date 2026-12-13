@@ -113,6 +113,7 @@ enum Kind {
     Stats,
     Clima,
     Ia,
+    Foco,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -610,6 +611,8 @@ struct Status {
     phones: bool,
     vol: f32,
     hkl: isize,
+    /// o Não Perturbe ligado (item Foco)
+    foco: bool,
     ssid: String,
     /// issue #44: uso em % (-1 = não lido)
     cpu: i32,
@@ -800,6 +803,7 @@ struct Leitor {
     uso: Uso,
 }
 fn ler_status(st: &mut Status, l: &mut Leitor) {
+    st.foco = central::foco_ligado();
     unsafe {
         let now = GetTickCount();
         // Wi-Fi: existe placa? está conectada? (a cada 5 s)
@@ -979,8 +983,44 @@ fn refresh_status() {
     if shell::setting("barra_bluetooth", "0") == "1" || !shell::setting("barra_baterias_bt", "").is_empty() {
         central::refresh_bluetooth_batteries();
     }
+    foco_expira();
     pede_status();
     pega_status();
+}
+/// "Por 1 hora" / "Até esta noite" no item Foco: passada a hora guardada em foco_ate (segundos Unix), o Não Perturbe
+/// desliga sozinho, como no Mac
+fn foco_expira() {
+    let ate: u64 = shell::setting("foco_ate", "0").parse().unwrap_or(0);
+    if ate == 0 {
+        return;
+    }
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if agora >= ate {
+        shell::set_setting("foco_ate", "0");
+        if central::foco_ligado() {
+            central::foco_definir(false);
+        }
+    }
+}
+/// o fim de "Até esta noite" (19h de hoje) ou, depois das 19h, de "Até amanhã de manhã" (7h de amanhã), em segundos Unix
+fn foco_fim_noite() -> (u64, bool) {
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let st = unsafe { GetLocalTime() };
+    let seg = st.wHour as u64 * 3600 + st.wMinute as u64 * 60 + st.wSecond as u64;
+    let meia_noite = agora - seg;
+    if seg < 19 * 3600 {
+        (meia_noite + 19 * 3600, false)
+    } else {
+        (meia_noite + 24 * 3600 + 7 * 3600, true)
+    }
+}
+/// "HH:MM" locais de um instante em segundos Unix (só para hoje ou amanhã)
+fn foco_hora(ate: u64) -> String {
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let st = unsafe { GetLocalTime() };
+    let seg = st.wHour as u64 * 3600 + st.wMinute as u64 * 60 + st.wSecond as u64;
+    let t = (seg + ate.saturating_sub(agora)) % (24 * 3600);
+    format!("{:02}:{:02}", t / 3600, t / 60 % 60)
 }
 fn locale_name(lcid: u32) -> String {
     let mut name = [0u16; 85];
@@ -1912,6 +1952,12 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         "barra_teclado" => shell::setting("barra_teclado", "1") == "1",
         "barra_spotlight" => !leo && shell::setting("barra_spotlight", "1") == "1",
         "barra_siri" => siri::pronta() && shell::setting("barra_siri", "1") != "0",
+        // como no Mac: sempre, só com o Foco ligado ("ativo") ou nunca
+        "barra_foco" => match shell::setting("barra_foco", "1").as_str() {
+            "1" => true,
+            "ativo" => st.foco,
+            _ => false,
+        },
         _ => false,
     };
     let vis: Vec<&'static str> = ordem().into_iter().filter(|k| Some(*k) != vao.arrastado && visivel(k)).collect();
@@ -1976,6 +2022,12 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let bx = slot(15.0, Kind::Spot, 0, &mut r);
                 if !sym("magnifyingglass", bx, 15.0) {
                     glyph(0xE721, bx);
+                }
+            }
+            "barra_foco" => {
+                let bx = slot(15.0, Kind::Foco, 0, &mut r);
+                if !sym("moon.fill", bx, 14.0) {
+                    glyph(0xE708, bx);
                 }
             }
             "barra_siri" => {
@@ -2580,8 +2632,8 @@ pub fn cor_texto() -> Cor {
 }
 /// os itens do sistema que mudam de lugar, da esquerda para a direita (o padrão é a ordem do Mac)
 /// (a Siri não entra no padrão: fica entre a Central e o relógio até ser movida)
-const ORDEM_PADRAO: [&str; 6] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight"];
-const MOVEIS: [&str; 7] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight", "barra_siri"];
+const ORDEM_PADRAO: [&str; 7] = ["barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight"];
+const MOVEIS: [&str; 8] = ["barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight", "barra_siri"];
 fn ordem() -> Vec<&'static str> {
     let guardada = shell::setting("barra_ordem", "");
     let mut o: Vec<&'static str> = guardada.split(',').filter_map(|k| MOVEIS.iter().find(|p| **p == k.trim()).copied()).collect();
@@ -2633,6 +2685,7 @@ fn largura_item(chave: &str) -> f32 {
         "barra_bateria" => s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0),
         "barra_spotlight" => 15.0,
         "barra_siri" => 16.0,
+        "barra_foco" => 15.0,
         "barra_teclado" => s().tf_badge.clone().map(|tfb| 15f32.max(ui::text_width(&tfb, &input_badge(st.hkl)) + 7.0)).unwrap_or(15.0),
         _ => 9.0,
     };
@@ -2736,6 +2789,7 @@ fn item_tiravel(k: Kind) -> Option<(&'static str, &'static str, u16)> {
         Kind::Input => Some(("barra_teclado", "keyboard", 0xE765)),
         Kind::Spot if !liquid::leopard() => Some(("barra_spotlight", "magnifyingglass", 0xE721)),
         Kind::Siri => Some(("barra_siri", "apple.intelligence", 0xE720)),
+        Kind::Foco => Some(("barra_foco", "moon.fill", 0xE708)),
         _ => None,
     }
 }
@@ -2958,6 +3012,37 @@ fn click(p: Ponto, right: bool) {
         Kind::Spot => spotlight::toggle(),
         Kind::Siri => siri::abrir(false),
         Kind::Stats => shell::open_monitor(), // issue #44
+        Kind::Foco => {
+            // o menu do Foco do Mac: o Não Perturbe (liga/desliga), por 1 hora, até esta noite e os Ajustes de Foco
+            let on = central::foco_ligado();
+            let ate: u64 = shell::setting("foco_ate", "0").parse().unwrap_or(0);
+            let (noite, manha) = foco_fim_noite();
+            let mut items = vec![it(&tr("Foco"), 0).disabled(true), sep(), it(&tr("Não Perturbe"), 10).icon(0xE708).checked(on)];
+            if on && ate > 0 {
+                items.push(it(&format!("{} {}", tr("Até"), foco_hora(ate)), 0).disabled(true));
+            }
+            items.push(it(&tr("Por 1 hora"), 11));
+            items.push(it(&tr(if manha { "Até amanhã de manhã" } else { "Até esta noite" }), 12));
+            items.push(sep());
+            items.push(it(&tr("Ajustes de Foco…"), 1));
+            let id = show_at(hit, &items);
+            let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            match id {
+                1 => shell::open_settings("foco"),
+                10 => {
+                    shell::set_setting("foco_ate", "0");
+                    central::foco_definir(!on);
+                }
+                11 | 12 => {
+                    shell::set_setting("foco_ate", &(if id == 11 { agora + 3600 } else { noite }).to_string());
+                    central::foco_definir(true);
+                }
+                _ => {}
+            }
+            if id != 0 {
+                refresh_status();
+            }
+        }
         Kind::Ia => {
             // o painel do uso do Claude Code e do Codex (ia_painel), embaixo do item
             let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };

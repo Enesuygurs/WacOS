@@ -4458,6 +4458,18 @@ pub fn ilha_brilho(v: f32) {
         bright_pedir(v);
     }
 }
+/// o item Foco da barra de menus: o Não Perturbe está ligado (as notificações do Windows silenciadas)?
+pub fn foco_ligado() -> bool {
+    !toasts_do_windows_ligados()
+}
+/// o item Foco da barra de menus liga ou desliga o Não Perturbe (o mesmo registro da Central de Controle)
+pub fn foco_definir(on: bool) {
+    reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
+    if on {
+        shell::set_setting("foco_modo", "0");
+    }
+    with_st(|s| s.focus = on);
+}
 pub fn ilha_foco() {
     let f = with_st(|s| s.focus);
     if !shell::foto() {
