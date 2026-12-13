@@ -1768,8 +1768,6 @@
 { L"Mostrar o Finder", L"Hiển thị Finder" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"Khi tắt, Finder chỉ hiện trong Dock khi đang có cửa sổ mở." },
 { L"Altura da barra de menus", L"Chiều cao thanh menu" },
-{ L"Barra de menus clássica (26 pt)", L"Thanh menu cổ điển (26 pt)" },
-{ L"A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia.", L"Chiều cao của các phiên bản WacOS trước thay vì 24 pt của macOS Sequoia. Chỉ trong chủ đề Sequoia." },
 { L"Menor", L"Nhỏ hơn" },
 { L"Maior", L"Lớn hơn" },
 { L"%ls disponíveis", L"Còn trống %ls" },

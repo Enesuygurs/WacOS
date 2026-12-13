@@ -57,8 +57,6 @@ use crate::{backdrop, liquid, log, shell, ui};
 
 /// Sequoia: 24 pt, como no Mac sem entalhe (HIG da Apple; medido num print do Sequoia a 2560x1440, 1:1)
 const BAR_PT_SEQUOIA: f32 = 24.0;
-/// a altura de antes (26 pt): Ajustes > "Barra de menus clássica"; quem já usava o WacOS fica com ela (migrar.rs)
-const BAR_PT_SEQUOIA_CLASSICA: f32 = 26.0;
 /// Sequoia: quanto o fundo de um título de menu aberto passa do item, de cada lado (print do Mac: 16 do texto, 11 de folga)
 const MENU_FUNDO_EXTRA: f32 = 5.0;
 /// issue #68: Ajustes > Central de Controle > "Altura da barra de menus" (barra_altura = menor | padrao | maior): -3 ou
@@ -77,8 +75,6 @@ pub fn bar_pt() -> f32 {
         30.0
     } else if liquid::leopard() {
         22.0
-    } else if shell::setting("barra_altura_classica", "0") == "1" {
-        BAR_PT_SEQUOIA_CLASSICA
     } else {
         BAR_PT_SEQUOIA
     }) + bar_extra()

@@ -123,18 +123,6 @@ pub fn trocar_pelo_novo() -> bool {
     }
     std::process::Command::new(novo).args(args).current_dir(dir).spawn().is_ok()
 }
-/// a barra do Sequoia passou de 26 para 24 pt (a do Mac). Quem já usava o WacOS antes disso fica com a altura de
-/// antes (barra_altura_classica=1), para a barra não encolher sozinha numa atualização; quem instala agora começa com
-/// 24. Uma vez só: depois a chave existe e manda. O novidades_vista é gravado a cada versão que abre, então só não
-/// existe numa instalação nova
-pub fn barra_classica() {
-    if shell::foto() || shell::setting("barra_altura_classica", "?") != "?" {
-        return;
-    }
-    let antigo = !shell::setting("novidades_vista", "").is_empty();
-    shell::set_setting("barra_altura_classica", if antigo { "1" } else { "0" });
-    log!("migrar: barra de menus {} (barra_altura_classica={})", if antigo { "de antes, 26 pt" } else { "nova, 24 pt" }, if antigo { 1 } else { 0 });
-}
 pub fn registro() {
     // a edição em Rust não migra o SequoiaShell antigo para o WacOS do C++ (isso é do C++)
     if shell::foto() || comum::edicao::PASTA != "WacOS" {

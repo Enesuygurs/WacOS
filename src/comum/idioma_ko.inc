@@ -1767,8 +1767,6 @@
 { L"Mostrar o Finder", L"Finder 보기" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"끄면 Finder는 윈도우가 열려 있을 때만 Dock에 나타납니다." },
 { L"Altura da barra de menus", L"메뉴 막대 높이" },
-{ L"Barra de menus clássica (26 pt)", L"클래식 메뉴 막대(26pt)" },
-{ L"A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia.", L"macOS Sequoia의 24pt 대신 이전 WacOS 버전의 높이를 사용합니다. Sequoia 테마에서만." },
 { L"Menor", L"작게" },
 { L"Maior", L"크게" },
 { L"%ls disponíveis", L"%ls 사용 가능" },

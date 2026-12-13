@@ -2124,7 +2124,7 @@ fn ajustes_mudaram() {
     }
     (u.all, u.baixo, u.ocultar) = (all, baixo, ocultar);
     // altura da barra de menus (issue #68): a área de trabalho muda junto
-    let altura = shell::setting("barra_altura", "padrao") + &shell::setting("barra_altura_classica", "0");
+    let altura = shell::setting("barra_altura", "padrao");
     if u.altura != "?" && altura != u.altura {
         menubar::displays();
         dock::reload_settings();
@@ -2827,7 +2827,6 @@ pub fn rodar(args: &[String]) -> i32 {
         shell::load_settings();
         backdrop::reload();
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1", Ordering::Relaxed);
-        migrar::barra_classica();
         migrar::registro();
         if shell::setting("finder_volta", "") == "1" {
             // voltando depois de "Desligar o WacOS": as pastas e o Win+E voltam ao Finder (issue #1)

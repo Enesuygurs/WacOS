@@ -1767,8 +1767,6 @@
 { L"Mostrar o Finder", L"Finder’ı göster" },
 { L"Desligado, o Finder só aparece no Dock com uma janela aberta.", L"Kapalıyken Finder yalnızca bir penceresi açıkken Dock’ta görünür." },
 { L"Altura da barra de menus", L"Menü çubuğu yüksekliği" },
-{ L"Barra de menus clássica (26 pt)", L"Klasik menü çubuğu (26 pt)" },
-{ L"A altura das versões anteriores do WacOS, em vez dos 24 pt do macOS Sequoia. Só no tema Sequoia.", L"macOS Sequoia'nın 24 pt'si yerine WacOS'un önceki sürümlerindeki yükseklik. Yalnızca Sequoia temasında." },
 { L"Menor", L"Daha küçük" },
 { L"Maior", L"Daha büyük" },
 { L"%ls disponíveis", L"%ls kullanılabilir" },
