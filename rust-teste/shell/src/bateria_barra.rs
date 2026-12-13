@@ -43,7 +43,7 @@ fn s() -> &'static mut S {
     SS.get().get_or_insert_with(S::default)
 }
 
-// ================= cores (as dos outros painéis da barra)
+// ================= cores (as do painel do Wi-Fi, para o fundo ficar igual)
 struct Pal {
     tint: Cor,
     text: Cor,
@@ -53,12 +53,12 @@ struct Pal {
 }
 fn colors() -> Pal {
     if ui::dark() {
-        return Pal { tint: col(0.13, 0.13, 0.15, 0.46), text: col(1.0, 1.0, 1.0, 0.95), text2: col(1.0, 1.0, 1.0, 0.62), sep: col(1.0, 1.0, 1.0, 0.20), hover: col(1.0, 1.0, 1.0, 0.10) };
+        return Pal { tint: col(0.13, 0.13, 0.14, 0.62), text: col(1.0, 1.0, 1.0, 0.92), text2: col(1.0, 1.0, 1.0, 0.50), sep: col(1.0, 1.0, 1.0, 0.12), hover: col(1.0, 1.0, 1.0, 0.10) };
     }
     Pal {
         tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) },
         text: col(0.0, 0.0, 0.0, 0.86),
-        text2: col(0.0, 0.0, 0.0, 0.50),
+        text2: col(0.0, 0.0, 0.0, 0.48),
         sep: col(0.0, 0.0, 0.0, 0.10),
         hover: col(0.0, 0.0, 0.0, 0.07),
     }
@@ -323,12 +323,17 @@ pub fn toggle(item: RECT) {
     if menubar::embaixo() {
         y = mi.rcMonitor.top.max(item.top - h - (6.0 * k).round() as i32); // abre para cima
     }
+    // posicionar sem mostrar -> desenhar -> mostrar, como no painel do Wi-Fi: mostrada antes de desenhar, a janela
+    // escondida mostrava por um instante a imagem da última abertura (o painel inteiro) e só depois a animação começava
+    // do pequeno; parecia que o painel abria, fechava e abria de novo
     unsafe {
-        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
     }
     paint();
     unsafe {
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(st.wnd);
         let _ = SetFocus(st.wnd);
     }
