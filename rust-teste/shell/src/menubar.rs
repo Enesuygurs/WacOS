@@ -1419,7 +1419,6 @@ unsafe fn draw_battery(
     // desenhado como o raio). Nos outros temas o raio aparece com o cabo ligado
     let mac = (!liquid::on() && !liquid::leopard()) && !inside;
     let plugue = mac && plugged && !charging;
-    let charging = charging || (plugged && !mac);
     let low = pct <= 20 && !charging && !plugue;
     let accent = if light_ink { col(1.0, 0.44, 0.39, 1.0) } else { col(0.68, 0.12, 0.09, 1.0) };
     // Sequoia (print do Mac a 1:1): o contorno a 40%, a ponta colada nele (2 x 4) e, carregando, o raio grande da altura
