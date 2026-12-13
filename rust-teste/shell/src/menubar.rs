@@ -1695,6 +1695,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Siri && siri::aberta())
             || (k == Kind::Ia && crate::ia_painel::is_open())
             || (k == Kind::Clima && crate::clima_barra::is_open())
+            || (k == Kind::Batt && crate::bateria_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             highlight(r);
@@ -2797,6 +2798,9 @@ fn click(p: Ponto, right: bool) {
     if tipo != Some(Kind::Ia) && crate::ia_painel::is_open() {
         crate::ia_painel::toggle(RECT::default());
     }
+    if tipo != Some(Kind::Batt) && crate::bateria_barra::is_open() {
+        crate::bateria_barra::toggle(RECT::default());
+    }
     if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
         crate::clima_barra::toggle(RECT::default());
     }
@@ -3020,11 +3024,13 @@ fn click(p: Ponto, right: bool) {
             }
         }
         Kind::Batt => {
-            let st = s().st.clone();
-            let b = comum::cf!(tr("Bateria: %d%%"), st.pct as i32); // a tradução pode mudar a ordem (turco: "Pil: %%%d")
-            let fonte = tr(if st.ac_power { "Fonte de Energia: Carregador" } else { "Fonte de Energia: Bateria" });
-            if show_at(hit, &[it(&b, 0).disabled(true), it(&fonte, 0).disabled(true), sep(), it(&tr("Ajustes de Bateria…"), 1)]) != 0 {
+            // o painel da Bateria (bateria_barra.rs), com a mesma animação e o mesmo vidro dos painéis do Wi-Fi e do Som;
+            // botão direito: direto os ajustes
+            if right {
                 shell::open_settings("energia");
+            } else {
+                let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+                crate::bateria_barra::toggle(ir);
             }
         }
         Kind::Input => unsafe {
