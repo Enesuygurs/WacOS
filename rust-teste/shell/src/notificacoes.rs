@@ -3050,7 +3050,7 @@ fn checar_avisos() {
         }
         wnd_post(WM_NC_DATA, 0);
         banner_show_note(nt);
-        if windows_toasts_enabled() && !crate::principal::nao_incomodar(Default::default()) {
+        if !crate::central::foco_ligado() && !crate::principal::nao_incomodar(Default::default()) {
             shell::sound("notificacao");
         }
     }
@@ -3062,7 +3062,7 @@ fn local_tm(secs: i64) -> SYSTEMTIME {
 fn banner_show_note(nt: Note) {
     let st = n();
     // Foco / Não Perturbe ou jogo/vídeo em tela cheia: sem banner (a notificação fica na Central)
-    if !windows_toasts_enabled() || crate::principal::nao_incomodar(Default::default()) {
+    if crate::central::foco_ligado() || crate::principal::nao_incomodar(Default::default()) {
         log!("notificação: banner calado (foco ou tela cheia)");
         return;
     }

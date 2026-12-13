@@ -777,6 +777,33 @@ fn localsend() -> Option<String> {
         achou
     }
 }
+/// liga ou desliga o Foco de verdade: o Assistente de Foco do Windows (o "Não Perturbe" dele: sem toast, sem som de
+/// notificação, os apps sabem que é para não incomodar) e o ToastEnabled, que os banners do WacOS e a Central leem.
+/// Só o registro não bastava: o Windows não percebe a mudança dele até reiniciar, e o som das notificações continuava
+fn aplica_foco(on: bool) {
+    reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
+    if !shell::foto() {
+        assistente_de_foco(on);
+    }
+}
+/// o Assistente de Foco do Windows pelo estado WNF que o próprio Configurações publica
+/// (WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED: 0 desligado, 1 só prioridade, 2 só alarmes); "só alarmes" é o
+/// equivalente ao Não Perturbe do Mac. Sem a função no ntdll (não deve acontecer), fica só o registro
+fn assistente_de_foco(on: bool) {
+    type Atualiza = unsafe extern "system" fn(*const u64, *const c_void, u32, *const c_void, *const c_void, u32, u32) -> i32;
+    const QUIETHOURS: u64 = 0x0D83_063E_A3BF_1C75;
+    unsafe {
+        use comum::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let Ok(nt) = GetModuleHandleW(w!("ntdll.dll")) else { return };
+        let Some(f) = GetProcAddress(nt, s!("NtUpdateWnfStateData")) else { return };
+        let f: Atualiza = std::mem::transmute(f);
+        let perfil: u32 = if on { 2 } else { 0 };
+        let r = f(&QUIETHOURS, &perfil as *const u32 as *const c_void, 4, std::ptr::null(), std::ptr::null(), 0, 0);
+        if r != 0 {
+            log!("foco: o Assistente de Foco do Windows recusou (0x{r:08X})");
+        }
+    }
+}
 pub(crate) fn toasts_do_windows_ligados() -> bool {
     reg_dw(PUSH, "ToastEnabled", 1) != 0
 }
@@ -1254,7 +1281,7 @@ fn read_fast_agora() {
             mute = v.GetMute().map(|m| m.as_bool()).unwrap_or(false);
         }
     }
-    let focus = !toasts_do_windows_ligados();
+    let focus = foco_ligado();
     let air = reg_dw(CDP, "NearShareChannelUserAuthzPolicy", 0) as i32;
     let mut radio_live: [Option<i32>; 2] = [None, None];
     if !shell::foto() {
@@ -3807,7 +3834,7 @@ fn click(p: Ponto) {
                     Det::Foco => {
                         // um modo: liga o Foco (notificações silenciadas) nele; o mesmo de novo desliga
                         let on = foco_modo(st0.focus) != hit.arg;
-                        reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
+                        aplica_foco(on);
                         if on {
                             shell::set_setting("foco_modo", &hit.arg.to_string());
                         }
@@ -3937,7 +3964,7 @@ fn click(p: Ponto) {
             return;
         }
         HitId::Focus => {
-            reg_set_dw(PUSH, "ToastEnabled", if st.focus { 1 } else { 0 });
+            aplica_foco(!st.focus);
             with_st(|s| s.focus = !st.focus);
         }
         HitId::Mission => {
@@ -4460,11 +4487,24 @@ pub fn ilha_brilho(v: f32) {
 }
 /// o item Foco da barra de menus: o Não Perturbe está ligado (as notificações do Windows silenciadas)?
 pub fn foco_ligado() -> bool {
-    !toasts_do_windows_ligados()
+    !toasts_do_windows_ligados() || assistente_ligado()
+}
+/// o Assistente de Foco do Windows está ligado (pelo WacOS, pelo Windows ou por uma regra automática dele)?
+fn assistente_ligado() -> bool {
+    type Le = unsafe extern "system" fn(*const u64, *const c_void, *const c_void, *mut u32, *mut c_void, *mut u32) -> i32;
+    const QUIETHOURS: u64 = 0x0D83_063E_A3BF_1C75;
+    unsafe {
+        use comum::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let Ok(nt) = GetModuleHandleW(w!("ntdll.dll")) else { return false };
+        let Some(f) = GetProcAddress(nt, s!("NtQueryWnfStateData")) else { return false };
+        let f: Le = std::mem::transmute(f);
+        let (mut carimbo, mut perfil, mut tam) = (0u32, 0u32, 4u32);
+        f(&QUIETHOURS, std::ptr::null(), std::ptr::null(), &mut carimbo, &mut perfil as *mut u32 as *mut c_void, &mut tam) == 0 && tam == 4 && perfil != 0
+    }
 }
 /// o item Foco da barra de menus liga ou desliga o Não Perturbe (o mesmo registro da Central de Controle)
 pub fn foco_definir(on: bool) {
-    reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
+    aplica_foco(on);
     if on {
         shell::set_setting("foco_modo", "0");
     }
@@ -4473,7 +4513,7 @@ pub fn foco_definir(on: bool) {
 pub fn ilha_foco() {
     let f = with_st(|s| s.focus);
     if !shell::foto() {
-        reg_set_dw(PUSH, "ToastEnabled", if f { 1 } else { 0 });
+        aplica_foco(!f);
     }
     with_st(|s| s.focus = !f);
 }
