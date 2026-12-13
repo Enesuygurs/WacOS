@@ -4152,7 +4152,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 cs.press_at = anim::now();
                 ui::frame_clock(h, WM_CC_FRAME, true);
             }
-            // Wi-Fi, Bluetooth e Som podem ser arrastados para a barra de menus, como no Mac: o clique deles espera o
+            // Wi-Fi, Bluetooth, Som e Foco podem ser arrastados para a barra de menus, como no Mac: o clique deles espera o
             // botão subir (sem ter arrastado) para não ligar ou desligar nada só por pegar o módulo
             let p = lp_pt(h, l);
             if !cs.editing && cs.detail.is_none() {
@@ -4675,6 +4675,7 @@ fn item_da_barra(id: HitId) -> Option<(&'static str, &'static str, u16)> {
         HitId::WifiBtn | HitId::Wifi => Some(("barra_wifi", "wifi", 0xE701)),
         HitId::BtBtn | HitId::Bt => Some(("barra_bluetooth", "proprio.bluetooth", 0xE702)),
         HitId::Sound => Some(("barra_som", "speaker.wave.3.fill", 0xE767)),
+        HitId::Focus | HitId::FocusText => Some(("barra_foco", "moon.fill", 0xE708)),
         _ => None,
     }
 }
@@ -4683,6 +4684,7 @@ fn modulo_caixa(id: HitId) -> RectF {
     let par = match id {
         HitId::WifiBtn | HitId::Wifi => [HitId::WifiBtn, HitId::Wifi],
         HitId::BtBtn | HitId::Bt => [HitId::BtBtn, HitId::Bt],
+        HitId::Focus | HitId::FocusText => [HitId::Focus, HitId::FocusText],
         _ => [id, id],
     };
     let mut r: Option<RectF> = None;
@@ -4806,6 +4808,7 @@ fn fantasma_arrasta(a: &Arrasto, c_: POINT) {
     let (titulo, sub, ligado) = match a.chave {
         "barra_wifi" => ("Wi‑Fi".to_string(), if st.radio[0] == 1 { if st.ssid.is_empty() { tr("Ligado") } else { st.ssid.clone() } } else { tr("Desligado") }, st.radio[0] == 1),
         "barra_bluetooth" => ("Bluetooth".to_string(), if st.radio[1] == 1 { tr("Ligado") } else { tr("Desligado") }, st.radio[1] == 1),
+        "barra_foco" => (tr("Foco"), if foco_ligado() { tr("Ligado") } else { tr("Desligado") }, foco_ligado()),
         _ => (tr("Som"), String::new(), true),
     };
     let (sym, fb) = (a.sym, a.fb);
@@ -4817,7 +4820,9 @@ fn fantasma_arrasta(a: &Arrasto, c_: POINT) {
             rt.FillRoundedRectangle(&comum::rr(rf(0.0, 0.0, wpt, hpt), 10.0, 10.0), &b);
             let d = (hpt - 12.0).min(32.0);
             let cx = 6.0 + d / 2.0;
-            b.SetColor(&if ligado { col(0.04, 0.52, 1.0, 0.85) } else { col(1.0, 1.0, 1.0, 0.25) });
+            // o Foco é índigo, como o módulo dele na Central
+            let cor_ligado = if a.chave == "barra_foco" { col(0.37, 0.36, 0.90, 0.85) } else { col(0.04, 0.52, 1.0, 0.85) };
+            b.SetColor(&if ligado { cor_ligado } else { col(1.0, 1.0, 1.0, 0.25) });
             rt.FillEllipse(&comum::ell(pt(cx, hpt / 2.0), d / 2.0, d / 2.0), &b);
             b.SetColor(&col(1.0, 1.0, 1.0, 0.9));
             fantasma_simbolo(rt, sym, fb, rf(cx - d * 0.3, hpt / 2.0 - d * 0.3, cx + d * 0.3, hpt / 2.0 + d * 0.3), &b);
