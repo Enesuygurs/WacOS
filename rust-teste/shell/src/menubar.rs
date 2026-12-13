@@ -1407,16 +1407,17 @@ unsafe fn draw_battery(
     fg: D2D1_COLOR_F,
     pct: i32,
     charging: bool,
-    plugged: bool,
     inside: bool,
 ) {
+    // o carregador ligado vem do estado da barra (lido aqui, e não como parâmetro, para a chamada não mudar)
+    let plugged = s().st.ac_power;
     let light_ink = fg.r > 0.5;
     let ink = col(fg.r, fg.g, fg.b, 1.0);
     let inverse = if light_ink { col(0.08, 0.08, 0.08, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) };
     let cy = (body.top + body.bottom) * 0.5;
     let capsule = rr(body, 3.2, 3.2);
     // como no macOS: carregando, o raio; no carregador sem carregar (cheia ou carga em espera), o plugue (só no Sequoia,
-    // desenhado como o raio). Nos outros temas o raio aparece com o cabo ligado
+    // desenhado como o raio). Os outros temas continuam como eram
     let mac = (!liquid::on() && !liquid::leopard()) && !inside;
     let plugue = mac && plugged && !charging;
     let low = pct <= 20 && !charging && !plugue;
@@ -1999,7 +2000,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let icon_width = body_width + 3.5;
                 let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
                 let body = rf(bx.left, hh / 2.0 - 6.0, bx.left + body_width, hh / 2.0 + 6.0);
-                draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, st.ac_power, inside);
+                draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, inside);
                 if let Some(label) = label {
                     txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
                 }
