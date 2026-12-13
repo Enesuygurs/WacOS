@@ -1003,7 +1003,7 @@ fn foco_expira() {
     }
 }
 /// o fim de "Até esta noite" (19h de hoje) ou, depois das 19h, de "Até amanhã de manhã" (7h de amanhã), em segundos Unix
-fn foco_fim_noite() -> (u64, bool) {
+pub(crate) fn foco_fim_noite() -> (u64, bool) {
     let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let st = unsafe { GetLocalTime() };
     let seg = st.wHour as u64 * 3600 + st.wMinute as u64 * 60 + st.wSecond as u64;
@@ -1015,7 +1015,7 @@ fn foco_fim_noite() -> (u64, bool) {
     }
 }
 /// "HH:MM" locais de um instante em segundos Unix (só para hoje ou amanhã)
-fn foco_hora(ate: u64) -> String {
+pub(crate) fn foco_hora(ate: u64) -> String {
     let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let st = unsafe { GetLocalTime() };
     let seg = st.wHour as u64 * 3600 + st.wMinute as u64 * 60 + st.wSecond as u64;
@@ -1735,6 +1735,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Siri && siri::aberta())
             || (k == Kind::Ia && crate::ia_painel::is_open())
             || (k == Kind::Clima && crate::clima_barra::is_open())
+            || (k == Kind::Foco && crate::foco_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             highlight(r);
@@ -2854,6 +2855,9 @@ fn click(p: Ponto, right: bool) {
     if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
         crate::clima_barra::toggle(RECT::default());
     }
+    if tipo != Some(Kind::Foco) && crate::foco_barra::is_open() {
+        crate::foco_barra::toggle(RECT::default());
+    }
     if tipo != Some(Kind::Net) && crate::wifi_barra::is_open() {
         crate::wifi_barra::toggle(RECT::default());
     }
@@ -3013,35 +3017,9 @@ fn click(p: Ponto, right: bool) {
         Kind::Siri => siri::abrir(false),
         Kind::Stats => shell::open_monitor(), // issue #44
         Kind::Foco => {
-            // o menu do Foco do Mac: o Não Perturbe (liga/desliga), por 1 hora, até esta noite e os Ajustes de Foco
-            let on = central::foco_ligado();
-            let ate: u64 = shell::setting("foco_ate", "0").parse().unwrap_or(0);
-            let (noite, manha) = foco_fim_noite();
-            let mut items = vec![it(&tr("Foco"), 0).disabled(true), sep(), it(&tr("Não Perturbe"), 10).icon(0xE708).checked(on)];
-            if on && ate > 0 {
-                items.push(it(&format!("{} {}", tr("Até"), foco_hora(ate)), 0).disabled(true));
-            }
-            items.push(it(&tr("Por 1 hora"), 11));
-            items.push(it(&tr(if manha { "Até amanhã de manhã" } else { "Até esta noite" }), 12));
-            items.push(sep());
-            items.push(it(&tr("Ajustes de Foco…"), 1));
-            let id = show_at(hit, &items);
-            let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            match id {
-                1 => shell::open_settings("foco"),
-                10 => {
-                    shell::set_setting("foco_ate", "0");
-                    central::foco_definir(!on);
-                }
-                11 | 12 => {
-                    shell::set_setting("foco_ate", &(if id == 11 { agora + 3600 } else { noite }).to_string());
-                    central::foco_definir(true);
-                }
-                _ => {}
-            }
-            if id != 0 {
-                refresh_status();
-            }
+            // o menu do Foco do Mac (foco_barra.rs), embaixo do item
+            let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+            crate::foco_barra::toggle(ir);
         }
         Kind::Ia => {
             // o painel do uso do Claude Code e do Codex (ia_painel), embaixo do item
