@@ -1415,15 +1415,16 @@ unsafe fn draw_battery(
     let inverse = if light_ink { col(0.08, 0.08, 0.08, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) };
     let cy = (body.top + body.bottom) * 0.5;
     let capsule = rr(body, 3.2, 3.2);
-    // no carregador, o raio sempre, como no print do Mac (100% com o raio): o Windows diz "não carregando" com a
-    // bateria cheia, e antes o raio sumia mesmo com o cabo ligado
-    let charging = charging || plugged;
-    let low = pct <= 20 && !charging;
+    // como no macOS: carregando, o raio; no carregador sem carregar (cheia ou carga em espera), o plugue (só no Sequoia,
+    // desenhado como o raio). Nos outros temas o raio aparece com o cabo ligado
+    let mac = (!liquid::on() && !liquid::leopard()) && !inside;
+    let plugue = mac && plugged && !charging;
+    let charging = charging || (plugged && !mac);
+    let low = pct <= 20 && !charging && !plugue;
     let accent = if light_ink { col(1.0, 0.44, 0.39, 1.0) } else { col(0.68, 0.12, 0.09, 1.0) };
     // Sequoia (print do Mac a 1:1): o contorno a 40%, a ponta colada nele (2 x 4) e, carregando, o raio grande da altura
     // da pilha, na cor do texto, com um vão transparente em volta. O vão é recortado numa camada (cópia com alfa 0)
-    let mac = (!liquid::on() && !liquid::leopard()) && !inside;
-    let dc_mac: Option<ID2D1DeviceContext> = if mac && charging { rt.cast().ok() } else { None };
+    let dc_mac: Option<ID2D1DeviceContext> = if mac && (charging || plugue) { rt.cast().ok() } else { None };
     if let Some(dc) = &dc_mac {
         let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
         dc.PushLayer(&lp, None);
@@ -1455,15 +1456,31 @@ unsafe fn draw_battery(
     if let Some(dc) = &dc_mac {
         // o raio do Mac: a ponta de cima à direita do centro, a de baixo à esquerda, da borda de cima à de baixo
         let (cx, cyy) = ((body.left + body.right) / 2.0, cy);
-        let raio = (|| {
+        let raio = if plugue {
+            // o plugue em pé, da altura da pilha: os dois pinos em cima, o corpo de cantos redondos e o fio até embaixo
+            (|| {
+                let d = ui::d2d();
+                let partes: Vec<Option<ID2D1Geometry>> = vec![
+                    d.CreateRoundedRectangleGeometry(&rr(rf(cx - 2.5, cyy - 6.0, cx - 1.1, cyy - 2.8), 0.5, 0.5)).ok()?.cast().ok(),
+                    d.CreateRoundedRectangleGeometry(&rr(rf(cx + 1.1, cyy - 6.0, cx + 2.5, cyy - 2.8), 0.5, 0.5)).ok()?.cast().ok(),
+                    d.CreateRoundedRectangleGeometry(&rr(rf(cx - 3.6, cyy - 3.4, cx + 3.6, cyy + 1.8), 1.8, 1.8)).ok()?.cast().ok(),
+                    d.CreateRectangleGeometry(&rf(cx - 0.9, cyy + 1.0, cx + 0.9, cyy + 6.2)).ok()?.cast().ok(),
+                ];
+                let g: ID2D1Geometry = d.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &partes).ok()?.cast().ok()?;
+                Some(g)
+            })()
+        } else {
+            (|| {
             let g = ui::d2d().CreatePathGeometry().ok()?;
             let sk = g.Open().ok()?;
             sk.BeginFigure(pt(cx + 2.0, cyy - 6.2), D2D1_FIGURE_BEGIN_FILLED);
             sk.AddLines(&[pt(cx - 4.4, cyy + 0.6), pt(cx - 0.6, cyy + 0.6), pt(cx - 1.8, cyy + 6.2), pt(cx + 4.6, cyy - 1.0), pt(cx + 0.8, cyy - 1.0)]);
             sk.EndFigure(D2D1_FIGURE_END_CLOSED);
             sk.Close().ok()?;
+            let g: ID2D1Geometry = g.cast().ok()?;
             Some(g)
-        })();
+            })()
+        };
         if let Some(g) = raio {
             if let Ok(st) = ui::d2d().CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() }, None) {
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
