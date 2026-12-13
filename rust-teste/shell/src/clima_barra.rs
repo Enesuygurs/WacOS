@@ -237,6 +237,10 @@ fn fechar() {
         let _ = ShowWindow(st.wnd, SW_HIDE);
         let _ = ShowWindow(st.back, SW_HIDE);
     }
+    // apaga a imagem velha enquanto a janela está escondida: ela guardava o painel inteiro e o vidro com opacidade
+    // total, e o DWM podia mostrá-los por um quadro na próxima abertura (o painel "abre, fecha e abre de novo")
+    ui::gpu_limpa(&mut st.s);
+    backdrop::fade(st.back, 0.0, 1.0, 0.0, 0.0);
     menubar::sound_changed(false); // redesenha a barra: o destaque do item sai
 }
 /// abre o app Tempo (o que o clique no item fazia antes do painel)
@@ -393,12 +397,16 @@ pub fn toggle(item: RECT) {
     if menubar::embaixo() {
         y = mi.rcMonitor.top.max(item.top - h - (6.0 * k).round() as i32); // abre para cima
     }
+    // como no menu Som e no painel de Wi-Fi: desenha o primeiro quadro antes de mostrar, senão a imagem da última
+    // abertura pisca inteira antes da animação (parece abrir, fechar e abrir de novo)
     unsafe {
-        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
     }
     paint();
     unsafe {
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(st.wnd);
         let _ = SetFocus(st.wnd);
     }

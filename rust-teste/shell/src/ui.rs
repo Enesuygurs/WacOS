@@ -616,6 +616,17 @@ pub fn gpu_end(s: &mut GpuSurface) {
         }
     }
 }
+/// apaga a imagem guardada pela janela (apresenta um quadro transparente). Para os painéis que se escondem: ao
+/// reaparecerem, o DWM pode mostrar por um quadro a última imagem apresentada antes de receber a nova
+pub fn gpu_limpa(s: &mut GpuSurface) {
+    if s.swap.is_none() || foto().is_some() {
+        return;
+    }
+    let (w, h) = (s.w, s.h);
+    if gpu_begin(s, w, h, 1.0).is_some() {
+        gpu_end(s);
+    }
+}
 pub fn gpu_free(s: &mut GpuSurface) {
     let h = s.hwnd;
     *s = GpuSurface { hwnd: h, ..Default::default() };
