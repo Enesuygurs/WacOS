@@ -3565,6 +3565,16 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 return LRESULT(0);
             }
             barra_volta();
+            // a altura da barra (barra_altura nos Ajustes) mudou: refaz as janelas. Antes só o vidro mudava na hora e a
+            // janela ficava com a altura velha até reiniciar o Shell (o texto e os ícones desciam e o destaque passava
+            // da barra)
+            static ALT_PT: Global<f32> = Global::new(0.0);
+            let alt = ALT_PT.get();
+            if *alt != 0.0 && *alt != bar_pt() {
+                log!("barra de menus: altura mudou para {} pt; refazendo", bar_pt());
+                displays();
+            }
+            *alt = bar_pt();
             // issue #489: monitor ligado depois do Shell (dock, cabo, a tela acordando no login) ou o aviso do Windows
             // perdido: o segundo monitor ficava sem barra; confere a cada segundo
             static REFEZ_AT: AtomicI32 = AtomicI32::new(0);
