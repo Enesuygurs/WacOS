@@ -56,6 +56,8 @@ use crate::tray::{self, TrayIcon};
 use crate::{backdrop, liquid, log, shell, ui};
 
 const BAR_PT_SEQUOIA: f32 = 26.0;
+/// Sequoia: quanto o fundo de um título de menu aberto passa do item, de cada lado (print do Mac: 16 do texto, 11 de folga)
+const MENU_FUNDO_EXTRA: f32 = 5.0;
 /// issue #68: Ajustes > Central de Controle > "Altura da barra de menus" (barra_altura = menor | padrao | maior): -3 ou
 /// +6 pt sobre a do tema. Lida no máximo uma vez por segundo (a altura é usada a cada desenho).
 fn bar_extra() -> f32 {
@@ -1682,11 +1684,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawRoundedRectangle(&comum::rr(rf(r.left + 1.5, 2.5, r.right - 1.5, hh - 2.5), rad - 0.5, rad - 0.5), &br, 0.8, None);
             return;
         }
-        // Sequoia (print a 2x): o fundo do item aberto tem 23 de altura (a barra do Mac tem 24), centrado, canto 3;
-        // com a barra mais alta (barra_altura) continua com 23, senão a maçã fica num quadrado
-        let ph = (hh - 1.0).min(23.0);
+        // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 3
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
-        rt.FillRoundedRectangle(&comum::rr(rf(r.left, (hh - ph) / 2.0, r.right, (hh + ph) / 2.0), 3.0, 3.0), &br);
+        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 3.0, 3.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
         lit_now.set(false);
@@ -1700,7 +1700,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Clima && crate::clima_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
-            highlight(r);
+            // Sequoia: o fundo do nome do app e dos títulos de menu vai 16 além do texto (o item tem 11), como no Mac
+            let mais = if !liquid::on() && !leo && matches!(k, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+            highlight(rf(r.left - mais, r.top, r.right + mais, r.bottom));
         }
     };
     let white = col(1.0, 1.0, 1.0, 1.0);
@@ -2766,7 +2768,8 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = GetWindowRect(cur(), &mut wr);
     }
     let h = bs().hits[hit as usize];
-    let mut p = POINT { x: wr.left + (h.r.left * sc).round() as i32, y: wr.bottom };
+    let extra = if !liquid::on() && !liquid::leopard() && matches!(h.kind, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+    let mut p = POINT { x: wr.left + ((h.r.left - extra) * sc).round() as i32, y: wr.bottom };
     // Tahoe: o menu abre 1 pt abaixo da barra e 4 pt à esquerda do título
     if liquid::on() {
         p = POINT { x: wr.left + ((h.r.left + 6.0) * sc).round() as i32, y: wr.bottom + sc.round() as i32 };
@@ -2782,7 +2785,13 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
     }
     let id = ctxmenu::show_items(s().owner, p, items);
     unsafe {
-        let _ = ShowWindow(s().owner, SW_HIDE);
+        if s().trocando {
+            // trocando de menu: a dona fica na frente até o próximo abrir; se ele não abrir (o menu do app não veio),
+            // o temporizador 7 a esconde e devolve a frente ao app
+            SetTimer(s().bar, 7, 600, None);
+        } else {
+            let _ = ShowWindow(s().owner, SW_HIDE);
+        }
     }
     s().closed_hit = hit;
     s().closed_hit_at = unsafe { GetTickCount() };
@@ -3531,6 +3540,17 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         WM_TIMER => {
             if w_.0 == 2 {
                 tique_ocultar();
+                return LRESULT(0);
+            }
+            if w_.0 == 7 {
+                // a troca de menu não abriu outro: esconde a dona e devolve a frente ao app
+                let _ = KillTimer(h, 7);
+                if s().open < 0 && !ctxmenu::is_open() {
+                    let _ = ShowWindow(s().owner, SW_HIDE);
+                    if !s().fg.0.is_null() && IsWindow(s().fg).as_bool() {
+                        let _ = SetForegroundWindow(s().fg);
+                    }
+                }
                 return LRESULT(0);
             }
             if desligada() {
