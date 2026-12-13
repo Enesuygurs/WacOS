@@ -1407,6 +1407,7 @@ unsafe fn draw_battery(
     fg: D2D1_COLOR_F,
     pct: i32,
     charging: bool,
+    plugged: bool,
     inside: bool,
 ) {
     let light_ink = fg.r > 0.5;
@@ -1414,7 +1415,9 @@ unsafe fn draw_battery(
     let inverse = if light_ink { col(0.08, 0.08, 0.08, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) };
     let cy = (body.top + body.bottom) * 0.5;
     let capsule = rr(body, 3.2, 3.2);
-    let low = pct <= 20 && !charging;
+    // como no Mac: carregando, o raio; no carregador sem carregar (cheia, ou a carga em espera), o plugue
+    let plugged = plugged && !charging;
+    let low = pct <= 20 && !charging && !plugged;
     let accent = if light_ink { col(1.0, 0.44, 0.39, 1.0) } else { col(0.68, 0.12, 0.09, 1.0) };
     br.SetColor(&col(fg.r, fg.g, fg.b, 0.16));
     rt.FillRoundedRectangle(&capsule, br);
@@ -1433,10 +1436,10 @@ unsafe fn draw_battery(
         rt.PopAxisAlignedClip();
     }
 
-    if inside || charging {
+    if inside || charging || plugged {
         let number = pct.to_string();
         let tf = inside.then(|| ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER));
-        let text_right = body.right - if charging { 6.5 } else { 0.0 };
+        let text_right = body.right - if charging || plugged { 6.5 } else { 0.0 };
         let text_rect = rf(body.left, body.top - 0.5, text_right, body.bottom - 0.5);
         let bolt_x = if inside { body.right - 6.0 } else { (body.left + body.right - 3.8) * 0.5 };
         let bolt = if charging {
@@ -1462,6 +1465,14 @@ unsafe fn draw_battery(
                 }
                 if let Some(bolt) = &bolt {
                     rt.FillGeometry(bolt, br, None);
+                }
+                if plugged {
+                    // o plugue em pé: os dois pinos em cima, o corpo arredondado e o fio embaixo, no lugar do raio
+                    let px = bolt_x + 1.9;
+                    rt.FillRectangle(&rf(px - 1.7, cy - 4.0, px - 0.8, cy - 1.8), br);
+                    rt.FillRectangle(&rf(px + 0.8, cy - 4.0, px + 1.7, cy - 1.8), br);
+                    rt.FillRoundedRectangle(&rr(rf(px - 2.4, cy - 2.0, px + 2.4, cy + 1.4), 1.1, 1.1), br);
+                    rt.FillRectangle(&rf(px - 0.6, cy + 1.2, px + 0.6, cy + 4.0), br);
                 }
                 rt.PopAxisAlignedClip();
             }
@@ -1940,7 +1951,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let icon_width = body_width + 3.5;
                 let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
                 let body = rf(bx.left, hh / 2.0 - 6.0, bx.left + body_width, hh / 2.0 + 6.0);
-                draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, inside);
+                draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, st.ac_power, inside);
                 if let Some(label) = label {
                     txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
                 }
