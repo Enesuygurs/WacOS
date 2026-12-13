@@ -2389,13 +2389,13 @@ fn logo_menu() -> Vec<Item> {
         sep(),
         it(&tr("Itens Recentes"), 0).sub(recent),
         sep(),
-        it(&tr("Forçar Encerrar…"), 103),
+        it(&tr("Forçar Encerrar…"), 103).shortcut("Ctrl+Alt+Esc"), // o atalho do Shell (principal.rs), como o ⌥⌘⎋ do Mac
         sep(),
         it(&tr("Repousar"), 104),
         it(&tr("Reiniciar…"), 105),
         it(&tr("Desligar…"), 106),
         sep(),
-        it(&tr("Bloquear Tela"), 107),
+        it(&tr("Bloquear Tela"), 107).shortcut("Win+L"),
         it(&format!("{}{}…", tr("Encerrar Sessão de "), from_w(&user)), 108),
         sep(),
         // reinicia só o WacOS (barra, Dock, mesa, vidro), não o PC: o mesmo "ShellReiniciar" do Ajustes e da atualização
