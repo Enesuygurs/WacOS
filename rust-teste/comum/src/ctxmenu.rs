@@ -1857,7 +1857,7 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) }),
         // Sequoia: o azul do destaque com a vibração do menu por baixo (no print, o #007AFF sai 81,147,244 sobre o
         // fundo claro: ~72% de opacidade); nos outros temas, a cor cheia
-        brush(rt, if sequoia() { if dkt { col(0.0, 0.478, 1.0, 0.72) } else { AZUL_SEQUOIA } } else { col(0.0, 0.39, 0.88, 1.0) }),
+        brush(rt, if sequoia() { crate::ajustes::destaque_rgb().map(|(r, g, b)| col(r, g, b, 0.72)).unwrap_or(if dkt { col(0.0, 0.478, 1.0, 0.72) } else { AZUL_SEQUOIA }) } else { crate::ajustes::destaque_rgb().map(|(r, g, b)| col(r, g, b, 1.0)).unwrap_or(col(0.0, 0.39, 0.88, 1.0)) }),
         brush(rt, col(1.0, 1.0, 1.0, 1.0)),
     ) else {
         return;

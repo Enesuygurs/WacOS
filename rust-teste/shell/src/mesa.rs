@@ -1571,7 +1571,7 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
             let mut tm = DWRITE_TEXT_METRICS::default();
             let _ = lay.GetMetrics(&mut tm);
             let h = tm.height.min(lb.bottom - lb.top);
-            br.SetColor(&col(0.04, 0.38, 0.88, 1.0));
+            br.SetColor(&ui::destaque_ou(col(0.04, 0.38, 0.88, 1.0)));
             rt.FillRoundedRectangle(&comum::rr(rf(lb.left + tm.left - 4.0 * k, lb.top - k, lb.left + tm.left + tm.width + 4.0 * k, lb.top + h + k), 4.0 * k, 4.0 * k), &br);
         } else if !claro {
             // sombra do nome, como no Mac
