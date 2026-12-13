@@ -81,11 +81,16 @@ pub fn bar_pt() -> f32 {
 }
 /// espaço de cada lado de um ícone de status (Mac: ~10 pt; Tahoe ~8)
 fn pad() -> f32 {
-    if liquid::on() {
+    if liquid::on() || tema_seq() {
         8.0
     } else {
         10.0
     }
+}
+/// o tema Sequoia (sem o Liquid Glass e sem o Leopard). Medidas do print do Sequoia a 2560x1440 (1:1): 15 a 20 entre
+/// os símbolos da direita, o texto 1 acima do centro, o relógio a 19 da borda
+fn tema_seq() -> bool {
+    !liquid::on() && !liquid::leopard()
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -1392,6 +1397,8 @@ unsafe fn gradient(rt: &ID2D1RenderTarget, stops: &[(f32, Cor)], a: Ponto, b: Po
 }
 unsafe fn txt(rt: &ID2D1RenderTarget, t: &str, tf: &IDWriteTextFormat, r: RectF, b: &ID2D1SolidColorBrush) {
     let w_ = w(t);
+    // Sequoia: as maiúsculas de 6 a 15 numa barra de 24 (1 acima do centro), como no print do Mac
+    let r = if tema_seq() { rf(r.left, r.top - 1.0, r.right, r.bottom - 1.0) } else { r };
     rt.DrawText(&w_, tf, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
 }
 unsafe fn draw_battery(
@@ -1707,8 +1714,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     add(rf(x, 0.0, x + logo_w, hh), Kind::Logo, 0);
     br.SetColor(&fg_or_lit());
     let maca = if seq {
-        let (cx, cy) = (x + logo_w / 2.0, hh / 2.0 - 1.25);
-        rf(cx - 6.0, cy - 7.75, cx + 6.0, cy + 7.75)
+        let (cx, cy) = (x + logo_w / 2.0 + 0.3, hh / 2.0 - 0.9);
+        rf(cx - 6.4, cy - 8.0, cx + 6.4, cy + 8.0)
     } else {
         rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5)
     };
@@ -1825,7 +1832,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     // movida com Command (Ctrl) + arrastar, ela passa para a fila dos itens que mudam de lugar, à esquerda da Central
     if siri::pronta() && shell::setting("barra_siri", "1") != "0" && !ordem().contains(&"barra_siri") {
         let bx = slot(16.0, Kind::Siri, 0, &mut r);
-        if !sym("apple.intelligence", bx, 16.0) {
+        if !sym("apple.intelligence", bx, if tema_seq() { 14.5 } else { 16.0 }) {
             rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
         }
     }
@@ -1938,7 +1945,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let bx = slot(18.0, Kind::Net, 0, &mut r);
                 if st.wired && !st.wifi_on {
                     glyph(0xE839, bx); // Ethernet (Segoe Fluent Icons e MDL2 Assets)
-                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, 14.0) {
+                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, if tema_seq() { 13.0 } else { 14.0 }) {
                     glyph(0xE701, bx);
                 }
             }
@@ -1950,7 +1957,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let label = (estilo == EstiloBateria::Separado).then(|| format!("{pct}%"));
                 let icon_width = body_width + 3.5;
                 let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
-                let body = rf(bx.left, hh / 2.0 - 6.0, bx.left + body_width, hh / 2.0 + 6.0);
+                // Sequoia: 12 de altura com o contorno (print do Mac)
+                let meia = if tema_seq() { 5.5 } else { 6.0 };
+                let body = rf(bx.left, hh / 2.0 - meia, bx.left + body_width, hh / 2.0 + meia);
                 draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, inside);
                 if let Some(label) = label {
                     txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
@@ -1985,13 +1994,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             }
             "barra_spotlight" => {
                 let bx = slot(15.0, Kind::Spot, 0, &mut r);
-                if !sym("magnifyingglass", bx, 15.0) {
+                if !sym("magnifyingglass", bx, if tema_seq() { 13.0 } else { 15.0 }) {
                     glyph(0xE721, bx);
                 }
             }
             "barra_siri" => {
                 let bx = slot(16.0, Kind::Siri, 0, &mut r);
-                if !sym("apple.intelligence", bx, 16.0) {
+                if !sym("apple.intelligence", bx, if tema_seq() { 14.5 } else { 16.0 }) {
                     rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
                 }
             }
