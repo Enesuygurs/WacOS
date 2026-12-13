@@ -1693,9 +1693,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Clock && (notificacoes::is_open() || (liquid::on() && notificacoes::banner_visible())))
             || (k == Kind::Spot && spotlight::is_open())
             || (k == Kind::Siri && siri::aberta())
+            || (k == Kind::Batt && crate::bateria_barra::is_open())
             || (k == Kind::Ia && crate::ia_painel::is_open())
             || (k == Kind::Clima && crate::clima_barra::is_open())
-            || (k == Kind::Batt && crate::bateria_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             highlight(r);
