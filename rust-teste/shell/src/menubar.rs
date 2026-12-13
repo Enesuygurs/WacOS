@@ -1682,10 +1682,11 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawRoundedRectangle(&comum::rr(rf(r.left + 1.5, 2.5, r.right - 1.5, hh - 2.5), rad - 0.5, rad - 0.5), &br, 0.8, None);
             return;
         }
-        // Sequoia (print a 2x): o fundo do item aberto ocupa a barra quase inteira (0,5 de folga em cima e embaixo),
-        // canto 3
+        // Sequoia (print a 2x): o fundo do item aberto tem 23 de altura (a barra do Mac tem 24), centrado, canto 3;
+        // com a barra mais alta (barra_altura) continua com 23, senão a maçã fica num quadrado
+        let ph = (hh - 1.0).min(23.0);
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
-        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.5, r.right, hh - 0.5), 3.0, 3.0), &br);
+        rt.FillRoundedRectangle(&comum::rr(rf(r.left, (hh - ph) / 2.0, r.right, (hh + ph) / 2.0), 3.0, 3.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
         lit_now.set(false);
@@ -1737,13 +1738,17 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     }
     x += logo_w;
     let app_name = s().app_name.clone();
-    // Sequoia: o nome do app a 7,5 do fundo da maçã (54,5 da borda) e 11 de cada lado nos menus (23 entre os títulos)
-    let (app_l, menu_pad) = if seq { (7.5, 11.0) } else { (10.0, 10.0) };
-    let aw = ui::text_width(&tf_b, &app_name) + app_l + menu_pad;
+    // Sequoia: 11 de cada lado do nome do app e dos menus (23 entre os títulos), o texto no meio do fundo; o nome
+    // começa a 54,5 da borda, então o fundo dele começa 3,5 antes do fim do da maçã (só um aparece por vez)
+    let menu_pad = if seq { 11.0 } else { 10.0 };
+    if seq {
+        x -= 3.5;
+    }
+    let aw = ui::text_width(&tf_b, &app_name) + 2.0 * menu_pad;
     if x + aw <= lim_e {
         add(rf(x, 0.0, x + aw, hh), Kind::App, 0);
         br.SetColor(&fg_or_lit());
-        txt(rt, &app_name, &tf_b, rf(x + app_l, 0.0, x + aw, hh), &br);
+        txt(rt, &app_name, &tf_b, rf(x + menu_pad, 0.0, x + aw, hh), &br);
         x += aw;
     }
     let left_end = x;
