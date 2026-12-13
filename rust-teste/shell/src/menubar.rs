@@ -55,29 +55,21 @@ use comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use crate::tray::{self, TrayIcon};
 use crate::{backdrop, liquid, log, shell, ui};
 
-const BAR_PT_SEQUOIA: f32 = 26.0;
+/// Sequoia: 24 pt, como no Mac sem entalhe (HIG da Apple; medido num print do Sequoia a 2560x1440, 1:1)
+const BAR_PT_SEQUOIA: f32 = 24.0;
 /// Sequoia: quanto o fundo de um título de menu aberto passa do item, de cada lado (print do Mac: 16 do texto, 11 de folga)
 const MENU_FUNDO_EXTRA: f32 = 5.0;
 /// issue #68: Ajustes > Central de Controle > "Altura da barra de menus" (barra_altura = menor | padrao | maior): -3 ou
-/// +6 pt sobre a do tema. Lida no máximo uma vez por segundo (a altura é usada a cada desenho).
+/// +6 pt sobre a do tema. Lida na hora (o ajuste está na memória): com cache, o aviso dos Ajustes chegava antes de ele
+/// vencer e o apply_theme não via a mudança, a janela ficava com a altura velha até reiniciar o Shell
 fn bar_extra() -> f32 {
-    static V: Global<(f32, u64)> = Global::new((0.0, 0));
-    let v = V.get();
-    let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
-    if v.1 == 0 || agora - v.1 > 1000 {
-        v.1 = agora;
-        let a = shell::setting("barra_altura", "padrao");
-        v.0 = if a == "maior" {
-            6.0
-        } else if a == "menor" {
-            -3.0
-        } else {
-            0.0
-        };
+    match shell::setting("barra_altura", "padrao").as_str() {
+        "maior" => 6.0,
+        "menor" => -3.0,
+        _ => 0.0,
     }
-    v.0
 }
-/// altura da barra: Tahoe 30 pt (medido no macOS 26), Leopard 22 pt, Sequoia 26 (mais a escolha do issue #68)
+/// altura da barra: Tahoe 30 pt (medido no macOS 26), Leopard 22 pt, Sequoia 24 (mais a escolha do issue #68)
 pub fn bar_pt() -> f32 {
     (if liquid::on() {
         30.0
@@ -3565,16 +3557,6 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 return LRESULT(0);
             }
             barra_volta();
-            // a altura da barra (barra_altura nos Ajustes) mudou: refaz as janelas. Antes só o vidro mudava na hora e a
-            // janela ficava com a altura velha até reiniciar o Shell (o texto e os ícones desciam e o destaque passava
-            // da barra)
-            static ALT_PT: Global<f32> = Global::new(0.0);
-            let alt = ALT_PT.get();
-            if *alt != 0.0 && *alt != bar_pt() {
-                log!("barra de menus: altura mudou para {} pt; refazendo", bar_pt());
-                displays();
-            }
-            *alt = bar_pt();
             // issue #489: monitor ligado depois do Shell (dock, cabo, a tela acordando no login) ou o aviso do Windows
             // perdido: o segundo monitor ficava sem barra; confere a cada segundo
             static REFEZ_AT: AtomicI32 = AtomicI32::new(0);
