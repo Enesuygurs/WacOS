@@ -857,6 +857,8 @@ const PAD_Y: f32 = 5.0;
 const INSET: f32 = 5.0;
 const ITEM_H: f32 = 22.0;
 const SEP_H: f32 = 11.0;
+/// o azul do destaque do menu do Sequoia no tema claro, medido no print (82,148,245): opaco
+const AZUL_SEQUOIA: Cor = Cor { r: 0.322, g: 0.580, b: 0.961, a: 1.0 };
 const HDR_H: f32 = 20.0;
 const FONT_SZ: f32 = 13.0;
 const HDR_FONT: f32 = 11.0;
@@ -1855,7 +1857,7 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) }),
         // Sequoia: o azul do destaque com a vibração do menu por baixo (no print, o #007AFF sai 81,147,244 sobre o
         // fundo claro: ~72% de opacidade); nos outros temas, a cor cheia
-        brush(rt, if sequoia() { col(0.0, 0.478, 1.0, 0.72) } else { col(0.0, 0.39, 0.88, 1.0) }),
+        brush(rt, if sequoia() { if dkt { col(0.0, 0.478, 1.0, 0.72) } else { AZUL_SEQUOIA } } else { col(0.0, 0.39, 0.88, 1.0) }),
         brush(rt, col(1.0, 1.0, 1.0, 1.0)),
     ) else {
         return;

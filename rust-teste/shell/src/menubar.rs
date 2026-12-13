@@ -1682,8 +1682,10 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawRoundedRectangle(&comum::rr(rf(r.left + 1.5, 2.5, r.right - 1.5, hh - 2.5), rad - 0.5, rad - 0.5), &br, 0.8, None);
             return;
         }
+        // Sequoia (print a 2x): o fundo do item aberto ocupa a barra quase inteira (0,5 de folga em cima e embaixo),
+        // canto 3
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
-        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 2.0, r.right, hh - 2.0), 4.0, 4.0), &br);
+        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.5, r.right, hh - 0.5), 3.0, 3.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
         lit_now.set(false);
@@ -1703,10 +1705,18 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     let white = col(1.0, 1.0, 1.0, 1.0);
     let fg_or_lit = || if lit_now.get() { white } else { fgc };
     // esquerda (Tahoe: o menu Apple em x 10, com 34 de largura)
-    let mut x = if liquid::on() { 10.0 } else { 8.0 };
-    add(rf(x, 0.0, x + 34.0, hh), Kind::Logo, 0);
+    // Sequoia (print a 2x): o fundo da maçã de x 6 a 47, a maçã de 12 x 15,5 no meio dele, 1,25 acima do centro
+    let seq = !liquid::on() && !leo;
+    let mut x = if liquid::on() { 10.0 } else if seq { 6.0 } else { 8.0 };
+    let logo_w = if seq { 41.0 } else { 34.0 };
+    add(rf(x, 0.0, x + logo_w, hh), Kind::Logo, 0);
     br.SetColor(&fg_or_lit());
-    let maca = rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5);
+    let maca = if seq {
+        let (cx, cy) = (x + logo_w / 2.0, hh / 2.0 - 1.25);
+        rf(cx - 6.0, cy - 7.75, cx + 6.0, cy + 7.75)
+    } else {
+        rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5)
+    };
     if shell::setting("logo_barra", "apple") == "windows" {
         // issue #150: logo do Windows no lugar da maçã: quatro quadrados retos
         let (cx, cy, sq, gp) = (x + 17.0, hh / 2.0, 6.2f32, 1.2f32);
@@ -1725,13 +1735,15 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     } else if !simbolo::draw(rt, "apple.logo", maca, &br.cast().unwrap()) {
         draw_logo(rt, &br, x + 17.0, hh / 2.0);
     }
-    x += 34.0;
+    x += logo_w;
     let app_name = s().app_name.clone();
-    let aw = ui::text_width(&tf_b, &app_name) + 20.0;
+    // Sequoia: o nome do app a 7,5 do fundo da maçã (54,5 da borda) e 11 de cada lado nos menus (23 entre os títulos)
+    let (app_l, menu_pad) = if seq { (7.5, 11.0) } else { (10.0, 10.0) };
+    let aw = ui::text_width(&tf_b, &app_name) + app_l + menu_pad;
     if x + aw <= lim_e {
         add(rf(x, 0.0, x + aw, hh), Kind::App, 0);
         br.SetColor(&fg_or_lit());
-        txt(rt, &app_name, &tf_b, rf(x + 10.0, 0.0, x + aw, hh), &br);
+        txt(rt, &app_name, &tf_b, rf(x + app_l, 0.0, x + aw, hh), &br);
         x += aw;
     }
     let left_end = x;
@@ -2185,13 +2197,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     }
     // menus do app (entre o nome e os ícones)
     for (i, t) in s().titles.clone().iter().enumerate() {
-        let w_ = ui::text_width(&tf_n, t) + 20.0;
+        let w_ = ui::text_width(&tf_n, t) + 2.0 * menu_pad;
         if x + w_ > (r - 8.0).min(lim_e) {
             break;
         }
         add(rf(x, 0.0, x + w_, hh), Kind::Menu, i as i32);
         br.SetColor(&fg_or_lit());
-        txt(rt, t, &tf_n, rf(x + 10.0, 0.0, x + w_, hh), &br);
+        txt(rt, t, &tf_n, rf(x + menu_pad, 0.0, x + w_, hh), &br);
         x += w_;
     }
 }
