@@ -1,12 +1,12 @@
 //! Cantos das janelas pelo próprio Windows (09/12/2026): o DWM arredonda e recorta todas as janelas com 8 px; o
 //! WacOSCantos.exe (apps/cantos), rodando como administrador por uma tarefa agendada, troca esse raio pelo do tema
-//! (16 pt no Tahoe e no Golden Gate, 12 no Sequoia). Assim os apps que desenham pela placa de vídeo (Chrome, Electron)
+//! (16 pt no Tahoe e no Golden Gate, 10 no Sequoia). Assim os apps que desenham pela placa de vídeo (Chrome, Electron)
 //! ficam com o canto do Mac sem sobra, com a borda e a sombra do Windows acompanhando. Ligado por `cantos_dwm=1`.
 //! Aqui fica o que o Shell e os Ajustes precisam: saber se o ajudante instalado é o desta versão e pedir a instalação.
 use std::path::PathBuf;
 
 /// muda quando o ajudante muda: o Shell/Ajustes pedem a instalação de novo (UAC) só quando não bate
-pub const VERSAO: &str = "2";
+pub const VERSAO: &str = "3";
 /// na raiz do Agendador (numa pasta própria o schtasks /Create falhou com "caminho não encontrado")
 pub const TAREFA: &str = "WacOS Cantos";
 
@@ -27,7 +27,7 @@ pub fn raio_do_tema(ajustes: &std::collections::BTreeMap<String, String>) -> f32
     } else if v("liquid_glass") {
         16.0
     } else {
-        12.0
+        10.0 // Sequoia: o canto medido no macOS
     }
 }
 /// janelas maximizadas também arredondadas, como no Mac (`cantos_maximizada`, ligado por padrão junto com os cantos)

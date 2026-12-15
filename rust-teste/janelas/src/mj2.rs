@@ -161,7 +161,8 @@ pub fn show_preview(i: &mut Info, mut t: RECT) {
             return;
         };
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, (ww * hh) as usize);
-        let (r, hw, hh2) = (12.0 * sc, ww as f32 / 2.0, hh as f32 / 2.0);
+        // o mesmo canto da janela no Sequoia (10 pt, corner_radius); os outros temas continuam com 12 pt
+        let (r, hw, hh2) = ((if tema_tahoe() { 12.0 } else { 10.0 }) * sc, ww as f32 / 2.0, hh as f32 / 2.0);
         let perfil = perfil_para(r, hw, hh2);
         let cov = |d: f32| (0.5 - d).clamp(0.0, 1.0);
         const FILL_A: f32 = 0.22;

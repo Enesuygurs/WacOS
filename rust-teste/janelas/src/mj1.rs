@@ -2017,9 +2017,9 @@ pub fn tema_tahoe_f(force: bool) -> bool {
 pub fn tema_tahoe() -> bool {
     tema_tahoe_f(false)
 }
-/// Tahoe e Golden Gate: 16 pt; Sequoia: 12 pt
+/// Tahoe e Golden Gate: 16 pt; Sequoia: 10 pt (medido numa captura do macOS Sequoia: o canto da janela é um arco de 10 pt)
 pub fn corner_radius(h: HWND) -> i32 {
-    ((if tema_tahoe() { 16.0 } else { 12.0 }) * scale(h)).round() as i32
+    ((if tema_tahoe() { 16.0 } else { 10.0 }) * scale(h)).round() as i32
 }
 /// moldura e prévia: transparentes para cliques. A moldura confere sozinha (timer) se a janela dela ainda existe, está
 /// visível e ainda a reconhece como moldura: senão some
