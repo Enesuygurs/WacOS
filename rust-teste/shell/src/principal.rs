@@ -1690,7 +1690,9 @@ pub fn work_area_for(hm: HMONITOR) -> RECT {
         // do Dock; quando a mensagem do Dock chegava, a janela saltava. Enquanto não há nenhum
         // AppBar registrado, manter a borda que o Windows já calculou evita esse salto no arranque.
         // Só se aplica quando a diferença é uma reserva de borda plausível (não uma área inválida).
-        if mydock || crate::tray::app_bars().is_empty() {
+        // só com o MyDockFinder: sem ele, o mi.rcWork guardava a reserva antiga do nosso próprio Dock, e com o Dock
+        // oculto as janelas maximizadas continuavam sem chegar ao pé da tela
+        if mydock {
             let cur = mi.rcWork;
             let m = mi.rcMonitor;
             if cur.bottom < m.bottom && cur.bottom > m.top + 200 {
