@@ -2218,9 +2218,17 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     f
                 });
                 let tf = TF_VAZIO.with(|t| t.clone());
-                // a linha de 40 centrada põe o meio das maiúsculas cerca de 1,5 acima do centro da caixa
+                // a linha de 40 centrada põe o meio das maiúsculas cerca de 1,5 acima do centro da caixa; o Mac abre 0,6 entre
+                // as letras nesse tamanho (o "Hiç Sonuç Yok" tem 240 de largura)
                 let cy = 0.46 * g.h + 1.5;
-                txt(&tr("Nenhum resultado"), &tf, rf(0.0, cy - 30.0, g.w, cy + 30.0), col(1.0, 1.0, 1.0, 0.30));
+                let t16 = w(&tr("Nenhum resultado"));
+                if let Ok(lay) = ui::dw().CreateTextLayout(&t16, &tf, g.w, 60.0) {
+                    if let Ok(l1) = lay.cast::<IDWriteTextLayout1>() {
+                        let _ = l1.SetCharacterSpacing(0.3, 0.3, 0.0, DWRITE_TEXT_RANGE { startPosition: 0, length: t16.len() as u32 });
+                    }
+                    br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
+                    dc.DrawTextLayout(pt(0.0, cy - 30.0), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                }
             } else {
                 txt(&tr("Nenhum resultado"), &tf_label, rf(0.0, g.h / 2.0 - 20.0, g.w, g.h / 2.0 + 20.0), col(1.0, 1.0, 1.0, 0.6));
             }
