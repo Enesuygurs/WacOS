@@ -27,6 +27,10 @@ pub struct Info {
 }
 static MAP: Global<Option<BTreeMap<String, Info>>> = Global::new(None);
 static BMPS: Global<Option<(isize, HashMap<String, Option<ID2D1Bitmap>>)>> = Global::new(None);
+
+pub fn soltar_bitmaps() {
+    *BMPS.get() = None;
+}
 fn data_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Shell")
 }
@@ -131,7 +135,7 @@ fn tinted_pixels(tahoe: bool, color: i32) -> Option<(u32, u32, Vec<u8>)> {
     }
     Some((w_, h, px))
 }
-fn emoji_format(size: f32) -> Option<IDWriteTextFormat> {
+pub(crate) fn emoji_format(size: f32) -> Option<IDWriteTextFormat> {
     let f = cjk::format(app2d::dw(), "Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, size, "")?;
     unsafe {
         let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER);

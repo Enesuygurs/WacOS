@@ -226,43 +226,65 @@ pub fn importar(p: &PerfilChrome, destino: &str, favs: bool, hist: bool, exts: b
     r
 }
 
-/// sincroniza o perfil atual com o perfil do Chrome vinculado: favoritos novos, visitas desde a última vez e
-/// extensões novas. Nada é apagado no Safari.
-pub fn sincronizar() -> Option<Resumo> {
-    let v = dados::vinculo();
+/// o que a sincronização leu do Chrome. A leitura roda numa thread; juntar e gravar nos arquivos do perfil fica
+/// com a janela (aplicar_sincronizacao), para a thread não gravar por cima do que o usuário muda enquanto isso
+#[derive(Default)]
+pub struct Lido {
+    pub favoritos: Vec<Link>,
+    pub historico: Vec<Link>,
+    /// as pastas das extensões novas (já copiadas para o Safari)
+    pub extensoes: Vec<String>,
+}
+
+/// lê o perfil do Chrome vinculado: favoritos, visitas desde a última vez e extensões novas. Roda numa thread:
+/// não lê nem grava os arquivos do perfil do Safari (o vínculo, as extensões instaladas e o perfil vêm da janela)
+pub fn ler_vinculado(v: &dados::Vinculo, ja: &[String], destino: &str) -> Option<Lido> {
     if v.pasta.is_empty() {
         return None;
     }
     let p = perfis().into_iter().find(|x| x.pasta == v.pasta)?;
-    let mut r = Resumo::default();
+    let mut l = Lido::default();
     if v.favoritos {
-        r.favoritos = dados::juntar_favoritos(&favoritos(&p));
+        l.favoritos = favoritos(&p);
     }
     if v.historico {
-        r.historico = dados::juntar_historico(&historico(&p, v.ultimo.saturating_sub(60)));
+        l.historico = historico(&p, v.ultimo.saturating_sub(60));
     }
     if v.extensoes {
-        let ja: Vec<String> = crate::extensoes::ids_instalados();
-        let mut pend = dados::extensoes_pendentes();
-        let destino = dados::perfil_atual();
         for (id, pasta) in extensoes(&p) {
             if ja.contains(&id) {
                 continue;
             }
-            let alvo = crate::extensoes::pasta_ext(&destino).join(&id);
-            let s = alvo.to_string_lossy().into_owned();
-            if pend.contains(&s) {
-                continue;
-            }
+            let alvo = crate::extensoes::pasta_ext(destino).join(&id);
             if alvo.join("manifest.json").is_file() || copiar_pasta(&pasta, &alvo) {
-                pend.push(s);
+                l.extensoes.push(alvo.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Some(l)
+}
+
+/// junta o que a thread leu nos arquivos do perfil (na janela, que é quem grava neles). Nada é apagado no Safari.
+pub fn aplicar_sincronizacao(l: &Lido) -> Resumo {
+    let mut r = Resumo::default();
+    if !l.favoritos.is_empty() {
+        r.favoritos = dados::juntar_favoritos(&l.favoritos);
+    }
+    if !l.historico.is_empty() {
+        r.historico = dados::juntar_historico(&l.historico);
+    }
+    if !l.extensoes.is_empty() {
+        let mut pend = dados::extensoes_pendentes();
+        for s in &l.extensoes {
+            if !pend.contains(s) {
+                pend.push(s.clone());
                 r.extensoes += 1;
             }
         }
         dados::salvar_extensoes_pendentes(&pend);
     }
-    let mut v2 = v;
-    v2.ultimo = dados::agora();
-    dados::salvar_vinculo(&v2);
-    Some(r)
+    let mut v = dados::vinculo();
+    v.ultimo = dados::agora();
+    dados::salvar_vinculo(&v);
+    r
 }

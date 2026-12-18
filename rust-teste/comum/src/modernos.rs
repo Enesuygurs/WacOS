@@ -31,8 +31,17 @@ pub struct Modernos {
 }
 
 thread_local! {
+    static ENCERRANDO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CACHE: std::cell::RefCell<std::collections::HashMap<u128, Option<IExplorerCommand>>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
+
+/// Solta os comandos no apartamento que os criou, antes de encerrar o OLE.
+/// Release pode chamar o servidor fora do processo e despachar mensagens.
+pub fn encerrar() {
+    ENCERRANDO.set(true);
+    drop(CACHE.take()); // sem empréstimo do RefCell durante Release
+}
+
 unsafe fn reg_str(k: HKEY, sub: &str, val: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut cb = (buf.len() * 2) as u32;
@@ -140,6 +149,9 @@ fn tipos_de(p: &str) -> Vec<String> {
 /// Os comandos modernos que valem para a seleção (`paths` da mesma pasta) ou, vazio, para o fundo de `folder`.
 /// `ja_tem`: rótulos já no menu (o mesmo comando registrado nos dois menus aparece uma vez só).
 pub fn para(owner: HWND, folder: &str, paths: &[String], ja_tem: &[String]) -> Option<Modernos> {
+    if ENCERRANDO.get() {
+        return None;
+    }
     let idx = indice();
     if idx.is_empty() {
         return None;
@@ -246,5 +258,50 @@ fn juntar(cmd: &IExplorerCommand, itens: &IShellItemArray, ja: &[String], out: &
             return;
         }
         out.push(Comando { titulo, cmd: cmd.clone(), desativado: estado & ECS_DISABLED.0 as u32 != 0 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[implement(IExplorerCommand)]
+    struct Sonda {
+        estado: Rc<Cell<(u32, bool)>>,
+    }
+    impl Drop for Sonda {
+        fn drop(&mut self) {
+            let livre = CACHE.with(|c| c.try_borrow_mut().is_ok_and(|m| m.is_empty()));
+            self.estado.set((self.estado.get().0 + 1, livre && ENCERRANDO.get()));
+        }
+    }
+    impl IExplorerCommand_Impl for Sonda_Impl {
+        fn GetTitle(&self, _: Option<&IShellItemArray>) -> Result<PWSTR> { Err(E_NOTIMPL.into()) }
+        fn GetIcon(&self, _: Option<&IShellItemArray>) -> Result<PWSTR> { Err(E_NOTIMPL.into()) }
+        fn GetToolTip(&self, _: Option<&IShellItemArray>) -> Result<PWSTR> { Err(E_NOTIMPL.into()) }
+        fn GetCanonicalName(&self) -> Result<GUID> { Err(E_NOTIMPL.into()) }
+        fn GetState(&self, _: Option<&IShellItemArray>, _: BOOL) -> Result<u32> { Ok(0) }
+        fn Invoke(&self, _: Option<&IShellItemArray>, _: Option<&IBindCtx>) -> Result<()> { Err(E_NOTIMPL.into()) }
+        fn GetFlags(&self) -> Result<u32> { Ok(0) }
+        fn EnumSubCommands(&self) -> Result<IEnumExplorerCommand> { Err(E_NOTIMPL.into()) }
+    }
+
+    #[test]
+    fn libera_comandos_antes_do_fim_da_thread_sem_reabrir_o_cache() {
+        std::thread::spawn(|| {
+            let estado = Rc::new(Cell::new((0, false)));
+            CACHE.with_borrow_mut(|m| {
+                m.insert(1, Some(Sonda { estado: estado.clone() }.into()));
+                m.insert(2, None);
+            });
+            assert_eq!(estado.get().0, 0);
+            encerrar();
+            assert_eq!(estado.get(), (1, true));
+            assert!(para(HWND::default(), "", &[], &[]).is_none());
+            encerrar();
+            assert_eq!(estado.get().0, 1);
+            assert!(CACHE.with_borrow(|m| m.is_empty()));
+        }).join().unwrap();
     }
 }

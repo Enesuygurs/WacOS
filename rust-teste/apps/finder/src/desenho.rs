@@ -53,6 +53,11 @@ pub fn colors() -> Palette {
     if !s().tahoe && crate::leopard_theme() {
         p.side = leopard::sidebar(s().win_active, s().dark); // Leopard: barra lateral azul-acinzentada, opaca
     }
+    if !s().tahoe && crate::system1_theme() {
+        // System 1: só preto e branco; a seleção é a inversão (preto chapado com o texto branco)
+        let (pr, br_) = (col(0.0, 0.0, 0.0, 1.0), col(1.0, 1.0, 1.0, 1.0));
+        p = Palette { side: br_, content: br_, text: pr, text2: pr, line: pr, hover: col(0.0, 0.0, 0.0, 0.12), sel_icon: col(0.0, 0.0, 0.0, 0.25), accent: pr, field: br_, inactive_sel: col(0.0, 0.0, 0.0, 0.5), bar: br_ };
+    }
     p
 }
 pub fn round_stroke() -> Option<ID2D1StrokeStyle> {
@@ -470,6 +475,13 @@ fn fmt_cached(cache: &mut HashMap<String, IDWriteTextFormat>, fam: &str, size: f
 /// Pasta própria: aba e fundo em azul forte, frente ciano-claro quase da altura toda, borda de baixo mais escura e
 /// símbolo gravado (sombra clara por baixo do traço escuro)
 pub unsafe fn draw_folder(rt: &ID2D1RenderTarget, bx: RectF, emblem: u16, b: &ID2D1SolidColorBrush) {
+    if !s().tahoe && crate::system1_theme() {
+        // System 1: a pasta própria em 1 bit (icones\system1, tools/icones-system1.py), sem suavização
+        if let Some(bm) = pack_bitmap(rt, "system1", "folder default") {
+            rt.DrawBitmap(&bm, Some(&bx), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+            return;
+        }
+    }
     if s().tahoe && draw_tahoe_folder(rt, bx, emblem, false) {
         return;
     }
@@ -618,7 +630,36 @@ pub unsafe fn draw_document(rt: &ID2D1RenderTarget, bx: RectF, name: &str, b: &I
         text(rt, &label, &tf_ext, lr, &br(b));
     }
 }
+/// System 1: a faixa do título de 20 pt em cima da janela inteira: listras de 1 pixel (só na janela ativa), a caixa de
+/// fechar à esquerda, o nome no meio numa faixa branca e a linha preta embaixo
+pub unsafe fn faixa_system1(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, title_f: &IDWriteTextFormat) {
+    let (w_, _) = client_dip();
+    let hh = 20.0;
+    let px = 1.0 / s().scale.max(0.5);
+    let (preto, branco) = (col(0.0, 0.0, 0.0, 1.0), col(1.0, 1.0, 1.0, 1.0));
+    b.SetColor(&branco);
+    rt.FillRectangle(&rf(0.0, 0.0, w_, hh), b);
+    b.SetColor(&preto);
+    rt.FillRectangle(&rf(0.0, hh - px, w_, hh), b);
+    if s().win_active {
+        for k in 0..6 {
+            let y = 4.0 + 2.0 * k as f32;
+            rt.FillRectangle(&rf(2.0, y, w_ - 2.0, y + px), b);
+        }
+    }
+    semaforo::caixa_system1(rt, light_center(0), s().win_active, s().hover_lights, b);
+    let title = current_title();
+    let tw = (w_ - 200.0).max(20.0).min(text_width(&title, title_f));
+    let x0 = ((w_ - tw) / 2.0 - 8.0).round();
+    b.SetColor(&branco);
+    rt.FillRectangle(&rf(x0, 0.0, x0 + tw + 16.0, hh - px), b);
+    b.SetColor(&if s().win_active { preto } else { col(0.0, 0.0, 0.0, 0.5) });
+    text(rt, &title, title_f, rf(x0 + 8.0, 0.0, x0 + 8.0 + tw + 2.0, hh), &br(b));
+}
 pub unsafe fn draw_lights(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush) {
+    if !s().tahoe && crate::system1_theme() {
+        return; // System 1: a caixa de fechar vai na faixa do título (faixa_system1)
+    }
     // cores do macOS medidas na referência: preenchimento e aro de 0,5 pt um tom abaixo
     let fill = semaforo::pick([col(1.0, 0.373, 0.345, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     let ring = semaforo::pick([col(0.886, 0.275, 0.247, 1.0), col(0.882, 0.631, 0.086, 1.0), col(0.071, 0.675, 0.157, 1.0)], semaforo::Kind::Ring);
@@ -632,10 +673,8 @@ pub unsafe fn draw_lights(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush) {
         let lit = lit && !(k == 1 && s().pick.on);
         b.SetColor(&if lit {
             fill[k]
-        } else if dark {
-            col(0.24, 0.24, 0.25, 1.0)
         } else {
-            col(0.839, 0.839, 0.839, 1.0)
+            semaforo::apagado(dark)
         });
         rt.FillEllipse(&ell(c, 7.0, 7.0), b);
         semaforo::gloss(rt, c, 7.0, b);
@@ -680,7 +719,53 @@ pub fn side_panel_r() -> f32 {
     19.0
 }
 /// PR #343: os ícones do Google Drive e do OneDrive (traço fino, como os outros da barra lateral), em SVG
+pub unsafe fn draw_sync(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, status: crate::nuvem::Estado, x: f32, y: f32) {
+    use crate::nuvem::Estado::*;
+    let bb = br(b);
+    let white = rgb(255,255,255,1.0);
+    let green = rgb(20,163,86,1.0);
+    let bg = match status {
+        Nuvem => rgb(138,138,143,1.0),
+        Local | Fixo => green,
+        Erro => rgb(226,59,54,1.0),
+        Aviso | Pausa => rgb(225,144,14,1.0),
+        Transferindo => rgb(20,123,238,1.0),
+    };
+    b.SetColor(&bg);
+    rt.FillEllipse(&ell(pt(x,y),5.5,5.5),b);
+    b.SetColor(&white);
+    match status {
+        Nuvem => {
+            rt.FillEllipse(&ell(pt(x,y-0.6),2.1,2.1),b);
+            fill_rr(rt,b,rf(x-3.6,y-1.0,x+3.6,y+1.9),1.45,white);
+        }
+        Local | Fixo => {
+            if status == Local {
+                rt.FillEllipse(&ell(pt(x,y),4.6,4.6),b);
+                b.SetColor(&green);
+            }
+            polyline(rt,&bb,&[pt(x-2.6,y),pt(x-0.7,y+1.9),pt(x+2.7,y-1.8)],1.35,false);
+        }
+        Transferindo => for d in [-1.0,1.0] {
+            polyline(rt,&bb,&[pt(x-2.8*d,y-1.3*d),pt(x+2.7*d,y-1.3*d),pt(x+1.1*d,y-3.0*d)],1.1,false);
+        },
+        Pausa => for d in [-1.4,1.4] { line(rt,&bb,x+d,y-2.2,x+d,y+2.2,1.4); },
+        Erro | Aviso => {
+            line(rt,&bb,x,y-2.9,x,y+0.6,1.35);
+            rt.FillEllipse(&ell(pt(x,y+2.7),0.8,0.8),b);
+        }
+    }
+}
+
 unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, modern: bool) -> bool {
+    if cloud == 4 {
+        let Ok(b) = rt.CreateSolidColorBrush(&rgb(56,151,255,1.0),None) else {return false};
+        for (x,y) in [(-3.7,-4.5),(3.7,-4.5),(-3.7,0.4),(3.7,0.4),(0.0,5.3)] {
+            let (x,y) = (cx+x,cy+y);
+            fill_poly(rt,&br(&b),&[pt(x-3.5,y),pt(x,y-2.2),pt(x+3.5,y),pt(x,y+2.2)]);
+        }
+        return true;
+    }
     const GOOGLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 8.28,5.03 Q 8.90,3.95 10.15,3.95 L 13.85,3.95 Q 15.10,3.95 15.72,5.03 L 20.68,13.61 Q 21.30,14.69 20.68,15.77 L 18.82,18.98 Q 18.20,20.06 16.95,20.06 L 7.05,20.06 Q 5.80,20.06 5.18,18.98 L 3.32,15.77 Q 2.70,14.69 3.32,13.61 Z"/><path d="M 9.06,4.22 L 15.10,14.69"/><path d="M 5.96,19.79 L 12.00,9.32"/><path d="M 20.99,14.69 L 8.90,14.69"/></svg>"##;
     const ONEDRIVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 6.45,18.40 A 4.45,4.45 0 1,1 6.69,9.51 A 5.75,5.75 0 0,1 17.83,11.02 A 3.70,3.70 0 1,1 18.25,18.40 Z"/><path d="M 6.69,9.51 Q 8.19,9.59 21.32,16.77"/><path d="M 2.94,16.69 Q 16.34,11.19 17.83,11.02"/></svg>"##;
     if cloud != 1 && cloud != 3 {
@@ -975,6 +1060,192 @@ pub fn text_width(t: &str, tf: &IDWriteTextFormat) -> f32 {
         m.widthIncludingTrailingWhitespace
     }
 }
+/// o estado da pílula dos modos de visão (Thumb do rust-glass)
+#[derive(Default)]
+struct SegLiq {
+    thumb: comum::liquido::Thumb,
+    rel: comum::liquido::Relogio,
+    sel: Option<usize>,
+    /// o último quadro: a gota e a forma dela, para a lente desenhada depois dos ícones
+    quadro: Option<(RectF, comum::liquido::ThumbFrame)>,
+    glow: comum::liquido::Spring,
+    glow_at: comum::liquido::V2,
+}
+/// os ícones dos modos dentro da bolha: na cor de destaque e maiores com ela levantada (a máscara da TabBar)
+unsafe fn icones_dentro(rt: &ID2D1RenderTarget, drop: RectF, cells: &[RectF], bb: &ID2D1Brush, lift: f32) {
+    let rad = (drop.bottom - drop.top) / 2.0;
+    let Ok(g) = rt.GetFactory().and_then(|f| f.CreateRoundedRectangleGeometry(&rr(drop, rad, rad))) else { return };
+    let lp = D2D1_LAYER_PARAMETERS { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(g.cast().unwrap())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: comum::util::mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE };
+    rt.PushLayer(&lp, None);
+    let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+    let mut old = comum::util::mat::ident();
+    rt.GetTransform(&mut old);
+    for (i, c) in cells.iter().enumerate() {
+        let (cx, cy) = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
+        rt.SetTransform(&comum::util::mat::mul(&comum::util::mat::scale(1.0 + 0.18 * lift, 1.0 + 0.18 * lift, cx, cy), &old));
+        draw_tool_icon(rt, TB_V_ICONS + i, *c, bb);
+    }
+    rt.SetTransform(&old);
+    rt.PopLayer();
+}
+/// a camada que só deixa desenhar fora da bolha (o retângulo grande menos a forma dela)
+unsafe fn mascara_fora(rt: &ID2D1RenderTarget, d: RectF) -> Option<D2D1_LAYER_PARAMETERS> {
+    let f = rt.GetFactory().ok()?;
+    let rad = (d.bottom - d.top) / 2.0;
+    let dentro = f.CreateRoundedRectangleGeometry(&rr(d, rad, rad)).ok()?;
+    let tudo = f.CreateRectangleGeometry(&rf(d.left - 4000.0, d.top - 4000.0, d.right + 4000.0, d.bottom + 4000.0)).ok()?;
+    let fora = f.CreatePathGeometry().ok()?;
+    let sink = fora.Open().ok()?;
+    tudo.CombineWithGeometry(&dentro, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink).ok()?;
+    sink.Close().ok()?;
+    Some(D2D1_LAYER_PARAMETERS { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(fora.cast().ok()?)), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: comum::util::mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE })
+}
+/// um vidro do rust-glass na barra do Finder: no contexto do Direct3D com o fundo desenhado à parte (a barra pode
+/// estar numa camada); no HwndRenderTarget pelo palco do liquido_gpu
+unsafe fn vidro_barra(rt: &ID2D1RenderTarget, v: &comum::liquido::Vidro, fundo: &mut dyn FnMut(&ID2D1DeviceContext)) -> bool {
+    if let Ok(dc) = rt.cast::<ID2D1DeviceContext>() {
+        if comum::liquido_gpu::disponivel(&dc) {
+            return comum::liquido_gpu::desenhar(&dc, v, comum::liquido_gpu::Fundo::Desenhar(fundo), 0);
+        }
+    }
+    comum::liquido_gpu::desenhar_sem_d3d(rt, v, fundo)
+}
+/// a seleção levantada vira a bolha clara da TabBar do rust-glass (Material::BLOB, forma esticada, luz do dedo) e
+/// os ícones dentro dela ficam na cor de destaque e maiores; os ícones perto da borda da barra entortam
+/// (BLOB_LABELS) só por dentro da barra
+unsafe fn seg_lente(rt: &ID2D1RenderTarget, _b: &ID2D1SolidColorBrush, pal: &Palette, _sel: usize, dark: bool, icon_c: Cor) {
+    use comum::liquido::{self, Corner, Material, Tuning, Vidro, V2};
+    let Some((drop, f)) = SEG_LIQ.with(|st| st.borrow().quadro) else { return };
+    let lift = f.lift.clamp(0.0, 1.0);
+    let cells: Vec<RectF> = (0..4).map(|i| tool_rect(TB_V_ICONS + i)).collect();
+    let bar = rf(cells[0].left - 3.0, drop.top.min(cells[0].top), cells[3].right + 3.0, drop.bottom.max(cells[0].bottom));
+    // a luz do dedo: fica onde estava ao soltar e apaga ali (0,16 s acendendo, 0,5 s apagando)
+    let pt_ = s().press_tool;
+    let held = pt_ >= TB_V_ICONS as i32 && pt_ <= TB_V_GALLERY as i32 && comum::windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) as u16 & 0x8000 != 0;
+    let (glow, glow_at) = SEG_LIQ.with(|st| {
+        let mut st = st.borrow_mut();
+        if held {
+            let mut p = POINT::default();
+            let _ = comum::windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+            let _ = comum::windows::Win32::Graphics::Gdi::ScreenToClient(s().hwnd, &mut p);
+            let k = comum::windows::Win32::UI::HiDpi::GetDpiForWindow(s().hwnd) as f32 / 96.0;
+            st.glow_at = V2 { x: (p.x as f32 / k).clamp(bar.left, bar.right), y: (p.y as f32 / k).clamp(bar.top, bar.bottom) };
+        }
+        let dt = 1.0 / 60.0;
+        let mexe = st.glow.step(held as u32 as f32, if held { Tuning::new(0.16, 1.0) } else { Tuning::new(0.5, 1.0) }, dt);
+        if mexe {
+            crate::invalidate();
+        }
+        (st.glow.value, st.glow_at)
+    });
+    if lift < 0.003 {
+        return;
+    }
+    let round = Corner::Stretched { base: f.base, power: liquido::lerp(2.18, 2.3, lift) };
+    let veil = liquido::veu_da_bolha();
+    let mut m = Material::BLOB;
+    m.refraction *= 1.0 - 0.55 * veil;
+    m.pinch *= 1.0 - 0.6 * veil;
+    m.dispersion *= 1.0 - 0.7 * veil;
+    m.inner_glow += 0.10 * veil;
+    let darkness = dark as u32 as f32;
+    let mut lens = Vidro::new(drop, round, m).presence(lift).glow(glow_at, glow * liquido::lerp(0.45, 0.12, darkness)).darkness(darkness);
+    lens.light_bend = f.bend;
+    let accent = comum::kit::destaque();
+    let _ = pal;
+    comum::liquido_gpu::base(if dark { [0.16, 0.16, 0.17] } else { [0.97, 0.97, 0.98] });
+    let icones = |dc: &ID2D1DeviceContext, cor: Cor| {
+        if let Ok(bb) = dc.CreateSolidColorBrush(&cor, None) {
+            let rt2: ID2D1RenderTarget = dc.cast().unwrap();
+            let bb: ID2D1Brush = bb.cast().unwrap();
+            // a cena atrás da bolha: os ícones só por fora dela (por dentro ainda não foram desenhados)
+            let lp = mascara_fora(&rt2, drop);
+            if let Some(lp) = &lp {
+                rt2.PushLayer(lp, None);
+            }
+            for (i, c) in cells.iter().enumerate() {
+                draw_tool_icon(&rt2, TB_V_ICONS + i, *c, &bb);
+            }
+            if let Some(lp) = lp {
+                rt2.PopLayer();
+                let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+            }
+        }
+    };
+    let _ = vidro_barra(rt, &lens, &mut |dc| icones(dc, icon_c));
+    // os ícones dentro da bolha: destaque e 18 % maiores com a bolha levantada
+    if let Ok(bb) = rt.CreateSolidColorBrush(&accent, None) {
+        icones_dentro(rt, drop, &cells, &bb.cast().unwrap(), lift);
+    }
+    // os rótulos entortam sozinhos, só por cima da barra (BLOB_LABELS)
+    let mut m = Material::BLOB_LABELS;
+    m.refraction *= 1.0 - 0.55 * veil;
+    m.dispersion *= 1.0 - 0.7 * veil;
+    let mut warp = Vidro::new(drop, round, m).presence(lift).darkness(darkness);
+    warp.light_bend = f.bend;
+    warp.clip = Some(rf(bar.left + 3.5, bar.top + 3.5, bar.right - 3.5, bar.bottom - 3.5));
+    let _ = vidro_barra(rt, &warp, &mut |dc| {
+        icones(dc, icon_c);
+        if let (Ok(bb), Ok(rt2)) = (dc.CreateSolidColorBrush(&accent, None), dc.cast::<ID2D1RenderTarget>()) {
+            icones_dentro(&rt2, drop, &cells, &bb.cast().unwrap(), lift);
+        }
+    });
+    comum::liquido_gpu::base([0.0; 3]);
+}
+thread_local! {
+    static SEG_LIQ: std::cell::RefCell<SegLiq> = std::cell::RefCell::new(SegLiq::default());
+}
+/// a pílula do modo atual andando entre os quatro botões (widgets/segmented.rs): toque = pulo para dentro da lente,
+/// segurado = levantada e esticando, solta = assenta na mola. false = algum botão escondido (o desenho de sempre)
+unsafe fn seg_liquido(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, pal: &Palette, sel: usize, dark: bool) -> bool {
+    use comum::liquido::{v2, Tuning};
+    let cells: Vec<RectF> = (0..4).map(|i| tool_rect(TB_V_ICONS + i)).collect();
+    if cells.iter().any(|c| c.right <= c.left) {
+        return false;
+    }
+    let ox = cells[0].left;
+    let h = cells[0].bottom - cells[0].top;
+    let k = h / 34.0;
+    let cx = |i: usize| (cells[i].left + cells[i].right) * 0.5 - ox;
+    let pt_ = s().press_tool;
+    let held = pt_ >= TB_V_ICONS as i32 && pt_ <= TB_V_GALLERY as i32 && comum::windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) as u16 & 0x8000 != 0;
+    let (pos, f) = SEG_LIQ.with(|st| {
+        let mut st = st.borrow_mut();
+        let dt = st.rel.dt();
+        let mudou = st.sel.is_some_and(|x| x != sel);
+        if st.sel.is_none() {
+            st.thumb.pos.set(cx(sel.min(3)));
+        }
+        st.sel = Some(sel);
+        if mudou && st.thumb.lift.value < 0.3 {
+            st.thumb.lift.value = 0.31;
+        }
+        let cw = cells[sel.min(3)].right - cells[sel.min(3)].left;
+        let inset = 0.5 * k;
+        // a TabBar do rust-glass: a bolha estica ao pousar e assenta sem tremer (ThumbFlex::BLOB, mola 0,30 / 0,90)
+        let flex = comum::liquido::ThumbFlex::BLOB.liquid(comum::liquido::Material::BLOB.liquidity);
+        let f = st.thumb.step_flex(dt, cx(sel.min(3)), Tuning::new(0.30, 0.90), held, v2(cw, h - 2.0 * inset), v2(cw * 1.07 + 4.0 * k, h * 1.34), flex);
+        if !f.movendo {
+            st.rel.parar();
+        }
+        (st.thumb.pos.value, f)
+    });
+    if f.movendo {
+        crate::invalidate();
+    }
+    let r = comum::liquido::thumb_rect(v2(ox + pos, (cells[0].top + cells[0].bottom) * 0.5), &f, 1.0);
+    SEG_LIQ.with(|st| st.borrow_mut().quadro = Some((r, f)));
+    let lift = f.lift.clamp(0.0, 1.0);
+    // a seleção parada é um tom da barra (tab_bar.rs: some a 1,5 × lift); o leite vem com o véu da bolha
+    let veil = comum::liquido::veu_da_bolha();
+    let a_ = (if dark { 0.14 } else { 0.08 }) * (1.0 - lift * 1.5).max(0.0);
+    let rd = (r.bottom - r.top) / 2.0;
+    fill_rr(rt, b, r, rd, col(pal.hover.r, pal.hover.g, pal.hover.b, a_));
+    // o leite da bolha levantada (mais com o vidro mais tingido)
+    let g = if dark { 0.30 } else { 1.0 };
+    fill_rr(rt, b, r, rd, col(g, g, g, 0.85 * veil * lift));
+    true
+}
 pub unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
     let dark = s().dark;
     let dim = if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.18) };
@@ -1069,6 +1340,8 @@ pub unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
         }
     }
     let view = s().view;
+    // "Animações líquidas": a pílula dos modos de visão anda como o Segmented do rust-glass (mola, pulo para a lente)
+    let liq_seg = tahoe && !leo && wide_toolbar() && comum::liquido::ligado() && seg_liquido(rt, b, pal, view_idx(), dark);
     for k in 0..TB_COUNT {
         if k == TB_SEARCH && search_expanded() {
             continue;
@@ -1099,7 +1372,7 @@ pub unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             draw_tool_icon(rt, k, r, &bb);
             continue;
         }
-        if current || (enabled && s().hover_tool == k as i32) {
+        if (current && !liq_seg) || (!current && enabled && s().hover_tool == k as i32) {
             let mut a_ = if current { 0.06 } else { pal.hover.a * if s().press_tool == k as i32 { 2.0 } else { 1.0 } };
             if tahoe && current {
                 a_ = if dark { 0.14 } else { 0.08 }; // segmento escolhido: pílula dentro da cápsula
@@ -1111,7 +1384,20 @@ pub unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             fill_rr(rt, b, r, rd, col(pal.hover.r, pal.hover.g, pal.hover.b, a_));
         }
         b.SetColor(&if enabled { icon_c } else { dim });
-        draw_tool_icon(rt, k, r, &bb);
+        // com a bolha levantada, os ícones dos modos só aparecem fora dela (a máscara invertida da TabBar)
+        let bolha = if liq_seg && (TB_V_ICONS..=TB_V_GALLERY).contains(&k) { SEG_LIQ.with(|st| st.borrow().quadro).filter(|q| q.1.lift > 0.003) } else { None };
+        match bolha.and_then(|(d, _)| mascara_fora(rt, d)) {
+            Some(lp) => {
+                rt.PushLayer(&lp, None);
+                draw_tool_icon(rt, k, r, &bb);
+                rt.PopLayer();
+                let _ = std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+            }
+            None => draw_tool_icon(rt, k, r, &bb),
+        }
+    }
+    if liq_seg {
+        seg_lente(rt, b, pal, view_idx(), dark, icon_c);
     }
     if wide_toolbar() && (!tahoe || crate::golden()) && !leo {
         // divisória fina entre dois botões de visão quando nenhum dos dois é o atual
@@ -1131,7 +1417,9 @@ pub unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
         }
     }
     let title_f = s().f.title.clone();
-    if leo {
+    if !tahoe && crate::system1_theme() {
+        faixa_system1(rt, b, &title_f);
+    } else if leo {
         // Leopard: a pastinha e o nome centralizados na linha do título (22 px), com relevo branco
         let title = current_title();
         let (sw, _) = client_dip();
@@ -1324,17 +1612,19 @@ pub fn dim_color(mut c: D2D1_COLOR_F, hidden: bool, factor: f32) -> D2D1_COLOR_F
     }
     c
 }
+fn thumbnail_in_view(rect: RectF) -> bool {
+    if s().thumb_frame.is_none() {
+        return true;
+    }
+    let content = content_rect();
+    rect.right > content.left && rect.left < content.right && rect.bottom > content.top && rect.top < content.bottom
+}
+
 unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &ID2D1SolidColorBrush) {
     let tahoe = s().tahoe;
     if e.dir && is_drive_root(&e.path) {
         draw_drive(rt, e.drive_type, ir, b);
         return;
-    }
-    if !e.dir && !tahoe && crate::leopard_theme() {
-        let n = leopard::doc_icon(&e.name);
-        if !n.is_empty() && draw_leo_png(rt, n, ir) {
-            return;
-        }
     }
     if e.dir && pastacor::draw(rt, &e.path, ir, tahoe) {
         return; // cor e símbolo escolhidos (Personalizar Pasta)
@@ -1346,12 +1636,9 @@ unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
         draw_folder(rt, ir, e.emblem, b);
         return;
     }
-    if !s().show_thumbs && !is_app_file(e) {
-        draw_document(rt, ir, &e.name, b); // "Mostrar prévia do ícone" desligado
-        return;
-    }
     let icon = ir.right - ir.left;
-    let key = e.key();
+    // Desligar a prévia do conteúdo mantém o ícone associado ao tipo.
+    let key = if !s().show_thumbs && !is_app_file(e) { format!("{}|I", e.key()) } else { e.key() };
     if let Some(Some(bmp)) = crate::image_for(&key) {
         let sz = bmp.GetPixelSize();
         let k = (icon / sz.width as f32).min(icon / sz.height as f32);
@@ -1367,11 +1654,19 @@ unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
         if kd == thumbs::Kind::Folder {
             draw_folder(rt, ir, 0, b);
         } else {
+            if !tahoe && crate::leopard_theme() {
+                let n = leopard::doc_icon(&e.name);
+                if !n.is_empty() && draw_leo_png(rt, n, ir) { return; }
+            }
             draw_document(rt, ir, &e.name, b);
         }
-    } else if !s().requested.contains(&key) {
-        s().requested.insert(key.clone());
-        crate::request_thumb(&e.path, &key, (thumb_bucket() as f32 * s().scale).round() as i32);
+    } else {
+        if thumbnail_in_view(ir) {
+            crate::request_thumb(&e.path, &key, (thumb_bucket() as f32 * s().scale).round() as i32, false);
+        }
+        if s().thumbnail_cache {
+            draw_document(rt, ir, &e.name, b);
+        }
     }
 }
 pub unsafe fn draw_entry_icon(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &ID2D1SolidColorBrush) {
@@ -1424,11 +1719,14 @@ pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b:
             rt.DrawBitmap(&bmp, Some(&rf(cx - w_ / 2.0, cy - h / 2.0, cx + w_ / 2.0, cy + h / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             return;
         }
-        if !s().requested.contains(&q) {
-            s().images.retain(|k, _| !k.ends_with("|Q"));
+        if !s().requested.contains(&q) && !s().kinds.contains_key(&q) {
+            let old: Vec<_> = s().images.keys().filter(|k| k.ends_with("|Q")).cloned().collect();
+            for key in old {
+                s().images.remove(&key);
+                s().img_born.remove(&key);
+            }
             s().requested.retain(|k| !k.ends_with("|Q"));
-            s().requested.insert(q.clone());
-            crate::request_thumb(&e.path, &q, 2560);
+            crate::request_thumb(&e.path, &q, 2560, true);
         }
     }
     if let Some(Some(bmp)) = crate::image_for(&big) {
@@ -1444,10 +1742,9 @@ pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b:
         return;
     }
     draw_entry_icon_raw(rt, e, bx, b); // enquanto não chega (ou se não houver miniatura)
-    let doc = s().kinds.contains_key(&e.key()) || s().kinds.contains_key(&big);
-    if !doc && !s().requested.contains(&big) {
-        s().requested.insert(big.clone());
-        crate::request_thumb(&e.path, &big, (512.0 * s().scale).round() as i32);
+    let doc = matches!(s().kinds.get(&e.key()), Some(thumbs::Kind::Document | thumbs::Kind::Folder)) || s().kinds.contains_key(&big);
+    if !doc && (s().ql || thumbnail_in_view(bx)) {
+        crate::request_thumb(&e.path, &big, (512.0 * s().scale).round() as i32, true);
     }
 }
 pub unsafe fn draw_big_icon(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b: &ID2D1SolidColorBrush) {
@@ -1507,6 +1804,17 @@ pub fn free_size(n: u64) -> String {
     let dec = if k > 1 { from_w(&sep[..k as usize - 1]) } else { ".".into() };
     format!("{:.1} {uni}", num).replace('.', &dec)
 }
+/// Formata espaço livre/total já sondado (sem chamadas de disco na thread da UI).
+pub fn format_drive_info(drive_type: u32, free_bytes: u64, total_bytes: u64, curto: bool) -> String {
+    if (drive_type != 3 && drive_type != 2) || total_bytes == 0 {
+        return String::new();
+    }
+    if curto {
+        cf!(tr("%ls disponíveis"), free_size(free_bytes))
+    } else {
+        cf!(tr("%ls disponíveis de %ls"), free_size(free_bytes), byte_size(total_bytes))
+    }
+}
 /// issue #60: o espaço dos discos ("120 GB disponíveis de 476 GB"). Só discos locais.
 pub fn drive_info(path: &str) -> String {
     drive_info_k(path, false)
@@ -1514,6 +1822,21 @@ pub fn drive_info(path: &str) -> String {
 /// curto: só o livre (embaixo do ícone)
 pub fn drive_info_k(path: &str, curto: bool) -> String {
     if !is_drive_root(path) || !path.ends_with('\\') {
+        return String::new();
+    }
+    if !crate::modo_foto() && s_pronto() && !s().hwnd.0.is_null() {
+        let Some(root) = crate::listing::normalize_drive_root(path) else { return String::new() };
+        let now = unsafe { GetTickCount() };
+        if let Some(meta) = s().drive_cache.get(&root) {
+            if now.wrapping_sub(meta.probed_at_ms) > 15_000 {
+                crate::listing::request_drive_probe(s().hwnd, &root, false);
+            }
+            if !meta.exists {
+                return String::new();
+            }
+            return format_drive_info(meta.drive_type, meta.free_bytes, meta.total_bytes, curto);
+        }
+        crate::listing::request_drive_probe(s().hwnd, &root, false);
         return String::new();
     }
     let pw = wz(path);
@@ -1526,17 +1849,21 @@ pub fn drive_info_k(path: &str, curto: bool) -> String {
         if comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(pc(&pw), Some(&mut fr), Some(&mut total), None).is_err() || total == 0 {
             return String::new();
         }
-        if curto {
-            cf!(tr("%ls disponíveis"), free_size(fr))
-        } else {
-            cf!(tr("%ls disponíveis de %ls"), free_size(fr), byte_size(total))
-        }
+        format_drive_info(t, fr, total, curto)
     }
 }
 pub fn size_text(e: &Entry) -> String {
     if e.dir {
         let d = drive_info(&e.path);
-        return if d.is_empty() { "--".into() } else { d };
+        if !d.is_empty() {
+            return d;
+        }
+        if s().calc_folder_sizes {
+            if let Some(&sz) = s().folder_sizes.get(&e.path.to_lowercase()) {
+                return byte_size(sz);
+            }
+        }
+        return "--".into();
     }
     byte_size(e.size)
 }
@@ -1650,5 +1977,14 @@ mod testes_nome {
     fn espaco_minusculo_nao_quebra() {
         assert_eq!(middle_trim("abcdefghij.txt", 3.0, w), "\u{2026}");
         assert!(w(&middle_trim("abcdefghij.txt", 30.0, w)) <= 30.0);
+    }
+    #[test]
+    fn format_drive_info_skips_remote_and_formats_local() {
+        assert_eq!(super::format_drive_info(4, 1024, 2048, false), "");
+        assert_eq!(super::format_drive_info(3, 0, 0, true), "");
+        let short = super::format_drive_info(3, 10 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024, true);
+        assert!(!short.is_empty());
+        let long = super::format_drive_info(2, 10 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024, false);
+        assert!(long.len() > short.len());
     }
 }

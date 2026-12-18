@@ -12,8 +12,11 @@ param(
     [double]$EscalaApps = 0.92
 )
 $ErrorActionPreference = "Stop"
-$svg2png = Join-Path (Split-Path $PSScriptRoot -Parent) "bin\ferramentas\svg2png.exe"
-if (-not (Test-Path $svg2png)) { throw "Falta bin\ferramentas\svg2png.exe (cl src\tools\svg2png.cpp)" }
+# o svg2png das ferramentas de teste do Rust (rust-teste\ferramentas, o build-rust.ps1 põe em dist\<pacote>\ferramentas)
+$raizRepo = Split-Path $PSScriptRoot -Parent
+$svg2png = @("$raizRepo\rust-teste\dist\WacOS-Unica\ferramentas\svg2png.exe", "$raizRepo\rust-teste\dist\WacOS-Rust\ferramentas\svg2png.exe", "$raizRepo\bin\ferramentas\svg2png.exe") |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $svg2png) { throw "Falta o svg2png.exe (rode rust-teste\build-rust.ps1 -Unica: sai em rust-teste\dist\WacOS-Unica\ferramentas)" }
 New-Item -ItemType Directory -Force $Pasta | Out-Null
 
 # nome no Shell -> nomes no tema (o primeiro que existir)

@@ -20,7 +20,10 @@ pub fn start() {
             let loc: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
             let sv = loc.ConnectServer(&BSTR::from("ROOT\\WMI"), &BSTR::new(), &BSTR::new(), &BSTR::new(), 0, &BSTR::new(), None)?;
             CoSetProxyBlanket(&sv, 10, 0, None, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE)?;
-            sv.ExecNotificationQuery(&BSTR::from("WQL"), &BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None)
+            let eventos = sv.ExecNotificationQuery(&BSTR::from("WQL"), &BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None)?;
+            // Se o Shell começa em 100%, a primeira tecla de aumento já pode vir sem evento.
+            som::brilho_maximo(crate::central::wmi_brilho_le(&sv) >= 1.0);
+            Ok(eventos)
         })();
         let en = match r {
             Ok(e) => {
@@ -38,6 +41,7 @@ pub fn start() {
             let mut n = 0u32;
             let hr = en.Next(WBEM_INFINITE, &mut o, &mut n);
             if hr.is_err() {
+                som::brilho_maximo(false);
                 log!("brilho: a vigia parou ({hr:?})");
                 break;
             }
@@ -46,6 +50,7 @@ pub fn start() {
             if obj.Get(w!("Brightness"), 0, &mut v, None, None).is_ok() {
                 // o valor vem como byte (VT_UI1); a conversão do VARIANT para i32 trata os tipos inteiros
                 if let Ok(i) = i32::try_from(&v) {
+                    som::brilho_maximo(i == 100);
                     // brilho_mac (ligado por padrão; issue #90): o aviso de brilho do Mac, igual ao de volume; ele mesmo
                     // passa o valor para a Ilha quando ela mostra volume/brilho (nunca os dois). Desligado: só a Ilha.
                     if shell::setting("brilho_mac", "1") == "1" {

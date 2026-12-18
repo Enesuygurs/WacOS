@@ -678,41 +678,242 @@ pub fn start() {
 pub fn ready() -> bool {
     READY.load(Ordering::Relaxed)
 }
-/// busca pelo nome (`folded`: minúsculas sem acento); nota pelo lugar onde casou, depois os mais recentes
+/// busca pelo nome (`folded`: minúsculas sem acento), filtros (`ext:`, `kind:`, `in:`),
+/// múltiplos termos em qualquer ordem e fila top-K limitada a `max`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KindFilter {
+    Any,
+    Folder,
+    Doc,
+    Image,
+    Media,
+}
+
+struct ParsedQuery {
+    ext: Option<Vec<u16>>,
+    kind: KindFilter,
+    in_dir: Option<Vec<u16>>,
+    terms: Vec<Vec<u16>>,
+}
+
+fn parse_query(folded: &str) -> ParsedQuery {
+    let mut ext = None;
+    let mut kind = KindFilter::Any;
+    let mut in_dir = None;
+    let mut terms = Vec::new();
+    for tok in folded.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("ext:") {
+            let e = v.trim_start_matches('.');
+            if !e.is_empty() {
+                ext = Some(e.encode_utf16().collect());
+            }
+        } else if let Some(v) = tok.strip_prefix("kind:") {
+            kind = match v {
+                "folder" | "dir" | "pasta" | "pastas" => KindFilter::Folder,
+                "doc" | "docs" | "document" | "documento" => KindFilter::Doc,
+                "image" | "img" | "photo" | "imagem" | "imagens" => KindFilter::Image,
+                "media" | "video" | "audio" | "music" | "musica" => KindFilter::Media,
+                _ => KindFilter::Any,
+            };
+        } else if let Some(v) = tok.strip_prefix("in:") {
+            let d = v.trim_matches(|c| c == '"' || c == '\\' || c == '/');
+            if !d.is_empty() {
+                in_dir = Some(d.encode_utf16().collect());
+            }
+        } else if !tok.is_empty() {
+            terms.push(tok.encode_utf16().collect());
+        }
+    }
+    ParsedQuery { ext, kind, in_dir, terms }
+}
+
+fn matches_folded_sub(hay: &[u16], needle: &[u16], fold: &[u16]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w.iter().zip(needle).all(|(&a, &b)| fold[a as usize] == b))
+}
+
+fn is_word_sep_u16(c: u16) -> bool {
+    matches!(c as u8, b' ' | b'-' | b'_' | b'.') && c <= 127
+}
+
+fn eq_folded_ascii(s: &[u16], ascii_lower: &str, fold: &[u16]) -> bool {
+    s.len() == ascii_lower.len() && s.iter().zip(ascii_lower.bytes()).all(|(&a, b)| fold[a as usize] == b as u16)
+}
+
+fn ext_slice(name: &[u16]) -> Option<&[u16]> {
+    let dot = name.iter().rposition(|&c| c == b'.' as u16)?;
+    (dot + 1 < name.len()).then(|| &name[dot + 1..])
+}
+
+fn matches_kind_u16(dir: bool, name: &[u16], kind: KindFilter, fold: &[u16]) -> bool {
+    match kind {
+        KindFilter::Any => true,
+        KindFilter::Folder => dir,
+        _ if dir => false,
+        _ => {
+            let Some(ext) = ext_slice(name) else { return false };
+            match kind {
+                KindFilter::Doc => ["pdf", "doc", "docx", "txt", "rtf", "odt", "xls", "xlsx", "csv", "ppt", "pptx", "md", "pages", "key", "numbers"].iter().any(|e| eq_folded_ascii(ext, e, fold)),
+                KindFilter::Image => ["png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "tif", "tiff", "svg", "psd"].iter().any(|e| eq_folded_ascii(ext, e, fold)),
+                KindFilter::Media => ["mp3", "wav", "flac", "aac", "m4a", "ogg", "mp4", "mov", "mkv", "avi", "webm", "als", "flp", "cpr"].iter().any(|e| eq_folded_ascii(ext, e, fold)),
+                KindFilter::Any | KindFilter::Folder => unreachable!(),
+            }
+        }
+    }
+}
+
+fn ancestors_contain(ix: &Index, mut parent: u32, needle: &[u16], fold: &[u16]) -> bool {
+    while parent != ROOT {
+        let Some(pn) = ix.nodes.get(parent as usize) else { return false };
+        let s = &ix.names[pn.name as usize..pn.name as usize + pn.len as usize];
+        if matches_folded_sub(s, needle, fold).is_some() {
+            return true;
+        }
+        parent = pn.parent;
+    }
+    false
+}
+
 pub fn search(folded: &str, max: usize, cancelled: impl Fn() -> bool, out: &mut Vec<Hit>) {
-    if folded.is_empty() || !ready() {
+    if folded.is_empty() || max == 0 || !ready() {
+        return;
+    }
+    let pq = parse_query(folded);
+    if pq.terms.is_empty() && pq.ext.is_none() && pq.kind == KindFilter::Any && pq.in_dir.is_none() {
         return;
     }
     let ix = IDX.read().unwrap();
-    let q: Vec<u16> = folded.encode_utf16().collect();
     let fold = fold_table();
-    let mut cands: Vec<(u32, i32, u64)> = Vec::new();
+    // Min-heap of best `max` hits by (score, mtime, node_id) so we only keep O(max) candidates.
+    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(i32, u64, u32)>> = std::collections::BinaryHeap::with_capacity(max.saturating_add(1));
     for (i, n) in ix.nodes.iter().enumerate() {
-        if n.parent == ROOT || (n.len as usize) < q.len() {
+        if n.parent == ROOT {
             continue;
         }
         if i & 0xFFFF == 0 && cancelled() {
             return;
         }
         let s_ = &ix.names[n.name as usize..n.name as usize + n.len as usize];
-        let Some(hit) = s_.windows(q.len()).position(|w_| w_.iter().zip(&q).all(|(a, b)| fold[*a as usize] == *b)) else { continue };
-        let score = if hit == 0 {
-            if s_.len() == q.len() {
-                120
-            } else {
-                100
+        if pq.kind != KindFilter::Any && !matches_kind_u16(n.dir != 0, s_, pq.kind, fold) {
+            continue;
+        }
+        if let Some(ref want_ext) = pq.ext {
+            if n.dir != 0 {
+                continue;
             }
-        } else if [b' ', b'-', b'_', b'.'].iter().any(|&c| s_[hit - 1] == c as u16) {
-            80
-        } else {
-            50
-        };
-        cands.push((i as u32, score, n.mtime));
+            let Some(ext) = ext_slice(s_) else { continue };
+            if ext.len() != want_ext.len() || !ext.iter().zip(want_ext).all(|(&a, &b)| fold[a as usize] == b) {
+                continue;
+            }
+        }
+        let mut score = if pq.terms.is_empty() { 70 } else { 0 };
+        if let Some(first) = pq.terms.first() {
+            if pq.terms.len() == 1 {
+                let Some(hit) = matches_folded_sub(s_, first, fold) else { continue };
+                score = if hit == 0 {
+                    if s_.len() == first.len() { 120 } else { 100 }
+                } else if is_word_sep_u16(s_[hit - 1]) {
+                    80
+                } else {
+                    50
+                };
+            } else {
+                let mut total = 0;
+                let mut all_ok = true;
+                for (ti, term) in pq.terms.iter().enumerate() {
+                    if let Some(hit) = matches_folded_sub(s_, term, fold) {
+                        total += if hit == 0 && ti == 0 { 95 } else if hit == 0 || is_word_sep_u16(s_[hit - 1]) { 80 } else { 60 };
+                    } else if ancestors_contain(&ix, n.parent, term, fold) {
+                        total += 45;
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if !all_ok {
+                    continue;
+                }
+                score = (total / pq.terms.len() as i32).max(45);
+            }
+        }
+        if let Some(ref dir_q) = pq.in_dir {
+            if !ancestors_contain(&ix, n.parent, dir_q, fold) {
+                continue;
+            }
+            score += 10;
+        }
+        let cand = (score, n.mtime, i as u32);
+        if heap.len() < max {
+            heap.push(std::cmp::Reverse(cand));
+        } else if let Some(&std::cmp::Reverse(worst)) = heap.peek() {
+            if cand > worst {
+                heap.pop();
+                heap.push(std::cmp::Reverse(cand));
+            }
+        }
     }
-    cands.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-    for &(id, score, _) in cands.iter().take(max) {
+    let mut top: Vec<(i32, u64, u32)> = heap.into_iter().map(|r| r.0).collect();
+    top.sort_by(|a, b| b.cmp(a));
+    for (score, _, id) in top {
         let n = &ix.nodes[id as usize];
         out.push(Hit { path: path_of(&ix, id), name: name_of(&ix, n), dir: n.dir != 0, score });
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    fn add_node(ix: &mut Index, parent: u32, name: &str, dir: bool, mtime: u64) -> u32 {
+        let id = ix.nodes.len() as u32;
+        let w: Vec<u16> = name.encode_utf16().collect();
+        ix.nodes.push(Node { parent, name: ix.names.len() as u32, len: w.len() as u16, dir: if dir { 1 } else { 0 }, mtime });
+        ix.names.extend_from_slice(&w);
+        id
+    }
+
+    fn with_test_index(f: impl FnOnce()) {
+        static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = L.lock().unwrap();
+        let mut ix = Index::default();
+        let root = add_node(&mut ix, ROOT, "C:\\Users\\test", true, 10);
+        let dl = add_node(&mut ix, root, "Downloads", true, 20);
+        let docs = add_node(&mut ix, root, "Documents", true, 30);
+        add_node(&mut ix, dl, "Tax_Report_2026.pdf", false, 200);
+        add_node(&mut ix, docs, "Tax_Report_2025.pdf", false, 150);
+        add_node(&mut ix, dl, "vacation_photo.png", false, 300);
+        add_node(&mut ix, docs, "WacOS_Notes.txt", false, 400);
+        let old = std::mem::replace(&mut *IDX.write().unwrap(), ix);
+        let old_ready = READY.swap(true, Ordering::Relaxed);
+        f();
+        *IDX.write().unwrap() = old;
+        READY.store(old_ready, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn filters_by_ext_kind_in_and_caps_top_k() {
+        with_test_index(|| {
+            let mut out = Vec::new();
+            search("ext:pdf report", 10, || false, &mut out);
+            assert_eq!(out.len(), 2);
+            assert_eq!(out[0].name, "Tax_Report_2026.pdf");
+
+            out.clear();
+            search("in:downloads kind:image", 10, || false, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].name, "vacation_photo.png");
+
+            out.clear();
+            search("kind:folder", 10, || false, &mut out);
+            assert_eq!(out.len(), 2);
+
+            out.clear();
+            search("tax report", 1, || false, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].name, "Tax_Report_2026.pdf");
+        });
     }
 }
 pub fn count() -> usize {

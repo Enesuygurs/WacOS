@@ -16,7 +16,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::Com::*;
@@ -55,6 +55,7 @@ const MAX_APPS: usize = 8;
 #[derive(Clone, Copy, PartialEq)]
 enum HitId {
     Out(usize),
+    In(usize),
     Settings,
     Slider,
     App(usize),
@@ -77,6 +78,9 @@ struct S {
     ok: bool,
     name: String,
     outs: Vec<Out>,
+    /// as entradas (microfones): só com o menu aberto segurando Alt (o Option do Mac)
+    ins: Vec<Out>,
+    alt: bool,
     apps: Vec<AppVol>,
     // menu
     m: Glass,
@@ -102,7 +106,7 @@ struct S {
     hud_bri: bool,
     bri: f32,
     // fontes
-    tf: Option<[IDWriteTextFormat; 4]>,
+    tf: Option<[IDWriteTextFormat; 5]>,
     /// modo foto: onde ficam o menu e o aviso (px)
     foto: bool,
 }
@@ -167,6 +171,22 @@ fn read(outs: bool) {
                     }
                     let (name, form) = dev_name(&x);
                     st.outs.push(Out { def: id == def, id, name, form });
+                }
+            }
+            // com Alt (o Option do Mac), o menu mostra também as entradas, como no Mac
+            st.ins.clear();
+            if st.alt {
+                let def_in = en.GetDefaultAudioEndpoint(eCapture, eConsole).map(|d| take_id(&d)).unwrap_or_default();
+                if let Ok(col) = en.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                    for i in 0..col.GetCount().unwrap_or(0) {
+                        let Ok(x) = col.Item(i) else { continue };
+                        let id = take_id(&x);
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let (name, form) = dev_name(&x);
+                        st.ins.push(Out { def: id == def_in, id, name, form });
+                    }
                 }
             }
         }
@@ -275,60 +295,205 @@ fn posta_vol_fora(w: usize) {
         }
     }
 }
-/// Discord (mostafa, AirPods): o volume mudado pelo fone (sem tecla que o gancho pegue) mostrava o nosso aviso E o do
-/// Windows. Por ~1,2 s esconde o aviso de volume do Windows 11: a janela XamlExplorerHostIslandWindow pequena, visível,
-/// centrada na parte de baixo de um monitor (o Iniciar, a Central de Ações e as notificações são maiores ou ficam fora).
+// No Windows 11 o aviso XAML pode aparecer em EVENT_OBJECT_SHOW sem
+// aparecer em EnumWindows. A tecla e a notificação do WMI podem chegar
+// antes ou depois da janela. Usamos a janela do HUD e um só timer curto.
+const WM_OSD_WINDOWS: u32 = WM_APP + 73;
+const T_OSD_WINDOWS: usize = 0x4f53;
+const OSD_MS: u64 = 1600;
+/// brilho: 3 s, como a ronda de 75 × 40 ms de antes
+const OSD_BRILHO_MS: u64 = 3000;
+const T_OSD_LIMITE: usize = 0x4f54;
+static BRILHO_MAXIMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn brilho_maximo(maximo: bool) {
+    BRILHO_MAXIMO.store(maximo, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn no_maximo() -> bool {
+    BRILHO_MAXIMO.load(std::sync::atomic::Ordering::Relaxed)
+        && shell::setting("brilho_mac", "1") == "1"
+        && shell::setting("aviso_volume_fora", "1") != "0"
+}
+
+static OSD_ATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OSD_JANELA: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn osd_ativo(agora: u64, ate: u64) -> bool {
+    agora < ate && ate - agora <= OSD_BRILHO_MS
+}
+
+fn classe_osd(c: &str) -> bool {
+    matches!(c, "XamlExplorerHostIslandWindow" | "NativeHWNDHost")
+}
+
+fn dono_osd(exe: &str) -> bool {
+    let nome = exe.rsplit(['\\', '/']).next().unwrap_or("");
+    ["explorer.exe", "ShellHost.exe", "ShellExperienceHost.exe"].iter().any(|e| nome.eq_ignore_ascii_case(e))
+}
+
+fn posicao_osd(r: RECT, m: RECT, dpi: u32) -> bool {
+    let k = dpi.max(96) as i32;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    w >= 150 * k / 96 && w <= 360 * k / 96 && h >= 30 * k / 96 && h <= 100 * k / 96
+        && w >= h * 2
+        && ((r.left + r.right) / 2 - (m.left + m.right) / 2).abs() < 48 * k / 96
+        && r.top > m.top + (m.bottom - m.top) * 2 / 3 && r.bottom <= m.bottom + 8 * k / 96
+}
+
+// No limite o WMI não sinaliza outra mudança. Sem esse sinal aceitamos apenas o
+// aviso XAML nas duas larguras observadas durante a animação (em pontos a 96 DPI).
+fn formato_no_limite(classe: &str, r: RECT, dpi: u32) -> bool {
+    let k = dpi.max(96) as i32;
+    let perto = |px: i32, pt: i32| (px * 96 - pt * k).abs() <= 2 * k;
+    classe == "XamlExplorerHostIslandWindow" && perto(r.bottom - r.top, 61)
+        && (perto(r.right - r.left, 169) || perto(r.right - r.left, 212))
+}
+
+fn posta_osd(janela: HWND) {
+    let hud = VOL_AVISO.load(std::sync::atomic::Ordering::Relaxed);
+    if hud != 0 {
+        unsafe { let _ = PostMessageW(HWND(hud as *mut _), WM_OSD_WINDOWS, WPARAM(0), LPARAM(janela.0 as isize)); }
+    }
+}
+
 pub(crate) fn esconde_osd_windows() {
-    static RODANDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if RODANDO.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    esconde_osd_windows_por(OSD_MS);
+}
+/// Abre a janela de `ms` para esconder o aviso do Windows. O do brilho pede mais tempo: a tecla do brilho não passa pelo
+/// gancho de teclado, então quem avisa é o evento do WMI, que pode chegar bem antes de o Windows mostrar o aviso dele
+/// (Austin [GD], 25H2)
+pub(crate) fn esconde_osd_windows_por(ms: u64) {
+    let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
+    OSD_ATE.fetch_max(agora + ms.min(OSD_BRILHO_MS), std::sync::atomic::Ordering::Relaxed);
+    posta_osd(HWND::default());
+}
+
+pub(crate) fn osd_mostrado(h: HWND) {
+    if !classe_osd(&shell::class_name(h)) {
         return;
     }
-    std::thread::spawn(|| {
-        unsafe extern "system" fn cb(h: HWND, _: LPARAM) -> BOOL {
-            let mut c = [0u16; 64];
-            let n = GetClassNameW(h, &mut c);
-            let classe = String::from_utf16_lossy(&c[..n.max(0) as usize]);
-            // 24H2/25H2: XamlExplorerHostIslandWindow; o aviso antigo (Win10 e alguns 26H2) é NativeHWNDHost
-            if (classe != "XamlExplorerHostIslandWindow" && classe != "NativeHWNDHost") || !IsWindowVisible(h).as_bool() {
-                return TRUE;
-            }
-            let mut r = RECT::default();
-            if GetWindowRect(h, &mut r).is_err() {
-                return TRUE;
-            }
-            let k = GetDpiForWindow(h).max(96) as i32;
-            let (w, hh) = (r.right - r.left, r.bottom - r.top);
-            // folga para a sombra e a margem do 26H2 (o aviso de lá é um pouco maior)
-            if w <= 0 || hh <= 0 || w > 520 * k / 96 || hh > 200 * k / 96 {
-                return TRUE;
-            }
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if !GetMonitorInfoW(MonitorFromPoint(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }, MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool() {
-                return TRUE;
-            }
-            let m = mi.rcMonitor;
-            let centrada = (((r.left + r.right) / 2) - ((m.left + m.right) / 2)).abs() < 48 * k / 96;
-            let embaixo = r.top > m.top + (m.bottom - m.top) * 2 / 3;
-            if centrada && embaixo {
-                let _ = ShowWindow(h, SW_HIDE);
-                log!("som: aviso de volume do Windows escondido ({} {}x{})", classe, w, hh);
-            } else {
-                // para o shell.log de quem ainda vê o aviso: o que foi achado e não escondido (uma vez por janela)
-                static ULTIMA: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                if ULTIMA.swap(h.0 as usize, std::sync::atomic::Ordering::Relaxed) != h.0 as usize {
-                    log!("som: {} {}x{} em {},{} não parece o aviso de volume", classe, w, hh, r.left, r.top);
-                }
-            }
-            TRUE
+    OSD_JANELA.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
+    let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
+    if osd_ativo(agora, OSD_ATE.load(std::sync::atomic::Ordering::Relaxed)) || no_maximo() {
+        posta_osd(h);
+    }
+}
+
+unsafe fn ocultar_osd(h: HWND, limite: bool) -> bool {
+    if h.0.is_null() || !IsWindowVisible(h).as_bool() {
+        return false;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(h, &mut r).is_err() || r.right <= r.left || r.bottom <= r.top {
+        return false;
+    }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mon = MonitorFromPoint(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }, MONITOR_DEFAULTTONEAREST);
+    if !GetMonitorInfoW(mon, &mut mi).as_bool() || !posicao_osd(r, mi.rcMonitor, GetDpiForWindow(h)) {
+        return false;
+    }
+    // O HWND pode ter sido reutilizado desde o evento. Confere tudo de novo antes de ocultar.
+    let classe = shell::class_name(h);
+    if limite && !formato_no_limite(&classe, r, GetDpiForWindow(h)) {
+        return false;
+    }
+    if !classe_osd(&classe) || !dono_osd(&apps::exe_of_window(h)) {
+        return false;
+    }
+    if ShowWindowAsync(h, SW_HIDE).as_bool() {
+        log!("som: aviso do Windows escondido ({} {}x{})", classe, r.right - r.left, r.bottom - r.top);
+        return true;
+    }
+    false
+}
+
+unsafe fn conferir_osd(hud: HWND, iniciar: bool, mostrado: HWND) {
+    let agora = comum::windows::Win32::System::SystemInformation::GetTickCount64();
+    if !osd_ativo(agora, OSD_ATE.load(std::sync::atomic::Ordering::Relaxed)) {
+        let _ = KillTimer(hud, T_OSD_WINDOWS);
+        // Sem mudança de valor, só a janela deste evento. Nunca varrer a área de trabalho neste caso.
+        if !mostrado.0.is_null() && no_maximo() && ocultar_osd(mostrado, true) {
+            // O áudio ou o WMI podem chegar depois do SHOW. Dê preferência ao valor real.
+            SetTimer(hud, T_OSD_LIMITE, 100, None);
         }
-        for _ in 0..30 {
-            unsafe {
-                let _ = EnumWindows(Some(cb), LPARAM(0));
+        return;
+    }
+    let candidato = HWND(OSD_JANELA.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+    if ocultar_osd(candidato, false) {
+        let _ = KillTimer(hud, T_OSD_WINDOWS);
+        return;
+    }
+    // Um aviso já aberto antes de a Shell iniciar, ou uma janela ainda sem tamanho no evento.
+    for classe in [w!("XamlExplorerHostIslandWindow"), w!("NativeHWNDHost")] {
+        let mut anterior = HWND::default();
+        for _ in 0..32 {
+            let Ok(h) = FindWindowExW(None, anterior, classe, PCWSTR::null()) else { break };
+            if h.0.is_null() || h == anterior {
+                break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(40));
+            if h != candidato && ocultar_osd(h, false) {
+                let _ = KillTimer(hud, T_OSD_WINDOWS);
+                return;
+            }
+            anterior = h;
         }
-        RODANDO.store(false, std::sync::atomic::Ordering::SeqCst);
-    });
+    }
+    if iniciar {
+        SetTimer(hud, T_OSD_WINDOWS, 60, None);
+    }
+}
+
+#[cfg(test)]
+mod osd_tests {
+    use super::*;
+
+    #[test]
+    fn osd_do_explorer_em_monitor_a_200_por_cento() {
+        let m = RECT { left: 0, top: 0, right: 2880, bottom: 1800 };
+        let r = RECT { left: 1228, top: 1582, right: 1652, bottom: 1704 };
+        assert!(posicao_osd(r, m, 192));
+        assert!(classe_osd("XamlExplorerHostIslandWindow"));
+        assert!(classe_osd("NativeHWNDHost"));
+        assert!(dono_osd(r"C:\Windows\explorer.exe"));
+        assert!(dono_osd("ShellExperienceHost.exe"));
+        assert!(!dono_osd("OutroExplorer.exe"));
+        assert!(!classe_osd("Shell_TrayWnd"));
+        assert!(!classe_osd("TForm9"));
+        assert!(!posicao_osd(m, m, 192));
+        assert!(!posicao_osd(RECT { left: 1030, right: 1850, ..r }, m, 192));
+        assert!(!posicao_osd(RECT { top: 1460, ..r }, m, 192));
+        assert!(!posicao_osd(RECT { left: 32, right: 456, ..r }, m, 192));
+        assert!(!posicao_osd(RECT { top: 60, bottom: 182, ..r }, m, 192));
+        assert!(!posicao_osd(RECT { left: 1280, top: 1164, right: 1598, bottom: 1482 }, m, 192));
+    }
+
+    #[test]
+    fn brilho_no_maximo_sem_evento_wmi() {
+        let classe = "XamlExplorerHostIslandWindow";
+        for dpi in [96, 120, 144, 192, 240] {
+            let px = |pt| (pt * dpi + 48) / 96;
+            for largura in [169, 212] {
+                let r = RECT { left: 0, right: px(largura), top: 0, bottom: px(61) };
+                assert!(formato_no_limite(classe, r, dpi as u32));
+                assert!(!formato_no_limite("NativeHWNDHost", r, dpi as u32));
+                assert!(!formato_no_limite(classe, RECT { right: px(300), ..r }, dpi as u32));
+                assert!(!formato_no_limite(classe, RECT { bottom: px(70), ..r }, dpi as u32));
+            }
+        }
+    }
+
+    #[test]
+    fn osd_em_monitor_a_esquerda_e_repeticao_das_teclas() {
+        let m = RECT { left: -1920, top: -200, right: 0, bottom: 880 };
+        assert!(posicao_osd(RECT { left: -1066, top: 771, right: -854, bottom: 832 }, m, 96));
+        assert!(!osd_ativo(500, 0));
+        let primeira = 500 + OSD_MS;
+        let ultima = 1500 + OSD_MS;
+        assert!(!osd_ativo(primeira, primeira));
+        assert!(osd_ativo(primeira, ultima));
+        assert!(!osd_ativo(ultima, ultima));
+    }
 }
 #[implement(Endpoints::IAudioEndpointVolumeCallback, IMMNotificationClient)]
 struct VolCb;
@@ -340,23 +505,53 @@ impl Endpoints::IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
         Ok(())
     }
 }
+// One pending refresh per open surface. Never enumerate endpoints in a COM callback.
+static MENU_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CONTROL_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn outputs_changed() {
+    MENU_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+    CONTROL_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+    central::notify_bluetooth_change();
+}
+pub(crate) fn take_output_change(flag: &std::sync::atomic::AtomicBool) -> bool {
+    flag.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+pub(crate) fn control_outputs_changed() -> bool {
+    take_output_change(&CONTROL_DIRTY)
+}
+
+#[test]
+fn endpoint_notifications_coalesce_per_panel() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let flags = [AtomicBool::new(false), AtomicBool::new(false)];
+    for flag in &flags {
+        assert!(!take_output_change(flag));
+        flag.store(true, Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
+    }
+    for flag in &flags {
+        assert!(take_output_change(flag));
+        assert!(!take_output_change(flag));
+    }
+}
+
 impl IMMNotificationClient_Impl for VolCb_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        central::notify_bluetooth_change();
+        outputs_changed();
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
-        central::notify_bluetooth_change();
+        outputs_changed();
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
-        central::notify_bluetooth_change();
+        outputs_changed();
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, f: EDataFlow, r: ERole, _: &PCWSTR) -> Result<()> {
         if f == eRender && r == eConsole {
             posta_vol_fora(1); // outra saída: registra de novo
-            central::notify_bluetooth_change();
+            outputs_changed();
         }
         Ok(())
     }
@@ -456,9 +651,64 @@ fn set_mute(m: bool) {
 }
 fn set_default(id: &str) {
     central::set_default_output(id);
-    log!("som: saída padrão trocada para {id}");
     read(true);
     menubar::sound_changed(true);
+}
+pub(crate) fn lock_audio_state() -> (u8, bool) {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = if let Some(e) = endpoint() {
+            let v = e.GetMasterVolumeLevelScalar().unwrap_or(1.0).clamp(0.0, 1.0);
+            let m = e.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            ((v * 100.0).round().clamp(0.0, 100.0) as u8, m)
+        } else {
+            (100, false)
+        };
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        res
+    }
+}
+pub(crate) fn lock_toggle_mute() -> (u8, bool) {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = if let Some(e) = endpoint() {
+            let cur_m = e.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            let next_m = !cur_m;
+            let _ = e.SetMute(next_m, &CTX_SHELL);
+            let v = e.GetMasterVolumeLevelScalar().unwrap_or(1.0).clamp(0.0, 1.0);
+            menubar::volume_agora(v, next_m);
+            menubar::sound_changed(false);
+            ((v * 100.0).round().clamp(0.0, 100.0) as u8, next_m)
+        } else {
+            (100, false)
+        };
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        res
+    }
+}
+pub(crate) fn lock_set_default_output(id: &str) {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        central::set_default_output(id);
+        menubar::sound_changed(true);
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    }
+}
+fn in_symbol(o: &Out) -> &'static str {
+    let n = o.name.to_lowercase();
+    if n.contains("airpods") {
+        return "airpods.gen3";
+    }
+    if o.form == 3 || o.form == 5 || n.contains("fone") || n.contains("headphone") || n.contains("headset") {
+        return "headphones";
+    }
+    "microphone.fill"
 }
 fn out_symbol(o: &Out) -> &'static str {
     let n = o.name.to_lowercase();
@@ -547,6 +797,10 @@ pub(crate) fn glass_hide(g: &Glass) {
 
 // ================= desenho comum
 const BLUE: Cor = Cor { r: 0.04, g: 0.52, b: 1.0, a: 1.0 };
+/// o azul dos controles, ou a cor de destaque escolhida nos Ajustes (como os controles do Mac)
+fn azul() -> Cor {
+    ui::destaque_ou(BLUE)
+}
 pub(crate) struct Pal {
     pub(crate) tint: Cor,
     pub(crate) text: Cor,
@@ -589,7 +843,7 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, r: R
     br.SetColor(&c);
     dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
-fn tfs() -> &'static [IDWriteTextFormat; 4] {
+fn tfs() -> &'static [IDWriteTextFormat; 5] {
     s().tf.get_or_insert_with(|| {
         let mk = |size: f32, wt: DWRITE_FONT_WEIGHT| {
             let tf = ui::fmt(size, wt);
@@ -599,7 +853,7 @@ fn tfs() -> &'static [IDWriteTextFormat; 4] {
             }
             tf
         };
-        [mk(13.0, DWRITE_FONT_WEIGHT_BOLD), mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(13.0, DWRITE_FONT_WEIGHT_NORMAL), mk(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)]
+        [mk(13.0, DWRITE_FONT_WEIGHT_BOLD), mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(13.0, DWRITE_FONT_WEIGHT_NORMAL), mk(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)]
     })
 }
 pub(crate) fn layer(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>) {
@@ -609,13 +863,59 @@ pub(crate) fn layer(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry
 
 // ================= menu "Som"
 // a largura muda ao abrir: Tahoe = 308 (os menus da barra usam o painel de 308 da Central de Controle); Sequoia = 320
-const TRACK_L: f32 = 30.0;
-const SL_Y: f32 = 46.0;
-const TRACK_H: f32 = 6.0;
+const TRACK_L_TAHOE: f32 = 30.0;
+const SL_Y_TAHOE: f32 = 46.0;
+const TRACK_H_TAHOE: f32 = 6.0;
 const KNOB_W: f32 = 22.0;
 const KNOB_H: f32 = 16.0; // Tahoe: pílula branca em repouso
 const LENS_K: f32 = 1.6; // Tahoe: a lente cresce ~60% enquanto arrasta
-const ROWS_Y: f32 = 84.0;
+const ROWS_Y_TAHOE: f32 = 84.0;
+// Sequoia: medidas da captura do menu Som do macOS Sequoia (círculo de 26 pt = 3,33 px/pt na captura): 300 de largura,
+// trilho de 21 de altura a 14 das bordas com o topo a 38, separador a 70, "Saída" com o centro a 86,5, a primeira linha
+// com o centro 44 abaixo do separador e o separador seguinte 21,6 abaixo do centro da última linha
+fn seq_lay() -> bool {
+    !liquid::on()
+}
+#[allow(non_snake_case)]
+fn TRACK_L() -> f32 {
+    if seq_lay() { 14.0 } else { TRACK_L_TAHOE }
+}
+#[allow(non_snake_case)]
+fn SL_Y() -> f32 {
+    if seq_lay() { 48.5 } else { SL_Y_TAHOE }
+}
+#[allow(non_snake_case)]
+fn TRACK_H() -> f32 {
+    if seq_lay() { 21.0 } else { TRACK_H_TAHOE } // Sequoia: 21, medido na captura do menu Som
+}
+#[allow(non_snake_case)]
+fn ROWS_Y() -> f32 {
+    if seq_lay() { 98.0 } else { ROWS_Y_TAHOE }
+}
+/// a largura do botão do controle (no Sequoia é o círculo do tamanho do trilho)
+fn knob_w() -> f32 {
+    if seq_lay() { TRACK_H() } else { KNOB_W }
+}
+/// o primeiro separador (embaixo do controle)
+fn sep1() -> f32 {
+    if seq_lay() { 70.0 } else { 60.0 }
+}
+/// do separador até o centro do título da seção ("Saída", "Entrada")
+fn hdr_dy() -> f32 {
+    if seq_lay() { 16.5 } else { 12.0 }
+}
+/// do separador até o topo da primeira linha da seção
+fn rows_dy() -> f32 {
+    ROWS_Y() - sep1()
+}
+/// da base da última linha até o separador seguinte
+fn tail_dy() -> f32 {
+    if seq_lay() { 5.6 } else { 6.0 }
+}
+/// onde começa o texto das linhas
+fn text_x() -> f32 {
+    48.0
+}
 const ROW_H: f32 = 32.0;
 const APP_H: f32 = 30.0;
 const APP_L: f32 = 128.0; // o controle de cada app começa aqui
@@ -628,17 +928,33 @@ fn mw() -> f32 {
     s().mw
 }
 fn track_r() -> f32 {
-    mw() - 38.0
+    mw() - if seq_lay() { 14.0 } else { 38.0 }
+}
+/// onde começa a seção "Entrada" (o separador dela)
+fn ins_y() -> f32 {
+    ROWS_Y() + ROW_H * s().outs.len() as f32 + tail_dy()
+}
+/// a altura da seção "Entrada": o título (24, como o de "Saída") e uma linha por entrada
+fn ins_h() -> f32 {
+    if s().ins.is_empty() {
+        0.0
+    } else {
+        rows_dy() + ROW_H * s().ins.len() as f32 + tail_dy()
+    }
 }
 fn sep_y2() -> f32 {
-    ROWS_Y + ROW_H * s().outs.len() as f32 + 6.0
+    ins_y() + ins_h()
 }
 fn apps_h() -> f32 {
     if s().apps.is_empty() {
         0.0
     } else {
-        26.0 + APP_H * s().apps.len() as f32 + 4.0
+        apps_dy() + APP_H * s().apps.len() as f32 + if seq_lay() { tail_dy() } else { 4.0 }
     }
+}
+/// do separador até a primeira linha de apps
+fn apps_dy() -> f32 {
+    if seq_lay() { rows_dy() } else { 26.0 }
 }
 fn sep_y3() -> f32 {
     sep_y2() + apps_h()
@@ -662,16 +978,16 @@ fn sc_menu() -> f32 {
 }
 /// posição do centro do botão para o valor v (o botão nunca sai do trilho)
 fn knob_x(v: f32) -> f32 {
-    TRACK_L + KNOB_W / 2.0 + v.clamp(0.0, 1.0) * (track_r() - TRACK_L - KNOB_W)
+    TRACK_L() + knob_w() / 2.0 + v.clamp(0.0, 1.0) * (track_r() - TRACK_L() - knob_w())
 }
 fn value_at(x: f32) -> f32 {
-    ((x - TRACK_L - KNOB_W / 2.0) / (track_r() - TRACK_L - KNOB_W)).clamp(0.0, 1.0)
+    ((x - TRACK_L() - knob_w() / 2.0) / (track_r() - TRACK_L() - knob_w())).clamp(0.0, 1.0)
 }
 unsafe fn track(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, cy: f32, kx: f32, th: f32) {
     br.SetColor(&p.track);
-    dc.FillRoundedRectangle(&rr(rf(TRACK_L, cy - th / 2.0, track_r(), cy + th / 2.0), th / 2.0, th / 2.0), br);
-    br.SetColor(&BLUE);
-    dc.FillRoundedRectangle(&rr(rf(TRACK_L, cy - th / 2.0, kx.max(TRACK_L + th), cy + th / 2.0), th / 2.0, th / 2.0), br);
+    dc.FillRoundedRectangle(&rr(rf(TRACK_L(), cy - th / 2.0, track_r(), cy + th / 2.0), th / 2.0, th / 2.0), br);
+    br.SetColor(&if seq_lay() { col(1.0, 1.0, 1.0, 1.0) } else { azul() });
+    dc.FillRoundedRectangle(&rr(rf(TRACK_L(), cy - th / 2.0, kx.max(TRACK_L() + th), cy + th / 2.0), th / 2.0, th / 2.0), br);
 }
 unsafe fn shadow(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, k: RectF, rad: f32, a: f32) {
     for i in (1..=3).rev() {
@@ -682,25 +998,23 @@ unsafe fn shadow(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, k: RectF, r
 }
 unsafe fn slider(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, v: f32) {
     let st = s();
-    let cy = SL_Y;
+    let cy = SL_Y();
     let dark = ui::dark();
     let tr_ = track_r();
-    sym(dc, br, "speaker.fill", rf(12.0, cy - 5.5, 24.0, cy + 5.5), p.text2);
-    sym(dc, br, "speaker.wave.3.fill", rf(tr_ + 8.0, cy - 6.0, tr_ + 26.0, cy + 6.0), p.text2);
+    if !seq_lay() {
+        sym(dc, br, "speaker.fill", rf(12.0, cy - 5.5, 24.0, cy + 5.5), p.text2);
+        sym(dc, br, "speaker.wave.3.fill", rf(tr_ + 8.0, cy - 6.0, tr_ + 26.0, cy + 6.0), p.text2);
+    }
     let kx = knob_x(v);
-    track(dc, br, p, cy, kx, TRACK_H);
-    st.hits.push((HitId::Slider, rf(TRACK_L - 10.0, cy - 13.0, tr_ + 10.0, cy + 13.0)));
-
+    st.hits.push((HitId::Slider, rf(TRACK_L() - 10.0, cy - 13.0, tr_ + 10.0, cy + 13.0)));
     if !liquid::on() {
-        // Sequoia: botão redondo branco com sombra curta e um fio de borda
-        let r = 9.0;
-        shadow(dc, br, rf(kx - r, cy - r, kx + r, cy + r), r, 0.16);
-        br.SetColor(&if st.drag { col(0.93, 0.93, 0.94, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
-        dc.FillEllipse(&ell(pt(kx, cy), r, r), br);
-        br.SetColor(&col(0.0, 0.0, 0.0, if dark { 0.25 } else { 0.12 }));
-        dc.DrawEllipse(&ell(pt(kx, cy), r - 0.25, r - 0.25), br, 0.5, None);
+        // Sequoia: o mesmo controle da Central de Controle (Tela e Som), com o símbolo da saída atual dentro do trilho
+        let simbolo = st.outs.iter().find(|o| o.def).map(out_symbol).unwrap_or("speaker.wave.2.fill");
+        let h = TRACK_H() / 2.0;
+        central::slider_som(dc, br, rf(TRACK_L(), cy - h, tr_, cy + h), v, simbolo);
         return;
     }
+    track(dc, br, p, cy, kx, TRACK_H());
 
     // Tahoe: pílula branca em repouso; arrastando, uma lente de vidro maior que mostra o trilho ampliado, com borda
     // azulada da luz que ela entorta, e que estica na direção do movimento
@@ -727,7 +1041,7 @@ unsafe fn slider(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, v:
             let mut old = mat::ident();
             dc.GetTransform(&mut old);
             dc.SetTransform(&mat::mul(&mat::scale(1.18, 1.9, kx, cy), &old));
-            track(dc, br, p, cy, kx - kw * 0.02, TRACK_H);
+            track(dc, br, p, cy, kx - kw * 0.02, TRACK_H());
             dc.SetTransform(&old);
             // luz por dentro: forte em cima, fraca embaixo
             if let Some(lg) = linear(&dc.cast().unwrap(), &[(0.0, col(1.0, 1.0, 1.0, 0.95)), (0.5, col(1.0, 1.0, 1.0, 0.25)), (1.0, col(1.0, 1.0, 1.0, 0.65))], pt(0.0, k.top), pt(0.0, k.bottom)) {
@@ -767,17 +1081,27 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
         dc.DrawRoundedRectangle(&rr(rf(1.5, 1.5, mw_ - 1.5, h - 1.5), r - 1.0, r - 1.0), &br, 1.0, None);
     }
     st.hits.clear();
-    text(dc, &br, &tr("Som"), rf(14.0, 8.0, mw_ - 14.0, 32.0), &tf[0], p.text);
+    let tx = 14.0;
+    let ty = if seq_lay() { 9.0 } else { 8.0 };
+    text(dc, &br, &tr("Som"), rf(tx, ty, mw_ - 14.0, ty + 24.0), &tf[0], p.text);
+    let hf = if seq_lay() { &tf[4] } else { &tf[1] };
     slider(dc, &br, &p, if st.mute { 0.0 } else { st.vol });
     let px = 1.0 / sc_menu();
-    let sep = |y: f32| {
+    // Sequoia: os separadores vão de uma margem do texto à outra (14), como o controle, e ficam inteiros num pixel; o
+    // último (acima de "Ajustes de Som…") é mais largo, a 5 das bordas, como o separador dos menus
+    let sx = if seq_lay() { 14.0 } else { 10.0 };
+    let sx_fim = if seq_lay() { 5.0 } else { sx };
+    let k = sc_menu();
+    let sep = |y: f32, sx: f32| {
+        let y = if seq_lay() { (y * k).round() / k } else { y };
         br.SetColor(&p.sep);
-        dc.FillRectangle(&rf(10.0, y, mw_ - 10.0, y + px), &br);
+        dc.FillRectangle(&rf(sx, y, mw_ - sx, y + px), &br);
     };
-    sep(60.0);
-    text(dc, &br, &tr("Saída"), rf(14.0, 62.0, mw_ - 14.0, 82.0), &tf[1], p.text2);
+    sep(sep1(), sx);
+    let hc = sep1() + hdr_dy();
+    text(dc, &br, &tr("Saída"), rf(tx, hc - 10.0, mw_ - 14.0, hc + 10.0), hf, p.text2);
     for (i, o) in st.outs.iter().enumerate() {
-        let y = ROWS_Y + ROW_H * i as f32;
+        let y = ROWS_Y() + ROW_H * i as f32;
         let cy = y + ROW_H / 2.0;
         let row = rf(5.0, y + 1.0, mw_ - 5.0, y + ROW_H - 1.0);
         if st.hover == Some(HitId::Out(i)) {
@@ -785,21 +1109,46 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
             dc.FillRoundedRectangle(&rr(row, 7.0, 7.0), &br);
         }
         let (r_, cx) = (13.0, 27.0);
-        br.SetColor(&if o.def { BLUE } else { p.circle });
+        br.SetColor(&if o.def { azul() } else { p.circle });
         dc.FillEllipse(&ell(pt(cx, cy), r_, r_), &br);
         let sname = out_symbol(o);
         let gh = if sname == "headphones" { 7.5 } else { 6.5 };
         sym(dc, &br, sname, rf(cx - 8.0, cy - gh, cx + 8.0, cy + gh), if o.def { col(1.0, 1.0, 1.0, 1.0) } else { p.circle_glyph });
-        text(dc, &br, &if o.name.is_empty() { tr("(sem nome)") } else { o.name.clone() }, rf(48.0, y, mw_ - 14.0, y + ROW_H), &tf[2], p.text);
+        text(dc, &br, &if o.name.is_empty() { tr("(sem nome)") } else { o.name.clone() }, rf(text_x(), y, mw_ - 14.0, y + ROW_H), &tf[2], p.text);
         st.hits.push((HitId::Out(i), row));
     }
+    if !st.ins.is_empty() {
+        // Entrada (com Alt): o separador, o título e uma linha por microfone, como a "Saída"
+        let y0 = ins_y();
+        sep(y0, sx);
+        text(dc, &br, &tr("Entrada"), rf(tx, y0 + hdr_dy() - 10.0, mw_ - 14.0, y0 + hdr_dy() + 10.0), hf, p.text2);
+        for (i, o) in st.ins.iter().enumerate() {
+            let y = y0 + rows_dy() + ROW_H * i as f32;
+            let cy = y + ROW_H / 2.0;
+            let row = rf(5.0, y + 1.0, mw_ - 5.0, y + ROW_H - 1.0);
+            if st.hover == Some(HitId::In(i)) {
+                br.SetColor(&p.hover);
+                dc.FillRoundedRectangle(&rr(row, 7.0, 7.0), &br);
+            }
+            let (r_, cx) = (13.0, 27.0);
+            br.SetColor(&if o.def { azul() } else { p.circle });
+            dc.FillEllipse(&ell(pt(cx, cy), r_, r_), &br);
+            let sname = in_symbol(o);
+            let gh = if sname == "headphones" { 7.5 } else { 6.5 };
+            sym(dc, &br, sname, rf(cx - 8.0, cy - gh, cx + 8.0, cy + gh), if o.def { col(1.0, 1.0, 1.0, 1.0) } else { p.circle_glyph });
+            text(dc, &br, &if o.name.is_empty() { tr("(sem nome)") } else { o.name.clone() }, rf(text_x(), y, mw_ - 14.0, y + ROW_H), &tf[2], p.text);
+            st.hits.push((HitId::In(i), row));
+        }
+    }
     let mut s2 = sep_y2();
-    sep(s2);
+    sep(s2, if st.apps.is_empty() { sx_fim } else { sx });
     if !st.apps.is_empty() {
         // Apps: um controle de volume para cada app que está tocando som
-        text(dc, &br, &tr("Apps"), rf(14.0, s2 + 3.0, mw_ - 14.0, s2 + 23.0), &tf[1], p.text2);
+        // Sequoia: o título e as linhas com o mesmo espaço depois do separador que "Saída" e "Entrada"
+        let hc = s2 + if seq_lay() { hdr_dy() } else { 13.0 };
+        text(dc, &br, &tr("Apps"), rf(tx, hc - 10.0, mw_ - 14.0, hc + 10.0), hf, p.text2);
         for (i, a) in st.apps.iter().enumerate() {
-            let y = s2 + 26.0 + APP_H * i as f32;
+            let y = s2 + apps_dy() + APP_H * i as f32;
             let cy = y + APP_H / 2.0;
             text(dc, &br, &a.name, rf(14.0, y, APP_L - 8.0, y + APP_H), &tf[2], p.text);
             let (l, r_) = (APP_L, mw_ - 18.0);
@@ -807,7 +1156,7 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
             let kx = l + 7.0 + v * (r_ - l - 14.0);
             br.SetColor(&p.sep);
             dc.FillRoundedRectangle(&rr(rf(l, cy - 2.0, r_, cy + 2.0), 2.0, 2.0), &br);
-            br.SetColor(&BLUE);
+            br.SetColor(&azul());
             dc.FillRoundedRectangle(&rr(rf(l, cy - 2.0, kx, cy + 2.0), 2.0, 2.0), &br);
             shadow(dc, &br, rf(kx - 7.0, cy - 7.0, kx + 7.0, cy + 7.0), 7.0, 0.16);
             br.SetColor(&if st.drag_app == Some(i) { col(0.93, 0.93, 0.94, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
@@ -817,7 +1166,7 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
             st.hits.push((HitId::App(i), rf(l - 8.0, y + 2.0, r_ + 8.0, y + APP_H - 2.0)));
         }
         s2 = sep_y3();
-        sep(s2);
+        sep(s2, sx_fim);
     }
     let set = rf(5.0, s2 + 5.0, mw_ - 5.0, s2 + 28.0);
     if st.hover == Some(HitId::Settings) {
@@ -890,6 +1239,11 @@ fn close_menu() {
     st.apps.clear();
     ui::frame_clock(st.m.wnd, WM_SOM_FRAME, false);
     glass_hide(&st.m);
+    // apaga a imagem velha enquanto a janela está escondida, como no painel do Wi-Fi: ela guardava o menu inteiro e o
+    // vidro com opacidade total, e o DWM podia mostrá-los por um quadro na próxima abertura (o menu "abre, fecha e abre
+    // de novo")
+    ui::gpu_limpa(&mut st.m.s);
+    backdrop::fade(st.m.back, 0.0, 1.0, 0.0, 0.0);
     menubar::sound_changed(false); // o destaque do ícone sai
 }
 fn drag_to(x: f32) {
@@ -949,14 +1303,18 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             // volume mudado por fora (teclas, outros apps) aparece no controle
             if w_.0 == T_POLL && st.open && !st.drag && st.drag_app.is_none() {
                 let (v, mu, n) = (st.vol, st.mute, st.outs.len());
-                read(false);
+                let refresh = take_output_change(&MENU_DIRTY);
+                read(refresh);
+                if refresh {
+                    st.hover = None;
+                }
                 let antes = apps_key();
                 read_apps();
                 let depois = apps_key();
-                if antes != depois {
+                if refresh || antes != depois {
                     replace_menu(h); // um app começou ou parou de tocar
                 }
-                if v != st.vol || mu != st.mute || n != st.outs.len() || antes != depois {
+                if refresh || v != st.vol || mu != st.mute || n != st.outs.len() || antes != depois {
                     paint_menu();
                 }
             }
@@ -981,9 +1339,16 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                     close_menu();
                     shell::open_settings("som");
                 }
+                Some(HitId::In(i)) => {
+                    if let Some(id) = st.ins.get(i).map(|o| o.id.clone()) {
+                        central::set_default_input(&id);
+                        read(true);
+                        paint_menu();
+                    }
+                }
                 Some(HitId::Out(i)) => {
-                    if !st.outs[i].def {
-                        let id = st.outs[i].id.clone();
+                    // A cached checkmark can already be stale when Windows switches devices.
+                    if let Some(id) = st.outs.get(i).map(|o| o.id.clone()) {
                         set_default(&id);
                         if matches!(st.hover, Some(HitId::Out(j)) if j >= st.outs.len()) {
                             st.hover = None;
@@ -1009,7 +1374,7 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut t);
             let hv = match hit_at(px, py) {
-                x @ Some(HitId::Settings | HitId::Out(_)) => x,
+                x @ Some(HitId::Settings | HitId::Out(_) | HitId::In(_)) => x,
                 _ => None,
             };
             if hv != st.hover {
@@ -1276,11 +1641,70 @@ fn paint_hud() {
     } else {
         col(0.93, 0.93, 0.95, 0.45)
     };
+    if hud_liq() {
+        // "Animações líquidas": o aviso é o toast do rust-glass. Nasce como uma gota no alto (46 × 34) perto do ícone e
+        // cresce numa mola (0,46 s, 0,70) até o aviso inteiro; o conteúdo aparece entre 45 % e 95 %; ao sumir volta
+        // para a gota (0,30 s, sem quique). Vidro THICK com sombra de 22 e desfoque 6
+        let t = hud_liq_t(now);
+        let (fw, fh) = (liquido_lerp(46.0, ww, t), liquido_lerp(34.0, hh, t.min(1.1)));
+        let (ccx, ccy) = (liquido_lerp(cx, ww / 2.0, t), liquido_lerp(17.0, hh / 2.0, t));
+        // o vidro de trás fica maior que o aviso pela sombra do material (2 × 22 + 14 + 3 pt), sem cortar
+        const M: f32 = 61.0;
+        let mpx = (M * k).round() as i32;
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(st.h.wnd, &mut wr);
+            let _ = SetWindowPos(st.h.back, None, wr.left - mpx, wr.top - mpx, wpx + 2 * mpx, hpx + 2 * mpx, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+        let m = mpx as f32 / k;
+        let shape = rf(ccx - fw / 2.0 + m, ccy - fh / 2.0 + m, ccx + fw / 2.0 + m, ccy + fh / 2.0 + m);
+        let mut m = comum::liquido::Material::THICK;
+        m.shadow_radius = 22.0;
+        m.blur = 6.0;
+        let g = comum::liquido::Vidro::new(shape, comum::liquido::Corner::Radius(PILL_R), m).fuse(5.0).presence(t.clamp(0.0, 1.0)).darkness(dark as u32 as f32);
+        let kk = comum::liquido::smoothstep(0.45, 0.95, t);
+        let Some(dc) = ui::gpu_begin(&mut st.h.s, wpx, hpx, k) else { return };
+        unsafe { paint_hud_on(&dc, kk, 1.0, cx, cy, tint) };
+        ui::gpu_end(&mut st.h.s);
+        let (bw, bh) = ((wpx + 2 * mpx) as f32, (hpx + 2 * mpx) as f32);
+        backdrop::set_pieces(st.h.back, bw, bh, &[backdrop::Piece { r: rf(0.0, 0.0, bw, bh), radius: PILL_R * k, camadas: vec![backdrop::Camada::Vidro(g, 0)], ..Default::default() }], tint, 16.0);
+        backdrop::fade(st.h.back, 1.0, 1.0, 0.0, 0.0);
+        return;
+    }
     let Some(dc) = ui::gpu_begin(&mut st.h.s, wpx, hpx, k) else { return };
     unsafe { paint_hud_on(&dc, fade, scale, cx, cy, tint) };
     ui::gpu_end(&mut st.h.s);
     if !st.foto {
         glass_shape(&st.h, wpx, hpx, if st.hud_tahoe { PILL_R } else { SQ_R } * k, tint, fade, scale, cx * k, cy * k);
+    }
+}
+fn liquido_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+/// o aviso no estilo do toast do rust-glass (Animações líquidas, Tahoe com o vidro real)
+fn hud_liq() -> bool {
+    let st = s();
+    st.hud_tahoe && !st.foto && st.h.glass && comum::liquido::ligado() && !liquid::leopard() && backdrop::real() && !comum::liquido_gpu::falhou()
+}
+/// o progresso do toast: a mola de aparecer desde que surgiu; a de sumir desde que começou a sumir
+fn hud_liq_t(now: f64) -> f32 {
+    let st = s();
+    let ab = comum::liquido::tuning(comum::liquido::Tuning::new(0.46, 0.70));
+    let mut t = anim::spring(((now - st.hud_shown_at) / 1000.0) as f32, ab.response, ab.damping);
+    if st.hud_fade_at > 0.0 {
+        let fe = comum::liquido::tuning(comum::liquido::Tuning::new(0.30, 1.0));
+        t *= 1.0 - anim::spring(((now - st.hud_fade_at) / 1000.0) as f32, fe.response, fe.damping);
+    }
+    t
+}
+/// quanto o aviso leva para sumir
+fn hud_fade_ms() -> f64 {
+    if hud_liq() {
+        520.0
+    } else if s().hud_tahoe {
+        HUD_FADE_T
+    } else {
+        HUD_FADE_SQ
     }
 }
 fn hide_hud() {
@@ -1317,13 +1741,13 @@ fn place_hud() {
     let icon = menubar::sound_icon();
     let rp = icon.map(|i| POINT { x: (i.left + i.right) / 2, y: i.bottom }).unwrap_or_default();
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let hm = unsafe { MonitorFromPoint(rp, MONITOR_DEFAULTTOPRIMARY) };
     unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(rp, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(hm, &mut mi);
     }
-    // a escala segue o monitor da barra (o aviso pode estar em outro)
-    let dpi = unsafe { GetDpiForWindow(menubar::hwnd()) };
-    let k = if dpi != 0 { dpi as f32 / 96.0 } else { ui::scale(st.h.wnd) };
-    let (x, y) = hud_pos(mi.rcMonitor, icon, k, menubar::top_inset());
+    // a escala e a altura da barra são as do monitor onde o aviso aparece
+    let k = ui::scale_mon(hm);
+    let (x, y) = hud_pos(mi.rcMonitor, icon, k, menubar::top_inset_on(hm));
     glass_place(&st.h, x, y, (hud_w() * k).round() as i32, (hud_h() * k).round() as i32, false);
 }
 fn show_hud() {
@@ -1363,13 +1787,30 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_OSD_WINDOWS => {
+            conferir_osd(h, true, HWND(l.0 as *mut _));
+            LRESULT(0)
+        }
+        WM_TIMER if w_.0 == T_OSD_WINDOWS => {
+            conferir_osd(h, false, HWND::default());
+            LRESULT(0)
+        }
+        WM_TIMER if w_.0 == T_OSD_LIMITE => {
+            let _ = KillTimer(h, T_OSD_LIMITE);
+            let agora = comum::windows::Win32::System::SystemInformation::GetTickCount64();
+            if no_maximo() && !osd_ativo(agora, OSD_ATE.load(std::sync::atomic::Ordering::Relaxed)) {
+                brilho_aviso(100);
+            }
+            LRESULT(0)
+        }
         WM_BRI_AVISO => {
             // brilho mudado pelas teclas (brilho.rs, pela thread do WMI). Com a Ilha ligada e mostrando volume/brilho
             // (ilha_volume), o brilho vai para ela, como o volume: nunca os dois avisos ao mesmo tempo
             let pct = (w_.0 as i32).clamp(0, 100);
             // issue #90: o aviso de brilho do Windows aparecia junto com o nosso; é o mesmo do volume, escondido pelo
-            // mesmo caminho. Se a Ilha mostrar o brilho, a chamada dela é a segunda e não faz nada (RODANDO)
-            esconde_osd_windows();
+            // mesmo caminho. A Ilha usa a mesma janela e o mesmo timer. A janela é mais longa que a do volume: o evento
+            // do WMI pode chegar antes de o aviso do Windows abrir
+            esconde_osd_windows_por(OSD_BRILHO_MS);
             if ilha::on() && shell::setting("ilha_volume", "1") != "0" {
                 ilha::brilho(pct);
                 return LRESULT(0);
@@ -1430,12 +1871,12 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         WM_HUD_FRAME => {
             ui::frame_ack(h, WM_HUD_FRAME);
             let now = anim::now();
-            if st.hud_fade_at > 0.0 && now - st.hud_fade_at >= if st.hud_tahoe { HUD_FADE_T } else { HUD_FADE_SQ } {
+            if st.hud_fade_at > 0.0 && now - st.hud_fade_at >= hud_fade_ms() {
                 hide_hud();
                 return LRESULT(0);
             }
             paint_hud();
-            let appearing = st.hud_tahoe && now - st.hud_shown_at < 700.0;
+            let appearing = st.hud_tahoe && now - st.hud_shown_at < if hud_liq() { 1100.0 } else { 700.0 };
             if !appearing && st.hud_fade_at == 0.0 {
                 ui::frame_clock(h, WM_HUD_FRAME, false);
             }
@@ -1483,9 +1924,10 @@ pub fn toggle(icon: RECT) {
         return; // o clique no ícone acabou de fechar o menu (perdeu o foco)
     }
     hide_hud();
+    st.alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0; // Alt segurado no clique: mostra as entradas
     read(true);
     read_apps();
-    st.mw = if liquid::on() { 308.0 } else { 320.0 };
+    st.mw = if liquid::on() { 308.0 } else { 300.0 };
     st.open = true;
     st.open_at = anim::now();
     st.hover = None;
@@ -1493,9 +1935,9 @@ pub fn toggle(icon: RECT) {
     st.stretch = 0.0;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTONEAREST), &mut mi);
     }
-    let k = ui::scale(menubar::hwnd());
+    let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
     let x = icon.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
     let mut y = icon.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;
@@ -1518,6 +1960,42 @@ pub fn toggle(icon: RECT) {
     animate();
     menubar::sound_changed(false); // destaque do ícone
 }
+fn volume_com_passo(volume: f32, direcao: f32, fino: bool, personalizado: Option<u8>) -> f32 {
+    let divisor = if fino { 4.0 } else { 1.0 };
+    let novo = if let Some(passo) = personalizado {
+        volume + direcao * f32::from(passo) / (100.0 * divisor)
+    } else {
+        let passos = 16.0 * divisor;
+        ((volume * passos + 0.5).floor() + direcao) / passos
+    };
+    novo.clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod testes_passo {
+    use super::volume_com_passo;
+
+    #[test]
+    fn passo_padrao_arredonda_para_a_grade() {
+        assert_eq!(volume_com_passo(0.51, 1.0, false, None), 9.0 / 16.0);
+        assert_eq!(volume_com_passo(0.51, -1.0, false, None), 7.0 / 16.0);
+        assert_eq!(volume_com_passo(0.51, 1.0, true, None), 34.0 / 64.0);
+    }
+
+    #[test]
+    fn passo_personalizado_soma_ao_volume_atual_e_respeita_os_limites() {
+        assert!((volume_com_passo(0.37, 1.0, false, Some(5)) - 0.42).abs() < 1e-6);
+        assert!((volume_com_passo(0.37, -1.0, false, Some(5)) - 0.32).abs() < 1e-6);
+        assert!((volume_com_passo(0.37, 1.0, true, Some(5)) - 0.3825).abs() < 1e-6);
+        assert_eq!(volume_com_passo(0.99, 1.0, false, Some(5)), 1.0);
+        assert_eq!(volume_com_passo(0.01, -1.0, false, Some(5)), 0.0);
+    }
+}
+
+pub(crate) fn passo_personalizado() -> Option<u8> {
+    ajustes::volume_passo(&shell::setting(ajustes::VOLUME_PASSO, ""))
+}
+
 /// tecla de volume/mudo (fino: Shift+Alt, quartos de passo, como Shift+Option no Mac)
 pub fn key(vk: u32, fine: bool) {
     let st = s();
@@ -1525,19 +2003,15 @@ pub fn key(vk: u32, fine: bool) {
     if !st.ok {
         return;
     }
-    let steps = if fine { 64.0 } else { 16.0 };
+    let com_passo = |direcao| volume_com_passo(st.vol, direcao, fine, passo_personalizado());
     let vk = VIRTUAL_KEY(vk as u16);
     if vk == VK_VOLUME_MUTE {
         set_mute(!st.mute);
     } else if vk == VK_VOLUME_UP {
-        let mut v = (((st.vol * steps + 0.5).floor() + 1.0) / steps).min(1.0);
-        if st.mute && st.vol > 0.001 {
-            v = st.vol; // estava mudo: volta ao volume de antes
-        }
+        let v = if st.mute && st.vol > 0.001 { st.vol } else { com_passo(1.0) };
         set_volume(v);
     } else if vk == VK_VOLUME_DOWN {
-        let v = (((st.vol * steps + 0.5).floor() - 1.0) / steps).max(0.0);
-        set_volume(if st.mute { 0.0 } else { v });
+        set_volume(if st.mute { 0.0 } else { com_passo(-1.0) });
     }
     // Discord (judah1232, Windows 26H2): mesmo com a tecla engolida pelo gancho, o aviso de volume do Windows aparecia
     // junto com o nosso. Procura e esconde também aqui, não só no volume mudado por fora.
@@ -1573,7 +2047,7 @@ pub fn foto(tela_w: f32, tela_h: f32, aviso: bool) {
         return;
     }
     read_apps();
-    st.mw = if liquid::on() { 308.0 } else { 320.0 };
+    st.mw = if liquid::on() { 308.0 } else { 300.0 };
     st.open = true;
     st.m.s.foto_pos = (((tela_w - 200.0 - 10.0) * k).min((tela_w - mw() - 5.0) * k), (bar + if liquid::on() { 3.0 } else { 1.0 }) * k);
     paint_menu();

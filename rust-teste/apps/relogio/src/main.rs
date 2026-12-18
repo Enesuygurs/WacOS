@@ -443,6 +443,13 @@ fn start_timer(preset: Preset) {
     write_lines(&app.file.with_extension("timers.txt"), &lines);
 }
 
+/// um timer pedido de fora (0 = nenhum)
+fn timer_pedido(segundos: u32) {
+    if (1..=timer::MAX_SECONDS).contains(&segundos) {
+        start_timer(Preset { seconds: segundos, ..Default::default() });
+    }
+}
+
 fn show_timer(view: TimerView) {
     let app = a();
     app.tm_view = view;
@@ -493,8 +500,7 @@ fn hit(kind: H, arg: i32, r: RectF) {
     a().hits.push(Hit { kind, arg, r });
 }
 fn button(r: RectF, t: &str, bg: Cor, fg: Cor, kind: H, arg: i32) {
-    fill(r, bg, (r.bottom - r.top) / 2.0);
-    text(t, tf(BTN), r, fg);
+    comum::kit::Botao::novo(r, t, comum::kit::Papel::Cores { fundo: bg, texto: fg }).raio((r.bottom - r.top) / 2.0).tamanho(15.0).desenhar();
     hit(kind, arg, r);
 }
 
@@ -741,11 +747,19 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
     glass_button(seg, dark, false);
     bar_button(seg);
     let mut x = seg.left + 4.0;
+    let mut sel_r = None;
+    for i in 0..4 {
+        if a().tab == i as i32 {
+            sel_r = Some(rf(x, seg.top + 3.0, x + ws[i], seg.bottom - 3.0));
+        }
+        x += ws[i];
+    }
+    if let Some(r) = sel_r {
+        comum::kit::destaque_animado(0xC10C, r, if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 13.0);
+    }
+    let mut x = seg.left + 4.0;
     for i in 0..4 {
         let r = rf(x, seg.top + 3.0, x + ws[i], seg.bottom - 3.0);
-        if a().tab == i as i32 {
-            fill(r, if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 13.0);
-        }
         text(&tr(TABS[i]), tf(SEG), r, txt);
         hit(H::Tab, i as i32, r);
         x += ws[i];
@@ -1510,6 +1524,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 a().tab = w_.0 as i32;
                 a().tm_hover = None;
+                timer_pedido(l.0 as u32);
                 let _ = comum::windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
             }
             return LRESULT(0);
@@ -1806,6 +1821,8 @@ fn main() {
     if aba >= 0 {
         a().tab = aba;
     }
+    // "temporizador=300": já começa um timer de 5 minutos (o Spotlight com a Ilha desligada)
+    let segundos = cmd.split_once("temporizador=").and_then(|(_, n)| n.split_whitespace().next()).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
     MSG_ABA.store(reg_msg("WacOSRelogioAba"), std::sync::atomic::Ordering::Relaxed);
     if !tem_arg("--foto") {
         // uma janela só, como no Mac (e na Calculadora): já aberto, troca para a aba pedida e traz para a frente
@@ -1813,7 +1830,7 @@ fn main() {
             let _one = comum::windows::Win32::System::Threading::CreateMutexW(None, true, w!("WacOSRelogioUmaJanela"));
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 if let Ok(w) = FindWindowW(w!("RelogioJanela"), PCWSTR::null()) {
-                    let _ = PostMessageW(w, reg_msg("WacOSRelogioAba"), WPARAM(aba.max(0) as usize), LPARAM(0));
+                    let _ = PostMessageW(w, reg_msg("WacOSRelogioAba"), WPARAM(aba.max(0) as usize), LPARAM(segundos as isize));
                     if IsIconic(w).as_bool() {
                         let _ = ShowWindow(w, SW_RESTORE);
                     }
@@ -1826,6 +1843,7 @@ fn main() {
     }
     load();
     load_recent_timers();
+    timer_pedido(segundos);
     update_clock_formats();
     ao_trocar_tema(update_clock_formats);
     set_bar_wanted(52.0);

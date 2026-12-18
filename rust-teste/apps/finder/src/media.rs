@@ -42,6 +42,7 @@ struct St {
     wic: Option<IWICBitmap>,
     /// o gerente DXGI do Media Foundation sobre o dispositivo do Finder (decodifica na GPU)
     mgr: Option<IMFDXGIDeviceManager>,
+    token: u32,
     tex: Option<comum::windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     bmp: Option<ID2D1Bitmap>,
     bmp_rt: isize,
@@ -77,6 +78,7 @@ fn start() -> bool {
             if MFCreateDXGIDeviceManager(&mut token, &mut mgr).is_ok() {
                 if let Some(m) = mgr {
                     if m.ResetDevice(dev, token).is_ok() {
+                        s.token = token;
                         s.mgr = Some(m);
                     }
                 }
@@ -85,6 +87,27 @@ fn start() -> bool {
         s.factory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER).ok();
     }
     s.factory.is_some()
+}
+
+/// Mantém o player e a posição do Quick Look ao trocar o dispositivo do Finder.
+pub fn trocar_dispositivo(g: &comum::tahoe::Gfx) {
+    let Some(s) = ST.get().as_mut() else { return };
+    s.tex = None;
+    s.bmp = None;
+    s.bmp_rt = 0;
+    let Some(mgr) = &s.mgr else { return };
+    unsafe {
+        let dev = g.device();
+        if let Ok(mt) = dev.cast::<comum::windows::Win32::Graphics::Direct3D11::ID3D11Multithread>() {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+        if mgr.ResetDevice(dev, s.token).is_err() {
+            // O próximo ql_sync_media reabre o item pelo caminho WIC.
+            s.mgr = None;
+            close();
+            crate::s().ql_media_path.clear();
+        }
+    }
 }
 /// eventos chegam como msg(wParam = evento)
 pub fn init(h: HWND, msg: u32) {

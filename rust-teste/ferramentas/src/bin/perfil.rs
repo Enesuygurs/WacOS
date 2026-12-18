@@ -9,7 +9,7 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Diagnostics::Debug::*;
 use comum::windows::Win32::System::Diagnostics::ToolHelp::*;
-use comum::windows::Win32::System::SystemInformation::{GetTickCount, IMAGE_FILE_MACHINE_AMD64};
+use comum::windows::Win32::System::SystemInformation::{GetTickCount, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64};
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
@@ -93,18 +93,38 @@ fn main() {
                             #[repr(C, align(16))]
                             struct Ctx(CONTEXT);
                             let mut ctx: Ctx = std::mem::zeroed();
-                            ctx.0.ContextFlags = CONTEXT_FULL_AMD64;
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                ctx.0.ContextFlags = CONTEXT_FULL_AMD64;
+                            }
+                            #[cfg(target_arch = "aarch64")]
+                            {
+                                ctx.0.ContextFlags = CONTEXT_FULL_ARM64;
+                            }
                             if GetThreadContext(th, &mut ctx.0).is_ok() {
                                 let mut sf: STACKFRAME64 = std::mem::zeroed();
-                                sf.AddrPC.Offset = ctx.0.Rip;
+                                #[cfg(target_arch = "x86_64")]
+                                {
+                                    sf.AddrPC.Offset = ctx.0.Rip;
+                                    sf.AddrFrame.Offset = ctx.0.Rbp;
+                                    sf.AddrStack.Offset = ctx.0.Rsp;
+                                }
+                                #[cfg(target_arch = "aarch64")]
+                                {
+                                    sf.AddrPC.Offset = ctx.0.Pc;
+                                    sf.AddrFrame.Offset = ctx.0.Anonymous.Anonymous.Fp;
+                                    sf.AddrStack.Offset = ctx.0.Sp;
+                                }
                                 sf.AddrPC.Mode = AddrModeFlat;
-                                sf.AddrFrame.Offset = ctx.0.Rbp;
                                 sf.AddrFrame.Mode = AddrModeFlat;
-                                sf.AddrStack.Offset = ctx.0.Rsp;
                                 sf.AddrStack.Mode = AddrModeFlat;
                                 let mut fr = Vec::new();
                                 for _ in 0..24 {
-                                    if !StackWalk64(IMAGE_FILE_MACHINE_AMD64.0 as u32, proc_, th, &mut sf, &mut ctx.0 as *mut _ as *mut _, None, Some(tabela), Some(base), None).as_bool() {
+                                    #[cfg(target_arch = "x86_64")]
+                                    let maquina = IMAGE_FILE_MACHINE_AMD64.0 as u32;
+                                    #[cfg(target_arch = "aarch64")]
+                                    let maquina = IMAGE_FILE_MACHINE_ARM64.0 as u32;
+                                    if !StackWalk64(maquina, proc_, th, &mut sf, &mut ctx.0 as *mut _ as *mut _, None, Some(tabela), Some(base), None).as_bool() {
                                         break;
                                     }
                                     if sf.AddrPC.Offset == 0 {

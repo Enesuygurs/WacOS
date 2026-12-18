@@ -267,6 +267,14 @@ const TIMER_HIDECHECK: usize = 7101;
 const TIMER_SAIDA: usize = 7103;
 /// o monte de neve voltando a crescer (neve=1)
 const TIMER_NEVE: usize = 7104;
+/// dock_pulo_mac: acorda o relógio de quadros quando começa a próxima leva de pulos (entre elas ele fica parado)
+const TIMER_ATENCAO: usize = 7105;
+/// o ponto (local) está na faixa onde o Dock reage ao ponteiro
+fn faixa_do_dock(x: f32, y: f32) -> bool {
+    let st = d();
+    let head = if st.magnify { st.large - st.tile } else { 0.0 };
+    y >= st.bg.top - head && y <= st.bg.bottom + st.tile && x >= st.bg.left - st.tile && x <= st.bg.right + st.tile
+}
 
 struct D {
     tile: f32,
@@ -291,7 +299,13 @@ struct D {
     resize_tile: f32,
     large: f32,
     magnify: bool,
+    /// dock_curva_mac (opcional): curva da ampliação medida no Dock do macOS 27 (meia senoide, alcance de 3 ícones)
+    curva_mac: bool,
+    /// dock_pulo_mac (opcional): app pedindo atenção pula como no Mac (60 s, depois 3 s a cada minuto, até ir para a frente)
+    pulo_mac: bool,
     autohide: bool,
+    /// onde o fundo de vidro fica com o Dock à mostra (backdrop::rg::manter_area enquanto ele está oculto)
+    area_vidro: Option<RECT>,
     /// ocultar=desligado (PR #187, issue #179): o Dock nunca aparece e não reserva espaço
     desligado: bool,
     smart: bool,
@@ -345,7 +359,24 @@ struct D {
     /// onde ele ficaria fixo: antes do app deste índice em apps::list() (-1 = no fim dos fixos)
     ext_at: i32,
     press_pt: POINT,
+    /// "Animações líquidas": o toque do rust-glass no vidro do Dock (ButtonGroup: a barra incha em volta do ícone
+    /// apertado e acende onde o dedo tocou)
+    liq_toque: comum::liquido::Toque,
+    liq_rel: comum::liquido::Relogio,
+    liq_idx: i32,
+    liq_desceu: bool,
+    liq_mov: bool,
+    /// "Animações líquidas": o x do ponteiro que a ampliação segue (mola, sem tremer), o centro de cada ícone abrindo
+    /// espaço no arrasto (molas) e o relógio delas
+    liq_mx: comum::liquido::Spring,
+    liq_cx: Vec<comum::liquido::Spring>,
+    liq_rel_layout: comum::liquido::Relogio,
+    liq_layout_mov: bool,
+    /// a margem (px) em volta do vidro para a sombra do material (o vidro de trás fica maior)
+    liq_margem: i32,
     glass: bool,
+    /// issue #214: a última tentativa de pôr o vidro da Composição (GetTickCount), quando a 1ª falhou
+    vidro_tentado: u32,
     fullscreen: bool,
     hidden: bool,
     reveal: f32,
@@ -455,7 +486,10 @@ fn new_d() -> D {
         resize_tile: 0.0,
         large: 128.0,
         magnify: false,
+        curva_mac: false,
+        pulo_mac: false,
         autohide: false,
+        area_vidro: None,
     desligado: false,
         smart: false,
         barra_oculto: true,
@@ -478,6 +512,7 @@ fn new_d() -> D {
         bounce_tail: HashMap::new(),
         last_badge: HashMap::new(),
         sb: ui::Surface::default(),
+        vidro_tentado: 0,
         gi: ui::GpuSurface::default(),
         drag_wnd: HWND::default(),
         drag_gi: ui::GpuSurface::default(),
@@ -503,6 +538,16 @@ fn new_d() -> D {
         ext_ate: 0.0,
         ext_at: -1,
         press_pt: POINT::default(),
+        liq_toque: Default::default(),
+        liq_rel: Default::default(),
+        liq_idx: -1,
+        liq_desceu: false,
+        liq_mov: false,
+        liq_mx: Default::default(),
+        liq_cx: Vec::new(),
+        liq_rel_layout: Default::default(),
+        liq_layout_mov: false,
+        liq_margem: 0,
         glass: false,
         fullscreen: false,
         hidden: false,
@@ -531,6 +576,10 @@ fn tahoe() -> bool {
 fn leo() -> bool {
     liquid::leopard()
 }
+/// System 1: faixa branca chapada com borda preta e sombra seca de 1 pixel, sem vidro atrás e sem cantos
+fn s1() -> bool {
+    liquid::system1()
+}
 /// opt-in (dock_fisica=1): smoothstep magnification with exact-integral spacing and bounces that land on the ground
 fn physics_on() -> bool {
     shell::setting("dock_fisica", "0") == "1"
@@ -558,7 +607,9 @@ fn slot() -> f32 {
     d().tile * if tahoe() { 1.0625 } else if leo() { 1.17 } else { 1.076 } + d().espaco
 }
 fn dock_radius() -> f32 {
-    if d().raio_pct >= 0.0 {
+    if s1() {
+        0.0
+    } else if d().raio_pct >= 0.0 {
         (d().tile + pad_top() + pad_bottom()) * 0.5 * d().raio_pct
     } else {
         d().tile * if tahoe() { 0.40 } else { 0.28 }
@@ -637,9 +688,14 @@ fn pedir_lixeira() {
             if LIX_DE_NOVO.swap(false, Ordering::Relaxed) {
                 pedir_lixeira();
             }
-            if cheia != d().trash_full {
-                d().trash_full = cheia;
-                paint();
+            // issue #315: o resultado vale para todos os Docks (um por monitor), não só para o que está em uso agora
+            // (o d() daqui é sempre o principal: os outros ficavam com a Lixeira vazia para sempre)
+            for v in views() {
+                let _g = UseView::new(v);
+                if cheia != d().trash_full {
+                    d().trash_full = cheia;
+                    paint();
+                }
             }
         }));
     });
@@ -1043,13 +1099,28 @@ fn layout() {
     base += pad_x();
     let left0 = (w - base) / 2.0;
     // Continuous-integral elastic magnification (smoothstep falloff + exact antiderivative shift)
-    let (m, r) = (st.large / st.tile, if tahoe() { 3.5 } else { 2.6 });
+    // dock_curva_mac: no Dock do macOS 27 o alcance é 3 × o ícone (fSize 3.0) e a borda de cada ícone anda
+    // sin(pi*d/2F), então o tamanho cai como cos(pi*d/2F) (cos, não cos²)
+    let mac = st.curva_mac;
+    let (m, r) = (st.large / st.tile, if mac { 3.0 * st.tile / slot } else if tahoe() { 3.5 } else { 2.6 });
     let mut wv = Vec::new();
     let mut total = pad_x() * 2.0;
     // issue #532: a largura com a ampliação inteira (o fundo é outra janela e chega um quadro depois dos ícones: na
     // entrada da ampliação ele já nasce do tamanho final e os ícones crescem por dentro dele, sem sair pela borda)
     let mut total_cheio = pad_x() * 2.0;
     let mx = if st.mouse_x >= 0.0 { st.mouse_x } else { st.last_mouse_x };
+    // "Animações líquidas": a ampliação segue o ponteiro numa mola rápida sem quique (rust-glass), sem tremer
+    let liq = comum::liquido::ligado() && !anim::reduce_motion();
+    let dt_liq = if liq { st.liq_rel_layout.dt() } else { 0.0 };
+    st.liq_layout_mov = false;
+    let mx = if liq && mx >= 0.0 {
+        let mexe = st.liq_mx.step(mx, comum::liquido::Tuning::new(0.10, 1.0), dt_liq);
+        st.liq_layout_mov |= mexe && st.mouse_x >= 0.0;
+        st.liq_mx.value
+    } else {
+        st.liq_mx = Default::default();
+        mx
+    };
     let mag_on = st.magnify && mx >= 0.0 && st.mag_amt > 0.001 && !st.dragging;
     for i in 0..st.items.len() {
         let mut s = 1.0;
@@ -1058,7 +1129,7 @@ fn layout() {
         if mag_on && kind != Kind::Sep {
             let dd = (mx - (left0 + c0[i])).abs() / slot;
             if dd < r {
-                let f = mag_curve(dd / r);
+                let f = if mac { mag_falloff_curve(dd, r, true) } else { mag_curve(dd / r) };
                 s = 1.0 + (m - 1.0) * f * st.mag_amt;
                 s_cheio = 1.0 + (m - 1.0) * f;
             }
@@ -1068,7 +1139,7 @@ fn layout() {
         if tahoe() && mag_on && kind == Kind::Sep {
             let dd = (mx - (left0 + c0[i])).abs() / slot;
             if dd < r {
-                let f = mag_curve(dd / r);
+                let f = if mac { mag_falloff_curve(dd, r, true) } else { mag_curve(dd / r) };
                 sep_s = 1.0 + (40.0 / 31.0 - 1.0) * f * st.mag_amt;
                 sep_cheio = 1.0 + (40.0 / 31.0 - 1.0) * f;
             }
@@ -1099,7 +1170,7 @@ fn layout() {
             for &oi in &order {
                 let it = &st.items[oi];
                 xx += wv[oi];
-                if it.kind == Kind::App && (l[it.app as usize].pinned || l[it.app as usize].finder) {
+                if it.kind == Kind::App && l.get(it.app as usize).is_some_and(|a| a.pinned || a.finder) {
                     fim_fixos = xx;
                 }
             }
@@ -1113,7 +1184,7 @@ fn layout() {
             let (mut p, mut first_pinned, mut last_pinned) = (-1i32, -1i32, -1i32);
             for (k, &oi) in order.iter().enumerate() {
                 let it = &st.items[oi];
-                let pinned = it.kind == Kind::App && l[it.app as usize].pinned && !l[it.app as usize].finder;
+                let pinned = it.kind == Kind::App && l.get(it.app as usize).is_some_and(|a| a.pinned && !a.finder);
                 if pinned {
                     if first_pinned < 0 {
                         first_pinned = k as i32;
@@ -1214,6 +1285,21 @@ fn layout() {
                 x += slot;
             }
             let target = x + wv[i] / 2.0;
+            if liq {
+                // os ícones abrem espaço numa mola do rust-glass (SMOOTH), interrompível no meio
+                if st.liq_cx.len() != st.items.len() {
+                    st.liq_cx = st.items.iter().map(|it| comum::liquido::Spring::new(it.cx)).collect();
+                }
+                let sp = &mut st.liq_cx[i];
+                if desliza && st.items[i].cx > 0.0 {
+                    st.liq_layout_mov |= sp.step(target, comum::liquido::Tuning::SMOOTH, dt_liq);
+                } else {
+                    sp.set(target);
+                }
+                st.items[i].cx = sp.value;
+                x += wv[i];
+                continue;
+            }
             let it = &mut st.items[i];
             it.cx = if desliza && it.cx > 0.0 { it.cx + (target - it.cx) * 0.35 } else { target };
             x += wv[i];
@@ -1225,8 +1311,31 @@ fn layout() {
     let h = win_h();
     let hide = (1.0 - anim::ease_in_out(st.reveal)) * (st.tile + pad_top() + pad_bottom() + margin() + 2.0);
     let bottom = h - margin() + hide;
-    let largura = if st.magnify && st.mouse_x >= 0.0 && st.mag_amt < 0.999 && !st.dragging { total.max(total_cheio) } else { total };
+    // entrando na ampliação: o fundo (outra janela, um quadro atrás) vai um quadro À FRENTE dos ícones, não direto ao
+    // tamanho final. Com o tamanho final as bordas corriam na frente e o Dock parecia fora de sincronia com os ícones
+    // (Discord, 15/12/2026). ~30% do que falta = um quadro de 60 Hz da curva de 50 ms da ampliação (issue #532 continua
+    // resolvida: nenhum ícone passa da borda)
+    let largura = if st.magnify && st.mouse_x >= 0.0 && st.mag_amt < 0.999 && !st.dragging && total_cheio > total {
+        total + (total_cheio - total) * 0.3
+    } else {
+        total
+    };
     st.bg = rf((w - largura) / 2.0, bottom - (st.tile + pad_top() + pad_bottom()), (w + largura) / 2.0, bottom);
+    // Dock na lateral (issue #567): ampliado, o Dock passava do topo da janela (logo abaixo da barra de menus) e os ícones
+    // de cima saíam cortados. Como no Mac, ícones e fundo deslizam para dentro (até onde cabem)
+    if vert() {
+        // o começo (x = 0) é o topo, colado na barra de menus: ele tem prioridade; o fim é o pé da tela
+        let desl = if st.bg.left < 0.0 { -st.bg.left } else if st.bg.right > w { (w - st.bg.right).max(-st.bg.left) } else { 0.0 };
+        if desl != 0.0 {
+            st.bg.left += desl;
+            st.bg.right += desl;
+            for it in st.items.iter_mut() {
+                if it.cx > -999.0 {
+                    it.cx += desl;
+                }
+            }
+        }
+    }
 }
 fn reset_bmps(rt: &ID2D1RenderTarget) {
     let k = ui::chave_alvo(rt);
@@ -1281,7 +1390,7 @@ fn refresh_stack(px: i32) {
         return;
     }
     d().stack_paths = paths.clone();
-    let carrega = move || -> Vec<(String, ui::Img)> { paths.iter().filter_map(|p| ui::file_image(p, px).map(|i| (p.clone(), i))).collect() };
+    let carrega = move || -> Vec<(String, ui::Img)> { paths.iter().filter_map(|p| ui::mac_folder_image(p, px).or_else(|| ui::file_image(p, px)).map(|i| (p.clone(), i))).collect() };
     if shell::foto() {
         *STACK_NEW.lock().unwrap() = Some(carrega());
         return;
@@ -1516,7 +1625,7 @@ fn menus_por_cima() {
             GetWindowThreadProcessId(w, Some(&mut pid));
             if pid == comum::windows::Win32::System::Threading::GetCurrentProcessId() && IsWindowVisible(w).as_bool() {
                 let c = shell::class_name(w);
-                if c == "MenuTahoePopup" || c == "MenuTestePopup" || c == "ShellMenuMac" {
+                if c == "MenuTahoePopup" || c == "MenuTestePopup" || c == "ShellMenuMac" || c == "WacOSDockPrevia" {
                     menus.push(w);
                 }
             }
@@ -1665,6 +1774,17 @@ fn bounce_hop(ms: f64, period: f64) -> f32 {
     if !ms.is_finite() || ms <= 0.0 || period <= 0.0 {
         return 0.0;
     }
+    if comum::liquido::ligado() && !anim::reduce_motion() {
+        // "Animações líquidas": cada pulo é o impulso de uma mola do rust-glass (BOUNCY, amortecimento 0,68): sobe
+        // rápido, desacelera e pousa no fim do pulo (o primeiro zero do seno amortecido cai no fim do período)
+        let u = (ms / period).rem_euclid(1.0) as f32;
+        let z = comum::liquido::Tuning::BOUNCY.damping;
+        let wd = std::f32::consts::PI; // em unidades do período
+        let w = wd / (1.0 - z * z).sqrt();
+        let h = |u: f32| (-z * w * u).exp() * (wd * u).sin();
+        let pico = (wd.atan2(z * w) / wd).clamp(0.0, 1.0); // onde o impulso é máximo
+        return (h(u) / h(pico).max(1e-3)).max(0.0);
+    }
     let u = (ms / period).rem_euclid(1.0) as f32;
     4.0 * u * (1.0 - u)
 }
@@ -1672,11 +1792,47 @@ fn bounce_end_of_hop(origin_ms: f64, now_ms: f64, period_ms: f64) -> f64 {
     let hops = ((now_ms - origin_ms).max(0.0) / period_ms).floor() + 1.0;
     origin_ms + hops * period_ms
 }
+/// dock_curva_mac: queda da ampliação (cos com mac=true, cos² no modo clássico)
+fn mag_falloff_curve(dd: f32, r: f32, mac: bool) -> f32 {
+    if dd >= r || r <= 0.0 {
+        return 0.0;
+    }
+    let k = (dd / r * std::f32::consts::FRAC_PI_2).cos();
+    if mac { k } else { k * k }
+}
+/// dock_pulo_mac, com `e` ms desde o pedido de atenção: os ms desde o começo da leva de pulos em curso, ou None
+/// parado. Dock do macOS 27 (bounce-duration 60, bounce-secondary-interval 60, bounce-secondary-duration 3, em
+/// segundos): pula 60 s, espera 60 s, depois 3 s a cada 60 s até o app ir para a frente. As levas fecham em saltos
+/// inteiros de 620 ms (97 e 5) para o ícone não parar no ar
+fn pulo_mac_fase(e: f64) -> Option<f64> {
+    const PRIMEIRA: f64 = 97.0 * 620.0;
+    const CURTA: f64 = 5.0 * 620.0;
+    const CICLO: f64 = 60000.0;
+    if e < 0.0 {
+        return None;
+    }
+    if e < PRIMEIRA {
+        return Some(e);
+    }
+    if e < 2.0 * CICLO {
+        return None;
+    }
+    let f = (e - 2.0 * CICLO) % CICLO;
+    if f < CURTA { Some(f) } else { None }
+}
+fn attention_phase(elapsed: f64, pulo_mac: bool) -> Option<f64> {
+    if pulo_mac {
+        pulo_mac_fase(elapsed)
+    } else {
+        (0.0..ATTENTION_BOUNCE_MS).contains(&elapsed).then_some(elapsed)
+    }
+}
 fn bounce_offset_with(
     a: &App,
     now: f64,
     tile: f32,
     launch_anim: bool,
+    pulo_mac: bool,
     bounce_tail: &mut HashMap<String, (f64, f64, f32)>,
     nudge: &mut HashMap<String, f64>,
 ) -> f32 {
@@ -1689,11 +1845,13 @@ fn bounce_offset_with(
         }
     }
     if a.attention_at > 0.0 {
-        let dt = now - a.attention_at;
-        if dt < ATTENTION_BOUNCE_MS {
-            let end = bounce_end_of_hop(a.attention_at, now, HOP_MS).min(a.attention_at + ATTENTION_BOUNCE_MS);
-            bounce_tail.insert(a.id.clone(), (a.attention_at, end, 0.65));
-            return -bounce_hop(dt, HOP_MS) * tile * 0.65;
+        let elapsed = now - a.attention_at;
+        if let Some(phase) = attention_phase(elapsed, pulo_mac) {
+            let origin = now - phase;
+            let end = bounce_end_of_hop(origin, now, HOP_MS);
+            let end = if pulo_mac { end } else { end.min(a.attention_at + ATTENTION_BOUNCE_MS) };
+            bounce_tail.insert(a.id.clone(), (origin, end, 0.65));
+            return -bounce_hop(phase, HOP_MS) * tile * 0.65;
         }
     }
     if let Some(&(orig, end, amp)) = bounce_tail.get(&a.id) {
@@ -1716,18 +1874,19 @@ fn bounce_offset(a: &App) -> f32 {
     let tile = d().tile;
     let launch_anim = shell::setting("animar_abertura", "1") == "1";
     let st = d();
-    bounce_offset_with(a, now, tile, launch_anim, &mut st.bounce_tail, &mut st.nudge)
+    bounce_offset_with(a, now, tile, launch_anim, st.pulo_mac, &mut st.bounce_tail, &mut st.nudge)
 }
 fn bounce_animating_at(
     apps: &[App],
     now: f64,
     launch_anim: bool,
+    pulo_mac: bool,
     bounce_tail: &HashMap<String, (f64, f64, f32)>,
     nudge: &HashMap<String, f64>,
 ) -> bool {
     for a in apps {
         if (launch_anim && a.launched_at > 0.0 && now - a.launched_at < LAUNCH_BOUNCE_MS)
-            || (a.attention_at > 0.0 && now - a.attention_at < ATTENTION_BOUNCE_MS)
+            || (a.attention_at > 0.0 && attention_phase(now - a.attention_at, pulo_mac).is_some())
         {
             return true;
         }
@@ -1842,7 +2001,7 @@ fn want_hidden() -> bool {
 }
 fn bounce_animating(nw: f64) -> bool {
     let launch_anim = shell::setting("animar_abertura", "1") == "1";
-    bounce_animating_at(apps::list(), nw, launch_anim, &d().bounce_tail, &d().nudge)
+    bounce_animating_at(apps::list(), nw, launch_anim, d().pulo_mac, &d().bounce_tail, &d().nudge)
 }
 fn non_bounce_animating(nw: f64) -> bool {
     if d().ghosts.iter().any(|g| nw - g.t0 < SLOT_MS + 20.0) || d().app_in.values().any(|t| nw - t < SLOT_MS + 20.0) {
@@ -1867,7 +2026,74 @@ fn non_bounce_animating(nw: f64) -> bool {
 }
 fn animating() -> bool {
     let nw = anim::now();
-    bounce_animating(nw) || non_bounce_animating(nw)
+    bounce_animating(nw) || non_bounce_animating(nw) || d().liq_mov || d().liq_layout_mov
+}
+/// o vidro do Dock pelo shader do rust-glass, com o toque do ButtonGroup (só na horizontal, com o vidro real e sem
+/// os ícones de vidro). false = o vidro de sempre
+unsafe fn dock_liq(w: i32, h: i32, rad: f32, k: f32) -> bool {
+    use comum::liquido::{self, Corner, Material, Vidro, V2};
+    let st = d();
+    if !liquido::ligado() || !backdrop::real() || comum::liquido_gpu::falhou() {
+        st.liq_mov = false;
+        st.liq_margem = 0;
+        return false;
+    }
+    // a margem da sombra do material REGULAR (2 × 16 + 6 + 3 pt) em volta, dentro da janela do vidro
+    const M: f32 = 41.0;
+    let mpx = (M * k).round() as i32;
+    st.liq_margem = mpx;
+    let mut wr = RECT::default();
+    let _ = GetWindowRect(st.back, &mut wr);
+    let _ = SetWindowPos(st.back, None, wr.left - mpx, wr.top - mpx, w + 2 * mpx, h + 2 * mpx, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+    let (w, h) = (w + 2 * mpx, h + 2 * mpx);
+    let m = mpx as f32 / k;
+    // tudo em DIPs da janela do vidro: o retângulo local do Dock (deitado ou em pé) passado para a janela
+    let bgw = rect_to_win(st.bg);
+    let jan = |r: RectF| {
+        let q = rect_to_win(r);
+        rf(q.left - bgw.left + m, q.top - bgw.top + m, q.right - bgw.left + m, q.bottom - bgw.top + m)
+    };
+    let pjan = |p: Ponto| {
+        let q = to_win(p.x, p.y);
+        V2 { x: q.x - bgw.left + m, y: q.y - bgw.top + m }
+    };
+    let bg = st.bg;
+    let dt = st.liq_rel.dt();
+    let held = st.press >= 0 && !st.dragging && GetKeyState(VK_LBUTTON.0 as i32) < 0;
+    if held {
+        st.liq_idx = st.press;
+    }
+    let mut bar = jan(bg);
+    let (mut glow, mut press) = (None, 0.0f32);
+    st.liq_mov = false;
+    if st.liq_idx >= 0 && (st.liq_idx as usize) < st.items.len() {
+        let it = st.items[st.liq_idx as usize];
+        let topo = bg.top + pad_top() + st.tile - it.size.max(st.tile);
+        let r = jan(rf(it.cx - it.size / 2.0, topo, it.cx + it.size / 2.0, topo + it.size));
+        let mut c = POINT::default();
+        let _ = GetCursorPos(&mut c);
+        let p = pjan(screen_to_local(c));
+        let o = pjan(screen_to_local(st.press_pt));
+        let dentro = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        let e = liquido::Entrada { rect: r, held, hovered: dentro, pressed: std::mem::take(&mut st.liq_desceu), pointer: Some(p), press_origin: o };
+        let a = st.liq_toque.update(&e, 1.0, dt);
+        st.liq_mov = a.movendo;
+        if a.amount.abs() > 0.001 {
+            bar = liquido::uniao(bar, rf(a.rect.left, a.rect.top + 1.0, a.rect.right, a.rect.bottom - 1.0));
+        }
+        press = a.amount.max(0.0);
+        glow = a.glow;
+        if !a.movendo && !held {
+            st.liq_idx = -1;
+            st.liq_rel.parar();
+        }
+    }
+    let mut v = Vidro::new(bar, Corner::Radius(rad), Material::REGULAR).darkness(ui::dark() as u32 as f32);
+    v.brightness = 0.02 * press;
+    v.glow = glow;
+    let pcs = [backdrop::Piece { r: rf(0.0, 0.0, w as f32, h as f32), radius: rad * k, camadas: vec![backdrop::Camada::Vidro(v, 0)], ..Default::default() }];
+    backdrop::set_pieces(st.back, w as f32, h as f32, &pcs, glass_tint(), 0.0);
+    true
 }
 fn label(it: &It) -> String {
     let l = apps::list();
@@ -1924,20 +2150,70 @@ fn glass_tint() -> Cor {
     }
     tint
 }
+/// Issue #214 (também #381/#251/#216): no boot o compositor ainda não está pronto, o backdrop::attach falha uma vez e
+/// o Dock ficava para sempre no acrílico antigo (preto nos outros monitores, sem Liquid Glass). Tenta de novo a cada
+/// 2 s e, quando der, troca a janela do fundo por uma com o vidro.
+unsafe fn tenta_vidro(st: &mut D) {
+    if st.glass || st.icons.0.is_null() || ui::em_foto() {
+        return;
+    }
+    let agora = GetTickCount();
+    if st.vidro_tentado != 0 && agora.wrapping_sub(st.vidro_tentado) < 2000 {
+        return;
+    }
+    st.vidro_tentado = agora.max(1);
+    let hi = HINSTANCE(GetWindowLongPtrW(st.icons, GWLP_HINSTANCE) as *mut _);
+    let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
+    let Ok(nb) = CreateWindowExW(ex, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None) else { return };
+    if !backdrop::attach(nb) {
+        let _ = DestroyWindow(nb);
+        return;
+    }
+    let velho = st.back;
+    apps::ours().retain(|w| *w != velho);
+    apps::ours().push(nb);
+    st.back = nb;
+    // a superfície do acrílico antigo (DIB + DC de memória) não serve mais
+    st.sb.rt = None;
+    if !st.sb.dib.0.is_null() {
+        let _ = DeleteObject(st.sb.dib);
+    }
+    if !st.sb.mem.0.is_null() {
+        let _ = DeleteDC(st.sb.mem);
+    }
+    st.sb = ui::Surface::default();
+    st.sb.hwnd = nb;
+    st.glass = true;
+    st.last_bg = rf(0.0, 0.0, 0.0, 0.0);
+    let corner: u32 = 1;
+    let _ = DwmSetWindowAttribute(nb, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const c_void, 4);
+    let no_border: u32 = 0xFFFF_FFFE;
+    let _ = DwmSetWindowAttribute(nb, DWMWINDOWATTRIBUTE(34), &no_border as *const _ as *const c_void, 4);
+    if !velho.0.is_null() {
+        let _ = DestroyWindow(velho);
+    }
+    log!("dock: vidro da Composição recuperado (a 1ª tentativa falhou)");
+}
 fn paint_back() {
     let st = d();
+    unsafe { tenta_vidro(st) };
     let k = sc();
     let bgs = to_screen_rect(st.bg);
     let (mut x, mut y, mut w, mut h) = (bgs.left, bgs.top, bgs.right - bgs.left, bgs.bottom - bgs.top);
     unsafe {
-        if st.reveal <= 0.01 || leo() {
+        if st.reveal <= 0.01 || leo() || s1() {
             let _ = ShowWindow(st.back, SW_HIDE);
             st.last_bg = rf(0.0, 0.0, 0.0, 0.0);
+            // escondido pela ocultação: o vidro real segue capturando o que fica atrás de onde ele surge
+            crate::backdrop::rg::manter_area(st.back.0 as isize, if st.autohide && st.glass && !leo() && !s1() { st.area_vidro } else { None });
             return;
+        }
+        if st.reveal >= 0.99 {
+            st.area_vidro = Some(bgs);
         }
         let was_visible = IsWindowVisible(st.back).as_bool();
         let same = st.bg.left == st.last_bg.left && st.bg.top == st.last_bg.top && st.bg.right == st.last_bg.right && st.bg.bottom == st.last_bg.bottom;
-        if same && was_visible {
+        if same && was_visible && !st.liq_mov && st.liq_idx < 0 {
             return;
         }
         // Ao reaparecer (ex.: ocultar automático sobre app maximizado/tela cheia), garante que o Dock volte ao topo
@@ -1958,6 +2234,9 @@ fn paint_back() {
         let rad = dock_radius();
         if st.glass {
             let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if dock_liq(w, h, rad, k) {
+                return;
+            }
             backdrop::set(st.back, w as f32, h as f32, rad * k, glass_tint());
             return;
         }
@@ -2337,6 +2616,11 @@ unsafe fn fg_event_v(h: HWND, obj: i32) {
         return;
     }
     if let Some(a) = apps::of_window(h) {
+        // dock_pulo_mac: o pedido de atenção vale até o app ir para a frente
+        if d().pulo_mac && a.attention_at != 0.0 {
+            a.attention_at = 0.0;
+            paint();
+        }
         let had = badge_count(a) > 0;
         d().seen.insert(a.id.clone(), now_ft());
         if had {
@@ -2488,7 +2772,7 @@ fn paint_v() {
         want.right = want.left + 1;
     }
     // na foto: o vidro do fundo primeiro (no PC é a janela de baixo, desenhada pela Composição)
-    if st.foto.is_some() && !leo() && st.reveal > 0.01 {
+    if st.foto.is_some() && !leo() && !s1() && st.reveal > 0.01 {
         if let Some(f) = ui::foto() {
             let r = to_screen_rect(st.bg);
             unsafe {
@@ -2525,7 +2809,14 @@ fn paint_v() {
     }
     paint_back();
     if !st.back.0.is_null() {
-        backdrop::set_lentes(st.back, &st.lentes);
+        if st.liq_margem != 0 {
+            // o vidro de trás está maior (a sombra do rust-glass): as lentes andam junto
+            let m = st.liq_margem as f32;
+            let l: Vec<(RectF, f32)> = st.lentes.iter().map(|(r, rr)| (rf(r.left + m, r.top + m, r.right + m, r.bottom + m), *rr)).collect();
+            backdrop::set_lentes(st.back, &l);
+        } else {
+            backdrop::set_lentes(st.back, &st.lentes);
+        }
     }
     update_thumbs(st.bg.top + pad_top() + st.tile);
 }
@@ -2564,6 +2855,16 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
     // quase transparente: só para o fundo do Dock receber o clique
     rt.FillRoundedRectangle(&comum::rr(bg, rad, rad), &br);
     let px = 1.0 / k;
+    let s1 = s1();
+    if s1 {
+        // System 1: a faixa branca com a borda preta de 1 pixel e a sombra seca à direita e embaixo
+        br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+        rt.FillRectangle(&rf(bg.left + px, bg.top + px, bg.right + px, bg.bottom + px), &br);
+        br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+        rt.FillRectangle(&bg, &br);
+        br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+        rt.DrawRectangle(&rf(bg.left + px / 2.0, bg.top + px / 2.0, bg.right - px / 2.0, bg.bottom - px / 2.0), &br, px, None);
+    }
     let leo = leo();
     let (mut leo_back, mut leo_front, mut leo_in) = (0.0, 0.0, 0.0);
     let mut shelf: Option<ID2D1PathGeometry> = None;
@@ -2628,14 +2929,14 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
         rt.PushLayer(&lp, None);
         drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
     }
-    if !leo && !(st.glass && backdrop::liquid()) {
+    if !leo && !s1 && !(st.glass && backdrop::liquid()) {
         // bordas do vidro (como no Sequoia): 1 px escuro por fora, 1 px claro logo por dentro
         br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.40) } else { col(0.0, 0.0, 0.0, 0.10) });
         rt.DrawRoundedRectangle(&comum::rr(rf(bg.left + px / 2.0, bg.top + px / 2.0, bg.right - px / 2.0, bg.bottom - px / 2.0), rad - px / 2.0, rad - px / 2.0), &br, px, None);
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(1.0, 1.0, 1.0, 0.55) });
         rt.DrawRoundedRectangle(&comum::rr(rf(bg.left + px * 1.5, bg.top + px * 1.5, bg.right - px * 1.5, bg.bottom - px * 1.5), rad - px * 1.5, rad - px * 1.5), &br, px, None);
     }
-    if !leo && pos() == 0 {
+    if !leo && !s1 && pos() == 0 {
         // a neve na borda de cima (neve=1), antes dos ícones: o ícone ampliado passa por cima dela
         crate::neve::dock_desenha(rt, bg, rad, !dark, bg.bottom + 8.0, anim::ease_in_out(st.reveal));
     }
@@ -2674,7 +2975,7 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             continue;
         }
         if it.kind == Kind::Sep {
-            br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.18) });
+            br.SetColor(&if s1 { col(0.0, 0.0, 0.0, 1.0) } else if dark { col(1.0, 1.0, 1.0, 0.22) } else { col(0.0, 0.0, 0.0, 0.18) });
             let (h, cy) = (tile * 0.93, (bg.top + bg.bottom) / 2.0);
             // sem suavização: o centro de cada divisória cai numa fração de pixel diferente, e com a suavização uma
             // saía nítida e a outra borrada em dois pixels mais claros (pareciam linhas diferentes)
@@ -2856,7 +3157,9 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                 }
             } else {
                 let th = tahoe();
-                br.SetColor(&if th {
+                br.SetColor(&if s1 {
+                    col(0.0, 0.0, 0.0, 1.0) // System 1: o ponto preto chapado
+                } else if th {
                     if dark {
                         col(1.0, 1.0, 1.0, 0.85)
                     } else {
@@ -2906,7 +3209,17 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
         let th = 26.0;
         let r = lb.r;
         let t = w_(&lb.t);
-        if leo {
+        if s1 {
+            // System 1: a etiqueta numa caixinha branca de borda preta, com a sombra seca, sem cantos
+            let q = rf(r.left, r.top + 2.0, r.right, r.bottom - 2.0);
+            br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+            rt.FillRectangle(&rf(q.left + 1.0, q.top + 1.0, q.right + 1.0, q.bottom + 1.0), &br);
+            br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+            rt.FillRectangle(&q, &br);
+            br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+            rt.DrawRectangle(&rf(q.left + 0.5, q.top + 0.5, q.right - 0.5, q.bottom - 0.5), &br, 1.0, None);
+            rt.DrawText(&t, tfl, &r, &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        } else if leo {
             let rr2 = th / 2.0 - 2.0;
             let q = rf(r.left, r.top + 2.0, r.right, r.bottom - 2.0);
             br.SetColor(&col(0.0, 0.0, 0.0, 0.62));
@@ -2995,6 +3308,15 @@ fn hit_test(x: f32, y: f32) -> i32 {
     -1
 }
 // ---- menus de botão direito
+/// issue #313: o Finder lê o pedido com CommandLineToArgvW; uma pasta com espaço no nome, sem aspas, virava vários
+/// argumentos e ele abria outra pasta (Documentos). A barra no fim é dobrada para não escapar a aspa ("C:\\").
+fn entre_aspas(p: &str) -> String {
+    if p.ends_with('\\') {
+        format!("\"{p}\\\"")
+    } else {
+        format!("\"{p}\"")
+    }
+}
 fn open_finder(args: &str) {
     // duplo clique no ícone (ou na pasta, Lixeira, Downloads): o 2º clique chegava antes de a janela nova entrar na
     // lista do app e abria outro Finder. O mesmo pedido em menos de 1 s vale uma vez (o Finder também junta repetidos)
@@ -3149,7 +3471,7 @@ fn context_menu(i: usize) {
             }
             menu.push(mi(&tr("Remover do Dock"), 2));
             match show_menu(i, &menu) {
-                1 => open_finder(&p),
+                1 => open_finder(&entre_aspas(&p)),
                 3 => apps::choose_icon(&nome_ic, ""),
                 4 => apps::restore_icon(&nome_ic, ""),
                 2 => {
@@ -3174,19 +3496,14 @@ fn context_menu(i: usize) {
             return;
         }
         Kind::Trash => {
+            ctxmenu::sem_piscar_next();
             let id = show_menu(i, &[mi(&tr("Abrir"), 1), MItem::sep(), mi(&tr("Esvaziar Lixeira…"), 2).disabled(!d().trash_full)]);
             if id == 1 {
                 open_finder("shell:RecycleBinFolder");
             }
             if id == 2 {
-                alertas::confirm(&tr("Tem certeza de que deseja apagar permanentemente os itens da Lixeira?"), &tr("Você não pode desfazer esta ação."), &tr("Esvaziar Lixeira"), Box::new(|| {
-                    unsafe {
-                        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOSOUND);
-                    }
-                    shell::sound("empty_trash");
-                    build_items();
-                    paint();
-                }), "");
+                // aberto aqui, dentro do fechamento do menu, o alerta aparecia, sumia e aparecia de novo
+                crate::principal::esvaziar_lixeira_depois();
             }
             return;
         }
@@ -3195,7 +3512,8 @@ fn context_menu(i: usize) {
     if it.kind != Kind::App {
         return;
     }
-    let a = apps::list()[it.app as usize].clone();
+    // índice velho (a lista de apps encolheu antes do build_items): nada a fazer em vez de pânico (GitHub #89)
+    let Some(a) = apps::list().get(it.app as usize).cloned() else { return };
     let mut m: Vec<MItem> = a.wins.iter().take(15).enumerate().map(|(k, w)| mi(&w.title, 3000 + k as i32)).collect();
     if !m.is_empty() {
         m.push(MItem::sep());
@@ -3352,7 +3670,7 @@ fn anchor_at(x: f32) -> String {
     let mut a = "*".to_string();
     for it in &d().items {
         if it.kind == Kind::App && it.cx < x {
-            let ap = &apps::list()[it.app as usize];
+            let Some(ap) = apps::list().get(it.app as usize) else { continue };
             if ap.pinned && !ap.finder {
                 a = ap.id.clone();
             }
@@ -3384,6 +3702,8 @@ fn background_menu(x: f32) {
         mi(&tr("Ativar Ocultação"), 1).checked(st.autohide && !st.smart),
         mi(&tr("Ocultação Inteligente"), 7).checked(st.smart),
         mi(&tr("Ativar Ampliação"), 2).checked(st.magnify),
+        // o mesmo ajuste "Travar os ícones do Dock" dos Ajustes
+        mi(&tr("Travar Ícones"), 10).checked(shell::setting("dock_travar_icones", "0") == "1"),
         MItem::sep(),
         mi(&tr("Aparência Automática"), 4).checked(tema != "claro" && tema != "escuro"),
         mi(&tr("Aparência Clara"), 5).checked(tema == "claro"),
@@ -3428,6 +3748,10 @@ fn background_menu(x: f32) {
         // como os outros itens deste menu: a escolha fica gravada, senão a próxima recarga dos ajustes a desfazia
         shell::set_setting("ampliacao", if st.magnify { "1" } else { "0" });
     }
+    if id == 10 {
+        let on = shell::setting("dock_travar_icones", "0") == "1";
+        shell::set_setting("dock_travar_icones", if on { "0" } else { "1" });
+    }
     if id == 3 {
         shell::open_settings("dock");
     }
@@ -3449,7 +3773,7 @@ fn left_click(i: usize) {
     if it.kind == Kind::Folder {
         // a pasta no Finder
         if let Some(p) = folder_at(&it) {
-            open_finder(&p);
+            open_finder(&entre_aspas(&p));
         }
         return;
     }
@@ -3468,7 +3792,7 @@ fn left_click(i: usize) {
                 refresh_all();
             }
             Kind::App => {
-                let a = &mut apps::list()[it.app as usize];
+                let Some(a) = apps::list().get_mut(it.app as usize) else { return };
                 // PR #290: o ícone do Finder também agrupa o Explorador, mas ele não substitui uma janela do Finder
                 if a.finder && !a.wins.iter().any(|w| shell::class_name(w.hwnd) == "ArquivosJanela") {
                     open_finder("");
@@ -3552,6 +3876,23 @@ struct DockDrop {
     pastas: std::cell::Cell<bool>,
     /// PR #355: o Dock desta janela (0 = o principal)
     view: usize,
+    /// dock_mola: o app embaixo do arquivo arrastado e desde quando (0 = já veio para a frente)
+    mola: std::cell::Cell<(i32, u32)>,
+}
+/// segurar o arquivo em cima de um app por este tempo traz as janelas dele (issue #659)
+const MOLA_MS: u32 = 700;
+/// o app em que o arquivo parado há MOLA_MS deve abrir, e o estado novo. `app` -1 = fora dos apps
+fn mola_passo(antes: (i32, u32), app: i32, agora: u32) -> (bool, (i32, u32)) {
+    if app < 0 {
+        return (false, (-1, 0));
+    }
+    if antes.0 != app {
+        return (false, (app, agora.max(1)));
+    }
+    if antes.1 != 0 && agora.wrapping_sub(antes.1) >= MOLA_MS {
+        return (true, (app, 0)); // uma vez só, até sair e voltar
+    }
+    (false, antes)
 }
 /// GitHub #199: a operação de arquivo do Dock numa thread própria; no fim, o ícone da Lixeira (cheia/vazia) é relido
 fn operacao_de_arquivo(func: u32, from: Vec<u16>, to: Vec<u16>, flags: u16) {
@@ -3658,6 +3999,22 @@ impl IDropTarget_Impl for DockDrop_Impl {
         let i = self.at(p);
         let ef = self.effect(i);
         unsafe { *e = ef };
+        // o OLE chama o DragOver também com o mouse parado: não precisa de timer
+        let app = if i >= 0 && !self.programs.get() && d().items[i as usize].kind == Kind::App { d().items[i as usize].app } else { -1 };
+        let (abrir, novo) = mola_passo(self.mola.get(), app, unsafe { GetTickCount() });
+        self.mola.set(novo);
+        if abrir && shell::setting("dock_mola", "0") == "1" {
+            let id = apps::list().get(app as usize).filter(|a| !a.wins.is_empty()).map(|a| a.id.clone());
+            // fora da chamada do OLE: trazer janelas aqui dentro seguraria o arrastar do outro programa
+            if let Some(id) = id {
+                shell::na_interface(Box::new(move || {
+                    if let Some(a) = apps::list().iter_mut().find(|a| a.id == id && !a.wins.is_empty()) {
+                        log!("dock: {} veio para a frente com um arquivo em cima", a.name);
+                        apps::activate(a);
+                    }
+                }));
+            }
+        }
         let hl = if ef.0 != 0 && !self.pin_spot(i) && !self.folder_spot(i) { i } else { -1 };
         if hl != d().drop_hit {
             d().drop_hit = hl;
@@ -3667,6 +4024,7 @@ impl IDropTarget_Impl for DockDrop_Impl {
     }
     fn DragLeave(&self) -> Result<()> {
         let _g = UseView::new(self.view);
+        self.mola.set((-1, 0));
         d().drop_hit = -1;
         paint();
         Ok(())
@@ -3676,6 +4034,7 @@ impl IDropTarget_Impl for DockDrop_Impl {
         let i = self.at(p);
         let ef = self.effect(i);
         unsafe { *e = ef };
+        self.mola.set((-1, 0));
         d().drop_hit = -1;
         if ef.0 != 0 && self.folder_spot(i) {
             // pasta solta num lugar vazio do Dock: fica fixada, como no Mac (issue #469)
@@ -3834,7 +4193,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let mut c = POINT::default();
                 let _ = GetCursorPos(&mut c);
                 let it = st.items[st.press as usize];
-                if ((c.x - st.press_pt.x).abs() + (c.y - st.press_pt.y).abs()) as f32 > 6.0 * k && it.kind == Kind::App && !apps::list()[it.app as usize].finder {
+                if ((c.x - st.press_pt.x).abs() + (c.y - st.press_pt.y).abs()) as f32 > 6.0 * k && it.kind == Kind::App && apps::list().get(it.app as usize).is_some_and(|a| !a.finder) && shell::setting("dock_travar_icones", "0") != "1" {
                     st.dragging = true;
                     st.drag_bm = None;
                     ui::frame_clock(st.icons, WM_DOCKFRAME, true);
@@ -3884,6 +4243,8 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if hv != st.hover {
                 atualiza_previa(hv);
                 prepara_menus(hv);
+            } else if hv >= 0 && st.items.get(hv as usize).is_some_and(|it| it.kind == Kind::App) && crate::previa::fechando() {
+                atualiza_previa(hv);
             }
             if hv != st.hover || st.magnify {
                 // no próximo quadro da tela, não a cada movimento: um mouse de 1000 Hz pintava o Dock várias vezes por
@@ -3896,6 +4257,14 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         WM_MOUSELEAVE => {
             crate::previa::solta(); // fica aberta se o ponteiro foi para ela
             crate::neve::dock_solta();
+            let mut c = POINT::default();
+            let _ = GetCursorPos(&mut c);
+            let q = screen_to_local(c);
+            if !st.dragging && st.mouse_x >= 0.0 && faixa_do_dock(q.x, q.y) {
+                // o ponteiro continua na faixa (uma janela apareceu embaixo): quem decide é a olhada do TIMER_SAIDA
+                SetTimer(h, TIMER_SAIDA, 150, None);
+                return LRESULT(0);
+            }
             if !st.dragging {
                 st.mouse_x = -1.0;
                 st.hover = -1;
@@ -3919,6 +4288,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             st.press = hit_test(lp.x, lp.y);
+            st.liq_desceu = true;
             let _ = GetCursorPos(&mut st.press_pt);
             SetCapture(h);
             paint();
@@ -4005,7 +4375,19 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let it = st.items[i as usize];
             match it.kind {
                 Kind::App => {
-                    let a = &mut apps::list()[it.app as usize];
+                    // opção do Dock (desligada por padrão): o botão do meio fecha o app
+                    if shell::setting("dock_meio_fecha", "0") == "1" {
+                        let Some(id) = apps::list().get(it.app as usize).map(|a| a.id.clone()) else { return LRESULT(0) };
+                        if let Some(ap) = apps::find_by_id(&id) {
+                            if !ap.wins.is_empty() {
+                                apps::quit(ap);
+                                update();
+                                paint();
+                                return LRESULT(0);
+                            }
+                        }
+                    }
+                    let Some(a) = apps::list().get_mut(it.app as usize) else { return LRESULT(0) };
                     let exe = a.exe.rsplit('\\').next().unwrap_or("").to_lowercase();
                     let chromium = ["chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "thorium.exe"].contains(&exe.as_str());
                     if a.finder {
@@ -4047,6 +4429,11 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             return LRESULT(0);
         }
+        // A timer or frame posted before the fullscreen transition can still be queued.
+        WM_TIMER if st.fullscreen && matches!(w.0, TIMER_SAIDA | TIMER_NEVE | TIMER_HIDECHECK) => {
+            let _ = KillTimer(h, w.0);
+            return LRESULT(0);
+        }
         WM_TIMER if w.0 == TIMER_SAIDA => {
             if st.mouse_x < 0.0 {
                 let _ = KillTimer(h, TIMER_SAIDA);
@@ -4059,8 +4446,18 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let sob = WindowFromPoint(c);
-            let fora = sob != h && GetAncestor(sob, GA_ROOT) != h;
-            if fora || st.reveal < 0.5 {
+            // uma janela que abre embaixo (ou uma camada de animação nossa) tomava o lugar sob o ponteiro e o Dock
+            // desampliava e ampliava de novo: só é "fora" se o ponteiro saiu da faixa do Dock, ou se outra janela de cima
+            // de outro programa o cobre
+            let q = screen_to_local(c);
+            let na_faixa = faixa_do_dock(q.x, q.y);
+            let outra = sob != h && GetAncestor(sob, GA_ROOT) != h && {
+                let raiz = GetAncestor(sob, GA_ROOT);
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(raiz, Some(&mut pid));
+                pid != comum::windows::Win32::System::Threading::GetCurrentProcessId() && GetWindowLongW(raiz, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+            };
+            if !na_faixa || outra || st.reveal < 0.5 {
                 log!("dock: o ponteiro saiu sem aviso; a ampliação volta");
                 let _ = KillTimer(h, TIMER_SAIDA);
                 crate::previa::solta();
@@ -4080,6 +4477,15 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             return LRESULT(0);
         }
+        WM_TIMER if w.0 == TIMER_ATENCAO => {
+            if !st.pulo_mac || !apps::list().iter().any(|a| a.attention_at != 0.0) {
+                let _ = KillTimer(h, TIMER_ATENCAO);
+                paint();
+            } else if animating() {
+                ui::frame_clock(st.icons, WM_DOCKFRAME, true);
+            }
+            return LRESULT(0);
+        }
         WM_TIMER if w.0 == TIMER_HIDECHECK => {
             if !st.autohide {
                 let _ = KillTimer(h, TIMER_HIDECHECK);
@@ -4093,6 +4499,12 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         WM_DOCKFRAME => {
             genio::vigia(); // um gênio sem fim deixaria o Dock animando para sempre (GitHub PR #67)
+            if st.fullscreen {
+                // Keep the existing watchdog only until the in-flight window animation ends.
+                ui::frame_clock(h, WM_DOCKFRAME, genio::compositor_running());
+                ui::frame_ack(h, WM_DOCKFRAME);
+                return LRESULT(0);
+            }
             let now = anim::now();
             let dt = if st.last_frame != 0.0 { ((now - st.last_frame) / 1000.0).clamp(0.0, 0.05) as f32 } else { 0.016 };
             st.last_frame = now;
@@ -4183,6 +4595,17 @@ unsafe extern "system" fn def_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 pub fn hwnd() -> HWND {
     d().icons
 }
+/// a janela pertence a algum Dock (principal ou dos outros monitores)
+pub fn eh_dock(h: HWND) -> bool {
+    if h.0.is_null() {
+        return false;
+    }
+    let p = primary();
+    if p.icons == h || p.back == h || p.thumb_wnd == h {
+        return true;
+    }
+    EXTRA.get().iter().any(|b| b.icons == h || b.back == h || b.thumb_wnd == h)
+}
 pub fn fundo() -> HWND {
     d().back
 }
@@ -4236,9 +4659,12 @@ fn read_settings() {
     st.tile = num("tamanho", 48.0);
     st.large = num("ampliacao_tamanho", 128.0);
     st.magnify = shell::setting("ampliacao", "0") == "1";
+    st.curva_mac = shell::setting("dock_curva_mac", "0") == "1";
+    st.pulo_mac = shell::setting("dock_pulo_mac", "0") == "1";
     let oc = shell::setting("ocultar", "0");
     st.autohide = oc == "1" || oc == "inteligente";
-    st.desligado = oc == "desligado";
+    // System 1: o Mac de 1984 não tinha Dock (os discos ficam na mesa e o Finder abre por eles); system1_dock=1 devolve
+    st.desligado = oc == "desligado" || (liquid::system1_ajuste() && shell::setting("system1_dock", "0") != "1");
     st.smart = oc == "inteligente";
     st.barra_oculto = shell::setting("dock_barra_oculto", "1") == "1";
     st.tile = st.tile.clamp(16.0, 128.0);
@@ -4284,7 +4710,7 @@ pub fn start_bounce() {
     each(start_bounce_v);
 }
 fn start_bounce_v() {
-    if !d().icons.0.is_null() && animating() {
+    if !d().fullscreen && !d().icons.0.is_null() && animating() {
         ui::frame_clock(d().icons, WM_DOCKFRAME, true);
     }
 }
@@ -4315,6 +4741,9 @@ fn badges_changed_v() {
             }
         }
         d().last_badge.insert(a.id.clone(), n);
+    }
+    if d().fullscreen {
+        return;
     }
     if any_bounce {
         ui::frame_clock(d().icons, WM_DOCKFRAME, true);
@@ -4428,7 +4857,7 @@ unsafe fn create_windows(hi: HINSTANCE) -> bool {
             ui::acrylic(st.back, if ui::dark() { ACR_DARK } else { ACR_LIGHT });
         }
         st.tf_label = Some(ui::format(13.0, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER));
-        let dt: IDropTarget = DockDrop { programs: std::cell::Cell::new(false), pastas: std::cell::Cell::new(false), view: CUR.load(Ordering::Relaxed) }.into();
+        let dt: IDropTarget = DockDrop { programs: std::cell::Cell::new(false), pastas: std::cell::Cell::new(false), mola: std::cell::Cell::new((-1, 0)), view: CUR.load(Ordering::Relaxed) }.into();
         let _ = RegisterDragDrop(st.icons, &dt);
         std::mem::forget(dt);
         build_items();
@@ -4456,7 +4885,7 @@ fn sync_displays() {
             let _ = EnumDisplayMonitors(None, None, Some(cb), LPARAM(&mut mons as *mut _ as isize));
         }
         let principal = { let _g = UseView::new(0); dock_mon().0 as isize };
-        mons.retain(|&m| m != principal);
+        mons.retain(|&m| m != principal && shell::mirror_on(HMONITOR(m as _), "dock_omit"));
     }
     let mut mudou = false;
     // os que saíram (monitor desligado ou a opção desligada)
@@ -4650,9 +5079,18 @@ fn refresh_rebuilds_all_docks_after_an_app_disappears() {
 
 fn update_v() {
     build_items();
+    if d().pulo_mac && !d().icons.0.is_null() && apps::list().iter().any(|a| a.attention_at != 0.0) {
+        unsafe { SetTimer(d().icons, TIMER_ATENCAO, 250, None) };
+    }
     redraw_updated_v();
 }
 fn redraw_updated_v() {
+    if d().fullscreen {
+        if genio::compositor_running() {
+            ui::frame_clock(d().icons, WM_DOCKFRAME, true);
+        }
+        return;
+    }
     if anim::now() - d().last_frame >= 100.0 {
         d().last_frame = 0.0;
     }
@@ -4663,11 +5101,23 @@ fn redraw_updated_v() {
 }
 /// app em tela cheia na frente: some (as miniaturas das minimizadas também)
 /// PR #355: tela cheia no monitor `fm` (ou tela travada): some o Dock daquele monitor
-pub fn set_fullscreen_mon(locked: bool, fs: bool, fm: HMONITOR) {
-    each(|| set_fullscreen_v(locked || (fs && fm == dock_mon())));
+pub fn set_fullscreen_mon(locked: bool, cheios: &[HMONITOR]) {
+    each(|| set_fullscreen_v(locked || cheios.contains(&dock_mon())));
 }
 pub fn set_fullscreen(on: bool) {
     each(|| set_fullscreen_v(on));
+}
+/// Esvaziar Lixeira (menu da Lixeira no Dock e o do Finder): o alerta do Mac, e só depois a Lixeira é esvaziada, sem a
+/// confirmação do Windows
+pub fn esvaziar_lixeira() {
+    alertas::confirm(&tr("Tem certeza de que deseja apagar permanentemente os itens da Lixeira?"), &tr("Você não pode desfazer esta ação."), &tr("Esvaziar Lixeira"), Box::new(|| {
+        unsafe {
+            let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOSOUND);
+        }
+        shell::sound("empty_trash");
+        build_items();
+        paint();
+    }), "");
 }
 fn set_fullscreen_v(on: bool) {
     let st = d();
@@ -4675,8 +5125,20 @@ fn set_fullscreen_v(on: bool) {
         return;
     }
     st.fullscreen = on;
+    st.last_frame = 0.0;
     unsafe {
         if on {
+            // Stop only this monitor's clock. Display discovery must keep running.
+            ui::frame_clock(st.icons, WM_DOCKFRAME, genio::compositor_running());
+            for timer in [TIMER_HIDECHECK, TIMER_SAIDA, TIMER_NEVE] {
+                let _ = KillTimer(st.icons, timer);
+            }
+            if st.mouse_x >= 0.0 && !st.dragging {
+                st.mouse_x = -1.0;
+                st.hover = -1;
+                crate::neve::dock_solta();
+                crate::previa::solta();
+            }
             let _ = ShowWindow(st.icons, SW_HIDE);
             let _ = ShowWindow(st.back, SW_HIDE);
             if !st.thumb_wnd.0.is_null() {
@@ -4684,10 +5146,16 @@ fn set_fullscreen_v(on: bool) {
             }
             return;
         }
+        if crate::neve::dock_crescendo() {
+            SetTimer(st.icons, TIMER_NEVE, crate::neve::CRESCE_MS, None);
+        }
     }
+    // Recheck the edge and settle any interrupted animation at the monitor's normal cadence.
+    st.cover_at = 0;
     st.win = RECT::default();
     st.last_bg = rf(0.0, 0.0, 0.0, 0.0);
-    paint();
+    paint_v();
+    ui::frame_clock(st.icons, WM_DOCKFRAME, true);
 }
 pub fn apply_theme() {
     each(apply_theme_v); // PR #355: em todos os Docks
@@ -4873,6 +5341,9 @@ fn raise_layers(st: &D) {
 pub fn foto(tela: RECT, escala: f32, mouse_no_app: Option<usize>) {
     d().foto = Some((tela, escala));
     read_settings();
+    if d().desligado {
+        return; // Dock desligado (ou o System 1 sem Dock): a foto fica sem ele, como a tela
+    }
     if d().autohide && mouse_no_app.is_none() {
         d().reveal = 0.0; // ocultar ligado: a foto mostra o Dock escondido (e a barrinha da borda)
     }
@@ -4905,6 +5376,23 @@ fn label_of_an_app_index_outside_the_list_is_empty() {
 #[cfg(test)]
 mod dock_physics_tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_dock_ignores_a_frame_already_in_the_queue() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut view = new_d();
+        let _view = UseView::new(&mut view as *mut D as usize);
+        view.fullscreen = true;
+        view.autohide = true;
+        view.mag_amt = 0.5;
+        let before = view.reveal;
+        unsafe {
+            icons_proc_v(HWND::default(), WM_DOCKFRAME, WPARAM(0), LPARAM(0));
+        }
+        assert_eq!(view.last_frame, 0.0);
+        assert_eq!(view.reveal, before);
+        assert_eq!(view.mag_amt, 0.5);
+    }
 
     #[test]
     fn magnification_detects_overlap_above_the_glass() {
@@ -4978,20 +5466,20 @@ mod dock_physics_tests {
         let mut nudge = HashMap::new();
 
         let at_1800 = 1000.0 + 1800.0;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1800, true, &tail, &nudge));
-        let dy_1800 = bounce_offset_with(&app, at_1800, 54.0, true, &mut tail, &mut nudge);
+        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1800, true, false, &tail, &nudge));
+        let dy_1800 = bounce_offset_with(&app, at_1800, 54.0, true, false, &mut tail, &mut nudge);
         assert!(dy_1800 < -5.0, "expected mid-hop at 1800 ms, got {dy_1800}");
 
         let at_1855 = 1000.0 + 1855.0;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1855, true, &tail, &nudge));
-        let _ = bounce_offset_with(&app, at_1855, 54.0, true, &mut tail, &mut nudge);
+        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1855, true, false, &tail, &nudge));
+        let _ = bounce_offset_with(&app, at_1855, 54.0, true, false, &mut tail, &mut nudge);
 
         let at_1860 = 1000.0 + ATTENTION_BOUNCE_MS;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, &tail, &nudge));
-        let dy_1860 = bounce_offset_with(&app, at_1860, 54.0, true, &mut tail, &mut nudge);
+        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
+        let dy_1860 = bounce_offset_with(&app, at_1860, 54.0, true, false, &mut tail, &mut nudge);
         assert_eq!(dy_1860, 0.0);
         app.attention_at = 0.0;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, &tail, &nudge));
+        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
     }
 
     #[test]
@@ -5001,18 +5489,18 @@ mod dock_physics_tests {
         let mut nudge = HashMap::new();
 
         let peak = 500.0 + HOP_MS * 0.5;
-        let dy_peak = bounce_offset_with(&app, peak, 54.0, true, &mut tail, &mut nudge);
+        let dy_peak = bounce_offset_with(&app, peak, 54.0, true, false, &mut tail, &mut nudge);
         assert!((dy_peak + 27.0).abs() < 1e-4);
 
         app.launched_at = 0.0;
         let falling = 500.0 + HOP_MS * 0.75;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, &tail, &mut nudge));
-        let dy_fall = bounce_offset_with(&app, falling, 54.0, true, &mut tail, &mut nudge);
+        assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &mut nudge));
+        let dy_fall = bounce_offset_with(&app, falling, 54.0, true, false, &mut tail, &mut nudge);
         assert!(dy_fall < -10.0 && dy_fall > dy_peak);
 
         let landed = 500.0 + HOP_MS;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, &tail, &nudge));
-        assert_eq!(bounce_offset_with(&app, landed, 54.0, true, &mut tail, &mut nudge), 0.0);
+        assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge));
+        assert_eq!(bounce_offset_with(&app, landed, 54.0, true, false, &mut tail, &mut nudge), 0.0);
         assert!(tail.is_empty());
     }
 
@@ -5045,5 +5533,88 @@ mod dock_physics_tests {
         assert!(!st.bmps.contains_key("proprio:app:changed"));
         assert!(st.custom_icon.contains_key("app:keep"));
         assert!(!st.custom_icon.contains_key("app:changed"));
+    }
+
+    #[test]
+    fn eh_dock_recognizes_primary_and_secondary_dock_windows() {
+        let _trava = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_primary = primary().icons;
+        let prev_extra = EXTRA.get().len();
+        let h_prim = HWND(0x1111 as *mut c_void);
+        let h_sec = HWND(0x2222 as *mut c_void);
+        let h_sec_back = HWND(0x2223 as *mut c_void);
+        let h_other = HWND(0x3333 as *mut c_void);
+        primary().icons = h_prim;
+        let mut sec = new_d();
+        sec.icons = h_sec;
+        sec.back = h_sec_back;
+        EXTRA.get().push(Box::new(sec));
+
+        assert!(eh_dock(h_prim));
+        assert!(eh_dock(h_sec));
+        assert!(eh_dock(h_sec_back));
+        assert!(!eh_dock(h_other));
+        assert!(!eh_dock(HWND::default()));
+
+        EXTRA.get().truncate(prev_extra);
+        primary().icons = prev_primary;
+    }
+}
+
+#[cfg(test)]
+mod mola_tests {
+    use super::*;
+    #[test]
+    fn opens_once_after_holding_still() {
+        let (a, s) = mola_passo((-1, 0), 3, 1000);
+        assert!(!a);
+        let (a, s) = mola_passo(s, 3, 1000 + MOLA_MS - 1);
+        assert!(!a);
+        let (a, s) = mola_passo(s, 3, 1000 + MOLA_MS);
+        assert!(a);
+        let (a, s) = mola_passo(s, 3, 9000);
+        assert!(!a, "once per hover");
+        // outro app recomeça a contagem; sair também
+        let (a, s) = mola_passo(s, 4, 9100);
+        assert!(!a);
+        assert!(mola_passo(s, 4, 9100 + MOLA_MS).0);
+        assert_eq!(mola_passo(s, -1, 9200), (false, (-1, 0)));
+    }
+    #[test]
+    fn survives_tick_count_wrap() {
+        let (_, s) = mola_passo((-1, 0), 1, u32::MAX - 100);
+        assert!(!mola_passo(s, 1, 50).0);
+        assert!(mola_passo(s, 1, MOLA_MS).0);
+    }
+}
+
+#[cfg(test)]
+mod dock_apple_curves_tests {
+    use super::*;
+
+    #[test]
+    fn mag_falloff_curve_matches_classic_and_mac_shapes() {
+        assert!((mag_falloff_curve(0.0, 3.0, false) - 1.0).abs() < 1e-6);
+        assert!((mag_falloff_curve(0.0, 3.0, true) - 1.0).abs() < 1e-6);
+        assert_eq!(mag_falloff_curve(3.0, 3.0, false), 0.0);
+        assert_eq!(mag_falloff_curve(4.0, 3.0, true), 0.0);
+
+        let mid_classic = mag_falloff_curve(1.5, 3.0, false);
+        let mid_mac = mag_falloff_curve(1.5, 3.0, true);
+        assert!((mid_classic - 0.5).abs() < 1e-6);
+        assert!((mid_mac - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pulo_mac_fase_schedules_initial_burst_pause_and_minute_repeats() {
+        assert_eq!(pulo_mac_fase(-1.0), None);
+        assert_eq!(pulo_mac_fase(0.0), Some(0.0));
+        assert_eq!(pulo_mac_fase(59_000.0), Some(59_000.0));
+        assert_eq!(pulo_mac_fase(61_000.0), None);
+        assert_eq!(pulo_mac_fase(119_999.0), None);
+        assert_eq!(pulo_mac_fase(120_000.0), Some(0.0));
+        assert_eq!(pulo_mac_fase(122_000.0), Some(2_000.0));
+        assert_eq!(pulo_mac_fase(124_000.0), None);
+        assert_eq!(pulo_mac_fase(180_500.0), Some(500.0));
     }
 }

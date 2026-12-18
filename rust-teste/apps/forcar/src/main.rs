@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use comum::app2d::{self, *};
 use comum::windows::core::*;
@@ -29,6 +31,8 @@ struct AppP {
     path: String,
     hung: bool,
     mem: u64,
+    /// A WacOS app, named on the UI thread because translations are not thread-safe.
+    ours: bool,
 }
 struct Pal {
     bg: Cor,
@@ -91,8 +95,13 @@ fn btn_h() -> f32 {
     }
 }
 
+fn is_ours(exe: &str) -> bool {
+    OURS.iter().any(|t| t.0 == exe)
+}
 fn our_name(exe: &str) -> String {
-    const T: [(&str, &str, &str); 21] = [
+    OURS.iter().find(|t| t.0 == exe).map(|t| tr_pick(t.1, t.2)).unwrap_or_default()
+}
+const OURS: [(&str, &str, &str); 21] = [
         ("wacosfinder.exe", "Finder", "Finder"),
         ("wacossettings.exe", "Ajustes do Sistema", "System Settings"),
         ("wacosactivitymonitor.exe", "Monitor de Atividade", "Activity Monitor"),
@@ -115,7 +124,22 @@ fn our_name(exe: &str) -> String {
         ("wacosmusic.exe", "Música", "Music"),
         ("wacosquicktime.exe", "QuickTime Player", "QuickTime Player"),
     ];
-    T.iter().find(|t| t.0 == exe).map(|t| tr_pick(t.1, t.2)).unwrap_or_default()
+/// File description name per executable path. Reading version resources hits
+/// the disk, so each path is read once per run instead of on every refresh.
+fn described_name(path: &str) -> String {
+    static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    if let Some(n) = NAMES.lock().unwrap().get_or_insert_with(HashMap::new).get(path) {
+        return n.clone();
+    }
+    let d = describe(path);
+    let n = comum::util::nome_chromium(path, &d).unwrap_or(d); // o Helium e outros Chromium não viram "Chrome"
+    let mut names = NAMES.lock().unwrap();
+    let names = names.get_or_insert_with(HashMap::new);
+    if names.len() >= 512 {
+        names.clear();
+    }
+    names.insert(path.to_string(), n.clone());
+    n
 }
 fn describe(path: &str) -> String {
     unsafe {
@@ -224,14 +248,11 @@ extern "system" fn on_win(h: HWND, l: LPARAM) -> BOOL {
         if ap.pid == 0 {
             ap.pid = pid;
             ap.path = path.clone();
-            ap.name = our_name(&exe);
-            if ap.name.is_empty() {
-                ap.name = {
-                    let d = describe(&path);
-                    comum::util::nome_chromium(&path, &d).unwrap_or(d) // o Helium e outros Chromium não viram "Chrome"
-                };
+            ap.ours = is_ours(&exe);
+            if !ap.ours {
+                ap.name = described_name(&path);
             }
-            if ap.name.contains('.') && !ap.name.contains(' ') {
+            if !ap.ours && ap.name.contains('.') && !ap.name.contains(' ') {
                 let mut t = [0u16; 128];
                 GetWindowTextW(h, &mut t);
                 let s = from_w(&t);
@@ -239,7 +260,7 @@ extern "system" fn on_win(h: HWND, l: LPARAM) -> BOOL {
                     ap.name = s;
                 }
             }
-            if ap.name.is_empty() {
+            if !ap.ours && ap.name.is_empty() {
                 let n = path.rsplit('\\').next().unwrap_or("");
                 ap.name = n.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(n.to_string());
             }
@@ -250,24 +271,26 @@ extern "system" fn on_win(h: HWND, l: LPARAM) -> BOOL {
         TRUE
     }
 }
-fn refresh() {
+/// Window and process listing. Runs on the UI thread at startup, on a mode
+/// change and after a kill, and on a worker thread for the periodic refresh.
+fn collect(memory: bool) -> Vec<AppP> {
     let mut f = Found { apps: HashMap::new(), me: std::process::id() };
     unsafe {
         let _ = EnumWindows(Some(on_win), LPARAM(&mut f as *mut _ as isize));
     }
-    let mut parent: HashMap<u32, u32> = HashMap::new();
-    unsafe {
-        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-            let mut ok = Process32FirstW(snap, &mut pe).is_ok();
-            while ok {
-                parent.insert(pe.th32ProcessID, pe.th32ParentProcessID);
-                ok = Process32NextW(snap, &mut pe).is_ok();
+    if memory {
+        let mut parent: HashMap<u32, u32> = HashMap::new();
+        unsafe {
+            if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+                let mut ok = Process32FirstW(snap, &mut pe).is_ok();
+                while ok {
+                    parent.insert(pe.th32ProcessID, pe.th32ParentProcessID);
+                    ok = Process32NextW(snap, &mut pe).is_ok();
+                }
+                let _ = CloseHandle(snap);
             }
-            let _ = CloseHandle(snap);
         }
-    }
-    if a().memory {
         for &pid in parent.keys() {
             let mut cur = pid;
             for _ in 0..6 {
@@ -285,7 +308,16 @@ fn refresh() {
             }
         }
     }
-    let mut v: Vec<AppP> = f.apps.into_values().collect();
+    f.apps.into_values().collect()
+}
+fn refresh() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+    apply(collect(a().memory));
+}
+fn apply(mut v: Vec<AppP>) {
+    for ap in v.iter_mut().filter(|ap| ap.ours) {
+        ap.name = our_name(&exe_of(&ap.path));
+    }
     if a().memory {
         v.sort_by(|x, y| y.mem.cmp(&x.mem));
     } else {
@@ -296,6 +328,38 @@ fn refresh() {
     }
     a().apps = v;
     invalidate();
+}
+const WM_LISTED: u32 = WM_APP + 1;
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+static LISTING: AtomicBool = AtomicBool::new(false);
+static LISTED: Mutex<Option<(u32, bool, Vec<AppP>)>> = Mutex::new(None);
+
+/// Periodic refresh off the UI thread: at most one listing runs at a time, and
+/// a result is dropped if a synchronous refresh or a mode change came after it.
+fn refresh_in_background(h: HWND) {
+    if LISTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (generation, memory, hwnd) = (GENERATION.load(Ordering::Acquire), a().memory, h.0 as isize);
+    let spawned = std::thread::Builder::new().name("forcequit-list".into()).spawn(move || {
+        let v = collect(memory);
+        *LISTED.lock().unwrap() = Some((generation, memory, v));
+        if unsafe { PostMessageW(HWND(hwnd as *mut _), WM_LISTED, WPARAM(0), LPARAM(0)) }.is_err() {
+            LISTING.store(false, Ordering::Release);
+        }
+    });
+    if spawned.is_err() {
+        LISTING.store(false, Ordering::Release);
+    }
+}
+fn take_listed() {
+    let listed = LISTED.lock().unwrap().take();
+    LISTING.store(false, Ordering::Release);
+    if let Some((generation, memory, v)) = listed {
+        if generation == GENERATION.load(Ordering::Acquire) && memory == a().memory && a().sheet == 0 {
+            apply(v);
+        }
+    }
 }
 fn icon(path: &str) -> Option<ID2D1Bitmap> {
     let rid = app2d::rt().as_raw() as usize;
@@ -345,15 +409,13 @@ fn layout() -> Layout {
     Layout { head, list, note, btn, sheet, s_cancel, s_ok }
 }
 fn button(r: RectF, label: &str, primary: bool, enabled: bool, hover: bool, p: &Pal) {
-    let h2 = (r.bottom - r.top) / 2.0;
-    let rad = if gg() || h2 < 7.0 { h2 } else { 6.0 };
-    if primary && enabled {
-        fill(r, if hover { rgb(20, 120, 245, 1.0) } else { rgb(0, 122, 255, 1.0) }, rad);
-    } else {
-        fill(r, p.btn, rad);
-        stroke_rect(rf(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), p.border, rad, 1.0);
+    use comum::kit::{Botao, Papel};
+    let papel = if primary && enabled { Papel::Principal } else { Papel::Cores { fundo: p.btn, texto: if enabled { p.btn_text } else { p.text2 } } };
+    let mut b = Botao::novo(r, label, papel).hover(hover);
+    if !(primary && enabled) {
+        b = b.borda(p.border);
     }
-    text(label, tf("btn"), r, if primary && enabled { rgb(255, 255, 255, 1.0) } else if enabled { p.btn_text } else { p.text2 });
+    b.desenhar();
 }
 fn visible() -> i32 {
     let l = layout();
@@ -531,10 +593,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_DPICHANGED => on_dpi(w_, l),
             WM_SETTINGCHANGE => invalidate(),
             WM_TIMER => {
-                if a().sheet == 0 {
-                    refresh();
+                if a().sheet == 0 && !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() {
+                    refresh_in_background(h);
                 }
             }
+            WM_LISTED => take_listed(),
             WM_MOUSEMOVE => {
                 let k = hit_test(get_x_lparam(l) as f32 / s_, get_y_lparam(l) as f32 / s_);
                 let hv = if k < -1 { k } else { -1 };
@@ -669,4 +732,18 @@ fn main() {
         }
     }
     std::process::exit(run());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_runs_off_the_ui_thread_and_leaves_wacos_names_to_it() {
+        let me = std::process::id();
+        let v = std::thread::spawn(|| collect(false)).join().unwrap();
+        assert!(v.iter().all(|ap| ap.pid != me && !ap.path.is_empty()));
+        assert!(v.iter().filter(|ap| ap.ours).all(|ap| ap.name.is_empty()));
+        assert!(is_ours("wacosnotes.exe") && !is_ours("notepad.exe"));
+    }
 }

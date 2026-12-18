@@ -1,7 +1,7 @@
-# Teste de porte do WacOS para Rust. NÃO entra nas builds publicadas (build.cmd e tools\publicar.ps1 não sabem
-# desta pasta). Duas crates:
-#   barra   -> a barra de menus desenhada com Direct2D/DirectWrite, lendo %APPDATA%\Shell\ajustes.txt
-#   gancho  -> a carregadora WacOSGancho.dll (src\janelas\gancho.cpp) reescrita sem a biblioteca padrão (no_std)
+# O WacOS em Rust (a única edição desde que o C++ saiu do repositório; a história do C++ fica na tag cpp-final).
+# build-rust.ps1 compila tudo e monta o pacote. Entre as crates:
+#   shell, janelas, dialogo, apps/* -> os programas e as DLLs que entram nos apps dos outros
+#   gancho -> a carregadora WacOSGancho.dll / WacOSGancho32.dll do gancho do Windows (no_std, sem CRT, determinística)
 [workspace]
 resolver = "2"
 members = ["barra", "gancho", "comum", "shell", "dialogo", "janelas", "ferramentas", "apps/*"]

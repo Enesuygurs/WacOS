@@ -13,6 +13,9 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                 let Some(i) = inf else { return DefWindowProcW(h, m, w_, l) };
                 let r = bar_rect(i);
                 let p = POINT { x: pt_l.x - r.left, y: pt_l.y - r.top };
+                if barra_integrada(i) {
+                    return if hit_light(i, p) >= 0 { LRESULT(HTCLIENT as isize) } else { LRESULT(HTTRANSPARENT as isize) };
+                }
                 let sc = scale(i.owner);
                 if i.custom {
                     // só as duas faixas pintadas; o resto deixa o clique passar para a barra do app (abas, arrastar)
@@ -170,6 +173,15 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                         }
                         diag_barra(i);
                     } else {
+                        // idem no relógio: a filha dos botões do WinUI pode aparecer depois do attach
+                        if class_name(i.owner) == "WinUIDesktopWin32WindowClass" && botoes_winui(i.owner, true) {
+                            i.n_regiao += 1;
+                        }
+                        // o WinUI repõe região e preferência de canto a qualquer momento: sem recorte e com o
+                        // arredondamento do DWM de volta (apply_region só mexe se a região tiver voltado)
+                        if winui_caption_child(i.owner) {
+                            apply_region(i);
+                        }
                         sample_caption(i);
                     }
                     update_shadow(i);
@@ -218,8 +230,9 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                             paint(i);
                         }
                     }
+                    let saiu_do_grupo = i.sobre != 0 && alvo == 0;
                     if alvo != i.sobre {
-                        if i.sobre != 0 && alvo == 0 {
+                        if saiu_do_grupo {
                             sai_do_grupo(i);
                         }
                         i.sobre = alvo;
@@ -241,9 +254,13 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                     let sc_ = scale(i.owner);
                     // o lado dos botões é o do ajuste (semaforos_direita), na barra padrão e na unificada
                     let direita = lights_right(i);
-                    let luzes = alvo == 0
-                        && if direita { (bar_rect(i).right - bar_rect(i).left - p.x) as f32 / sc_ < patch_l(i) } else { (p.x as f32 / sc_) < patch_l(i) };
+                    let luzes = if barra_integrada(i) { hit_light(i, p) >= 0 } else { alvo == 0
+                        && if direita { (bar_rect(i).right - bar_rect(i).left - p.x) as f32 / sc_ < patch_l(i) } else { (p.x as f32 / sc_) < patch_l(i) } };
                     if luzes != i.hover_lights {
+                        // O Chrome mantém a dica do botão Voltar ao entrar na faixa filha.
+                        if luzes && i.coluna_pt != 0 && !saiu_do_grupo {
+                            sai_do_grupo(i);
+                        }
                         i.hover_lights = luzes;
                         paint(i);
                     }
@@ -468,7 +485,11 @@ pub fn apply_colors(i: &mut Info) {
         i.dark = dk != 0;
         return;
     }
-    let mut cap = i.cap;
+    let mut cap = if let Some(bg) = controles::styled_bg(i.owner) {
+        bg
+    } else {
+        i.cap
+    };
     if cap == CLR_INVALID {
         i.dark = dark();
         cap = if i.dark { rgb(0x2D, 0x2D, 0x2F) } else { rgb(0xE9, 0xE9, 0xEA) };
@@ -632,11 +653,27 @@ fn mais_comum(v: &[u32]) -> Option<u32> {
     }
     best.map(|b| b.0)
 }
-/// os dois pontos onde a cor da barra é lida (à esquerda depois dos botões do Mac e à direita antes da faixa) estão à
-/// mostra? A janela da frente está sempre
+// Na coluna recolhida, à direita do verde ficam as ferramentas ou o painel
+// expandido. A margem abaixo da faixa (até 48 pt) pertence sempre à coluna.
+fn ponto_coluna(sc: f32) -> POINT {
+    POINT { x: (6.0 * sc).round() as i32, y: (52.0 * sc).round() as i32 }
+}
+
+fn cor_coluna(at: &dyn Fn(i32, i32) -> u32, x0: i32, y0: i32, w: i32, h: i32, sc: f32) -> Option<u32> {
+    let p = ponto_coluna(sc);
+    let (x, y) = (x0 + p.x, y0 + p.y);
+    if x < 1 || y < 1 || x + 1 >= w || y + 1 >= h {
+        return None;
+    }
+    let amostra: [u32; 9] = std::array::from_fn(|k| at(x + (k % 3) as i32 - 1, y + (k / 3) as i32 - 1));
+    let cor = mais_comum(&amostra)?;
+    (cor != 0 && amostra.iter().filter(|&&c| perto(c, cor)).count() >= 5).then_some(cor)
+}
+
+/// A janela da frente também pode ter o menu verde sobre a coluna.
 pub fn pontos_a_mostra(i: &Info) -> (bool, bool) {
     unsafe {
-        if GetForegroundWindow() == i.owner {
+        if i.coluna_pt == 0 && GetForegroundWindow() == i.owner {
             return (true, true);
         }
         let f = frame_rect(i.owner);
@@ -647,7 +684,12 @@ pub fn pontos_a_mostra(i: &Info) -> (bool, bool) {
             root == i.owner || root == i.overlay
         };
         (
-            mostra(POINT { x: f.left + ((patch_left(i) + 12.0) * sc) as i32, y: f.top + (5.0 * sc) as i32 }),
+            if i.coluna_pt != 0 {
+                let p = ponto_coluna(sc);
+                mostra(POINT { x: f.left + p.x, y: f.top + p.y })
+            } else {
+                mostra(POINT { x: f.left + ((patch_left(i) + 12.0) * sc) as i32, y: f.top + (5.0 * sc) as i32 })
+            },
             mostra(POINT { x: f.right - ((patch_r(i) + 12.0) * sc) as i32, y: f.top + (5.0 * sc) as i32 }),
         )
     }
@@ -737,7 +779,7 @@ pub fn sample_bar(i: &mut Info) {
         // verdade é o escuro em volta do ˅ e da aba (161616 na janela real do Edge, 14/12/2026). Ele aparece na
         // linha do topo (2 pt), acima dos cartões das abas e do ˅, logo depois da faixa da esquerda. As duas
         // faixas e o vazio pintado levam essa cor
-        let fundo_linha = if gancho_vivo() && !i.vert {
+        let fundo_linha = if gancho_vivo() && !i.vert && i.coluna_pt == 0 {
             let yy2 = (2.0 * sc) as i32;
             let a = ((patch_left(i) * sc) as i32 + 1).max(0);
             let v: Vec<u32> = (a..w_.min(a + (40.0 * sc) as i32)).map(|x| at(x, yy2)).filter(|&c| c != 0).collect();
@@ -752,7 +794,9 @@ pub fn sample_bar(i: &mut Info) {
         // ferramentas (medido no Chrome 159, 14/12/2026: barra lateral 2B2B2B, ferramentas 3C3C3C na janela
         // inativa; com tema, 1E2C34 contra 2B3E49). A cor dela é a mais comum da linha do topo dentro da barra
         // lateral, depois da faixa dos botões
-        let fundo_lateral = if i.vert && i.vert_x > lx + (24.0 * sc) as i32 {
+        let fundo_lateral = if i.coluna_pt != 0 {
+            cor_coluna(&at, 0, 0, w_, h, sc)
+        } else if i.vert && i.vert_x > lx + (24.0 * sc) as i32 {
             let v: Vec<u32> = (lx.max(0)..w_.min(i.vert_x - 4)).step_by(2).map(|x| at(x, y0)).filter(|&c| c != 0).collect();
             mais_comum(&v)
         } else {
@@ -817,11 +861,14 @@ pub fn sample_bar(i: &mut Info) {
         if !i.sem_botoes_dir && i.bar_glyph != 0 {
             bar_h = i.bar_glyph; // a medida pelos botões do app vale mais (medir_barra)
         }
-        let lc = if ver_esq { bgr_to_cor(left) } else { i.left_color };
-        let rc = if ver_dir { bgr_to_cor(right) } else { i.right_color };
+        // (Discord novo: as cores vêm da foto do app, em medir_desenho. A tela pegava o que outro programa desenha por cima,
+        // e a cor errada ficava lembrada)
+        let ver_esq = ver_esq && (i.coluna_pt == 0 || fundo_lateral.is_some());
+        let lc = if ver_esq && !i.phoenix { bgr_to_cor(left) } else { i.left_color };
+        let rc = if ver_dir && !i.phoenix { bgr_to_cor(right) } else { i.right_color };
         // a cor deste estado, já assentada (250 ms depois de ativar/desativar o app repintou), fica lembrada
         let assentada = i.ativou_at == 0 || tick().wrapping_sub(i.ativou_at) > 250;
-        if ver_esq && ver_dir && assentada {
+        if ver_esq && ver_dir && assentada && !i.phoenix {
             let k = i.active as usize;
             if !i.cores_ok[k] || i.cores_mem[k] != (lc, rc) {
                 i.cores_mem[k] = (lc, rc);

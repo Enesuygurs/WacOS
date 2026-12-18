@@ -986,7 +986,7 @@ fn px_timer_inicia(secs: u32) {
     px_recente_add(secs);
     timer_start(secs as f64 / 60.0);
 }
-fn dur_txt(secs: u32) -> String {
+pub(crate) fn dur_txt(secs: u32) -> String {
     let (h, m, s_) = (secs / 3600, secs / 60 % 60, secs % 60);
     let mut v = Vec::new();
     if h > 0 {
@@ -1027,10 +1027,24 @@ fn px_gira(col_: usize, d: i32) {
 }
 unsafe fn botao_redondo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, r: f32, fundo: Cor, txt: &str, cor_txt: Cor, id: HitId) {
     let q = hq(id, 0);
-    let k = if apertado(id, 0) { 0.92 } else { 1.0 + 0.04 * q };
+    let mut k = if apertado(id, 0) { 0.92 } else { 1.0 + 0.04 * q };
+    let mut c = c;
+    let mut luz = 0.0;
+    // "Animações líquidas": o botão da Ilha responde como o Button do rust-glass sobre vidro: incha, estica para o dedo
+    // e acende (em vez de encolher)
+    let rt_: ID2D1RenderTarget = dc.cast().unwrap();
+    if let Some((g, l)) = comum::kit::aperto_em_vidro(&rt_, rf(c.x - r, c.y - r, c.x + r, c.y + r)) {
+        k = ((g.right - g.left) / (2.0 * r)).max(0.5);
+        c = pt((g.left + g.right) / 2.0, (g.top + g.bottom) / 2.0);
+        luz = l;
+    }
     let rr = r * k;
     br.SetColor(&tinta(&fundo));
     dc.FillEllipse(&ell(c, rr, rr), br);
+    if luz > 0.003 {
+        br.SetColor(&tinta(&col(1.0, 1.0, 1.0, luz)));
+        dc.FillEllipse(&ell(c, rr, rr), br);
+    }
     br.SetColor(&tinta(&alfa(fundo, (fundo.a * 1.6).min(1.0))));
     dc.DrawEllipse(&ell(c, rr - 3.0, rr - 3.0), br, 1.4, None);
     text(dc, br, txt, &fonte_n(12.5 * k, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER), rf(c.x - rr, c.y - 10.0, c.x + rr, c.y + 10.0), cor_txt);

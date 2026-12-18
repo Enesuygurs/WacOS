@@ -9,7 +9,7 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT};
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -515,7 +515,7 @@ fn pintar() {
     // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
     // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
     // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
-    let mo = anim::panel_in(anim::now() - st.aberto_em);
+    let mo = anim::painel_barra(anim::now() - st.aberto_em);
     let Some(dc) = ui::gpu_begin(&mut st.g.s, wpx, hpx, k) else { return };
     unsafe { pintar_em(&dc, mo.fade) };
     ui::gpu_end(&mut st.g.s);
@@ -555,6 +555,11 @@ fn fechar() {
     }
     ui::frame_clock(st.g.wnd, WM_IA_QUADRO, false);
     som::glass_hide(&st.g);
+    // apaga a imagem velha enquanto a janela está escondida, como no painel do Wi-Fi: ela guardava o painel inteiro e o
+    // vidro com opacidade total, e o DWM podia mostrá-los por um quadro na próxima abertura (o painel "abre, fecha e abre
+    // de novo")
+    ui::gpu_limpa(&mut st.g.s);
+    crate::backdrop::fade(st.g.back, 0.0, 1.0, 0.0, 0.0);
     st.resumo = None;
     menubar::redesenhar(); // o destaque do item sai
 }
@@ -573,7 +578,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_IA_QUADRO => {
             ui::frame_ack(h, WM_IA_QUADRO);
             pintar();
-            if anim::panel_in(anim::now() - st.aberto_em).done {
+            if anim::painel_barra(anim::now() - st.aberto_em).done {
                 ui::frame_clock(h, WM_IA_QUADRO, false);
             }
             LRESULT(0)
@@ -656,9 +661,9 @@ pub fn toggle(icone: RECT) {
     st.sobre_link = false;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTONEAREST), &mut mi);
     }
-    let k = ui::scale(menubar::hwnd());
+    let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((LARGURA * k).round() as i32, (st.altura * k).round() as i32);
     let x = icone.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
     let mut y = icone.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;

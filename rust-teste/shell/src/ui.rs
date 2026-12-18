@@ -8,8 +8,9 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -58,7 +59,8 @@ pub fn init() -> bool {
         return false;
     }
     // issue #283: no tema Mac OS X (Leopard) todo o texto é em Lucida (a Lucida Sans Unicode do Windows), não a SF
-    let primeira = if comum::semaforo::leopard() { "Lucida Sans Unicode" } else { "SF Pro Text" };
+    // System 1: a fonte de traço reto do tema (comum::tema::FONTE_SYSTEM1) em todo o texto do Shell
+    let primeira = if comum::semaforo::system1() { comum::tema::FONTE_SYSTEM1 } else if comum::semaforo::leopard() { "Lucida Sans Unicode" } else { "SF Pro Text" };
     *FAMILY.get() = [primeira, "SF Pro Text", "Inter", "Segoe UI Variable Text", "Segoe UI"].iter().find(|f| has_family(f)).unwrap_or(&"Segoe UI").to_string();
     *ICON_FAMILY.get() = if has_family("Segoe Fluent Icons") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" }.into();
     log!("fonte: {}, ícones: {}", family(), icon_family());
@@ -124,6 +126,9 @@ fn tema_do_windows_escuro() -> bool {
 }
 /// ajuste "tema": auto (segue o Windows), claro ou escuro
 pub fn dark() -> bool {
+    if crate::liquid::system1() {
+        return false; // System 1: 1 bit, preto no branco (o Mac de 1984 não tinha modo escuro)
+    }
     match shell::setting("tema", "auto").as_str() {
         "claro" => false,
         "escuro" => true,
@@ -136,6 +141,21 @@ pub fn scale(h: HWND) -> f32 {
     }
     unsafe { GetDpiForWindow(h) as f32 / 96.0 }
 }
+/// Retângulo do monitor sob o cursor, em pixels do desktop virtual.
+pub(crate) fn cursor_monitor_rect() -> RECT {
+    unsafe {
+        let mut pt = POINT::default();
+        let monitor = if GetCursorPos(&mut pt).is_ok() {
+            MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
+        };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        info.rcMonitor
+    }
+}
+
 /// a escala de um monitor. Um painel que vai abrir em outro monitor mede o tamanho por ela: a da janela ainda é a do
 /// monitor antigo (Discord: no monitor de 200 % o Spotlight e os alertas abriam cortados na 1ª vez)
 pub fn scale_mon(hm: HMONITOR) -> f32 {
@@ -258,6 +278,10 @@ pub fn end(s: &mut Surface, layered: bool, pos: POINT) {
         if rt.EndDraw(None, None).is_err() {
             s.rt = None;
             return;
+        }
+        if comum::semaforo::system1() && !s.bits.is_null() {
+            // System 1: a superfície em 1 bit antes de ir para a tela
+            comum::tema::limiar_1bit(std::slice::from_raw_parts_mut(s.bits as *mut u8, (s.w.max(0) * s.h.max(0) * 4) as usize), s.w.max(1) as usize);
         }
         if layered {
             let sz = SIZE { cx: s.w, cy: s.h };
@@ -411,6 +435,8 @@ pub struct GpuSurface {
     /// quadros seguidos desta superfície em erro: o contador geral zera quando OUTRA superfície desenha, e uma que
     /// ficou presa a um recurso do dispositivo morto nunca chegaria aos 30 do abort
     pub falhas: u32,
+    /// System 1: o alvo de verdade enquanto o quadro é desenhado à parte (comum::tema::um_bit_comeca)
+    pub alvo_1bit: Option<ID2D1Image>,
 }
 unsafe fn bind_back(s: &mut GpuSurface, dc: &ID2D1DeviceContext) {
     let Some(sw) = &s.swap else { return };
@@ -489,6 +515,7 @@ pub fn gpu_begin(s: &mut GpuSurface, w: i32, h: i32, scale: f32) -> Option<ID2D1
         g.dc.BeginDraw();
         g.dc.SetTransform(&mat::ident());
         g.dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        s.alvo_1bit = comum::tema::um_bit_comeca(&g.dc);
         Some(g.dc.clone())
     }
 }
@@ -505,6 +532,9 @@ pub fn gpu_end_sujo(s: &mut GpuSurface, sujo: Option<RECT>) {
     }
     unsafe {
         let Some(g) = GPU.get().as_ref() else { return };
+        if let Some(v) = s.alvo_1bit.take() {
+            comum::tema::um_bit_termina(&g.dc, v);
+        }
         // a mesma contagem do gpu_end: sem ela, a Ilha (a única que usa este caminho) ficava em erro para sempre
         // depois de uma queda do dispositivo, sem recriar nem cair no abort
         let caiu = conta_end_draw(s, g.dc.EndDraw(None, None));
@@ -576,6 +606,9 @@ pub fn gpu_end(s: &mut GpuSurface) {
             return;
         }
         let Some(g) = GPU.get().as_ref() else { return };
+        if let Some(v) = s.alvo_1bit.take() {
+            comum::tema::um_bit_termina(&g.dc, v);
+        }
         let caiu = conta_end_draw(s, g.dc.EndDraw(None, None));
         if let Some(sw) = &s.swap {
             let hr = sw.Present(0, DXGI_PRESENT(0));
@@ -670,6 +703,54 @@ pub mod diag {
         let _ = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pm as *mut _ as *mut PROCESS_MEMORY_COUNTERS, std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
         (gpu_uso_mb().unwrap_or(0.0), pm.PrivateUsage as f64 / 1048576.0)
     }
+    // Once per diagnostic report, never per frame. Keep only a five-minute baseline.
+    #[derive(Default)]
+    struct ResourceTrend {
+        baseline: Option<[i64; 4]>,
+        intervals: u32,
+    }
+    impl ResourceTrend {
+        fn sample(&mut self, current: [i64; 4]) -> Option<[i64; 4]> {
+            let base = self.baseline.get_or_insert(current);
+            self.intervals += 1;
+            if self.intervals <= 30 {
+                return None;
+            }
+            let delta = std::array::from_fn(|i| current[i] - base[i]);
+            *base = current;
+            self.intervals = 1;
+            Some(delta)
+        }
+    }
+    #[test]
+    fn resources_report_net_change_and_roll_over() {
+        let mut trend = ResourceTrend::default();
+        for i in 0..=60 {
+            let d = trend.sample([200 + i, 500 - i, 30, 10 + i * 2]);
+            assert_eq!(d, if i == 30 || i == 60 { Some([30, -30, 0, 60]) } else { None });
+        }
+    }
+
+    fn report_resources(private_mb: f64) {
+        use comum::windows::Win32::System::Threading::*;
+        static TREND: Global<ResourceTrend> = Global::new(ResourceTrend { baseline: None, intervals: 0 });
+        let mut handles = 0;
+        let (gdi, user) = unsafe {
+            let process = GetCurrentProcess();
+            if GetProcessHandleCount(process, &mut handles).is_err() {
+                return;
+            }
+            (GetGuiResources(process, GR_GDIOBJECTS), GetGuiResources(process, GR_USEROBJECTS))
+        };
+        if private_mb <= 0.0 || gdi == 0 || user == 0 {
+            return;
+        }
+        let now = [private_mb.round() as i64, handles as i64, gdi as i64, user as i64];
+        if let Some([mb, h, g, u]) = TREND.get().sample(now) {
+            log!("diag recursos: privada {} MB ({mb:+}), handles {handles} ({h:+}), GDI {gdi} ({g:+}), USER {user} ({u:+}) em 30 intervalos", now[0]);
+        }
+    }
+
     struct D {
         ultimo: Option<(f64, f64)>,
         antes: Option<(f64, f64)>,
@@ -725,6 +806,7 @@ pub mod diag {
         v.retain(|(_, x)| x.0.abs() >= 0.5 || x.1.abs() >= 0.5);
         v.sort_by(|a, b| (b.1 .0.abs() + b.1 .1.abs()).total_cmp(&(a.1 .0.abs() + a.1 .1.abs())));
         let m = medir();
+        report_resources(m.1);
         let t: Vec<String> = v.iter().take(8).map(|(k, x)| format!("{k}: vídeo {:+.1} privada {:+.1} ({} quadros)", x.0, x.1, x.2)).collect();
         log!("diag memória: vídeo {:.0} MB, privada {:.0} MB; 10 s: {}", m.0, m.1, if t.is_empty() { "nada mudou".into() } else { t.join("; ") });
     }
@@ -994,7 +1076,8 @@ struct Clock {
     hwnd: isize,
     msg: u32,
     on: AtomicBool,
-    wake: isize,
+    closed: AtomicBool,
+    wake: OwnedHandle,
     pending: AtomicBool,
     acks: AtomicBool,
     posted_at: AtomicU32,
@@ -1003,6 +1086,9 @@ struct Clock {
     pedido: std::sync::atomic::AtomicU64,
     ultimo: std::sync::atomic::AtomicU64,
     aviso: std::sync::atomic::AtomicU64,
+    // um WM_TIMER venceu enquanto a fila tinha quadros: o relógio pula uma atualização da tela para ele sair
+    yield_: AtomicBool,
+    yielded_at: AtomicU32,
 }
 fn ms_set(a: &std::sync::atomic::AtomicU64, v: f64) {
     a.store(v.to_bits(), Ordering::Relaxed);
@@ -1010,21 +1096,57 @@ fn ms_set(a: &std::sync::atomic::AtomicU64, v: f64) {
 fn ms_get(a: &std::sync::atomic::AtomicU64) -> f64 {
     f64::from_bits(a.load(Ordering::Relaxed))
 }
-static CLOCKS: Global<Vec<&'static Clock>> = Global::new(Vec::new());
+// A lista e a thread possuem o relógio. O evento só fecha quando a última
+// referência sai, nunca enquanto a thread está em WaitForSingleObject.
+static CLOCKS: Mutex<Vec<Arc<Clock>>> = Mutex::new(Vec::new());
+fn clocks() -> std::sync::MutexGuard<'static, Vec<Arc<Clock>>> {
+    CLOCKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn find_clock(hwnd: HWND, msg: u32) -> Option<Arc<Clock>> {
+    clocks().iter().find(|c| c.hwnd == hwnd.0 as isize && c.msg == msg).cloned()
+}
+unsafe extern "system" fn clock_window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(clock_window), id);
+        // Uma janela pode ter vários relógios. Acorde também os pausados,
+        // sem esperar pela composição da tela na thread da interface.
+        clocks().retain(|c| {
+            if c.hwnd != hwnd.0 as isize {
+                return true;
+            }
+            c.closed.store(true, Ordering::Release);
+            let _ = SetEvent(HANDLE(c.wake.as_raw_handle()));
+            false
+        });
+    }
+    DefSubclassProc(hwnd, msg, w, l)
+}
 /// no começo do tratamento do quadro: o próximo só vem depois deste (sem fila)
 pub fn frame_ack(hwnd: HWND, msg: u32) {
-    for c in CLOCKS.get().iter() {
-        if c.hwnd == hwnd.0 as isize && c.msg == msg {
-            c.acks.store(true, Ordering::Relaxed);
-            c.pending.store(false, Ordering::Relaxed);
-            if crate::desempenho::ligado() {
-                let agora = crate::anim::now();
-                let (ult, ped) = (ms_get(&c.ultimo), ms_get(&c.pedido));
-                ms_set(&c.ultimo, agora);
-                ms_set(&c.pedido, 0.0);
-                crate::desempenho::quadro(&c.nome, if ult > 0.0 { agora - ult } else { 0.0 }, (agora - ms_get(&c.aviso)).max(0.0), if ped > 0.0 { agora - ped } else { 0.0 });
+    if let Some(c) = find_clock(hwnd, msg) {
+        c.acks.store(true, Ordering::Relaxed);
+        c.pending.store(false, Ordering::Relaxed);
+        timer_vez(&c);
+        if crate::desempenho::ligado() {
+            let agora = crate::anim::now();
+            let (ult, ped) = (ms_get(&c.ultimo), ms_get(&c.pedido));
+            ms_set(&c.ultimo, agora);
+            ms_set(&c.pedido, 0.0);
+            crate::desempenho::quadro(&c.nome, if ult > 0.0 { agora - ult } else { 0.0 }, (agora - ms_get(&c.aviso)).max(0.0), if ped > 0.0 { agora - ped } else { 0.0 });
+        }
+    }
+}
+/// WM_TIMER só sai quando a fila não tem mensagens postadas: com um quadro sempre na fila, os timers da thread
+/// (fim do gênio, esconder o Dock...) nunca vencem e a animação não termina. Se há um timer vencido, o próximo
+/// quadro espera uma atualização da tela (no máximo um a cada 250 ms)
+fn timer_vez(c: &Clock) {
+    unsafe {
+        if (GetQueueStatus(QS_TIMER) >> 16) & QS_TIMER.0 != 0 {
+            let now = GetTickCount();
+            if now.wrapping_sub(c.yielded_at.load(Ordering::Relaxed)) >= 250 {
+                c.yielded_at.store(now, Ordering::Relaxed);
+                c.yield_.store(true, Ordering::Relaxed);
             }
-            return;
         }
     }
 }
@@ -1032,46 +1154,80 @@ unsafe extern "system" fn quadro_saiu(code: i32, w: WPARAM, l: LPARAM) -> LRESUL
     if code >= 0 && w.0 == PM_REMOVE.0 as usize && l.0 != 0 {
         let m = &*(l.0 as *const MSG);
         if m.message >= WM_USER {
-            for c in CLOCKS.get().iter() {
-                if c.hwnd == m.hwnd.0 as isize && c.msg == m.message {
-                    c.pending.store(false, Ordering::Relaxed);
-                    break;
-                }
+            if let Some(c) = find_clock(m.hwnd, m.message) {
+                c.pending.store(false, Ordering::Relaxed);
+                timer_vez(&c);
             }
         }
     }
     CallNextHookEx(None, code, w, l)
 }
+fn light_frame_step(refresh_hz: f64) -> u32 {
+    if refresh_hz > 75.0 { (refresh_hz / 60.0).round() as u32 } else { 1 }
+}
+
+fn monitor_refresh(hwnd: HWND) -> Option<f64> {
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+            return None;
+        }
+        let mut mode = DEVMODEW::default();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+            && (24..=1000).contains(&mode.dmDisplayFrequency)
+        {
+            return Some(f64::from(mode.dmDisplayFrequency));
+        }
+        None
+    }
+}
+
+#[test]
+fn light_frame_step_uses_the_target_refresh_rate() {
+    for (rate, step) in [(60.0, 1), (75.0, 1), (120.0, 2), (144.0, 2), (240.0, 4)] {
+        assert_eq!(light_frame_step(rate), step);
+    }
+}
+
 /// quadros no ritmo do monitor: enquanto `on`, manda `msg` para `hwnd` a cada atualização da tela
 pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
     if em_foto() || hwnd.0.is_null() {
         return;
     }
-    for c in CLOCKS.get().iter() {
-        if c.hwnd == hwnd.0 as isize && c.msg == msg {
-            if on && !c.on.load(Ordering::Relaxed) {
-                ms_set(&c.pedido, crate::anim::now());
-                ms_set(&c.ultimo, 0.0);
-                c.on.store(true, Ordering::Relaxed);
-                unsafe {
-                    let _ = SetEvent(HANDLE(c.wake as *mut c_void));
-                }
-            } else if !on {
-                c.on.store(false, Ordering::Relaxed);
+    if let Some(c) = find_clock(hwnd, msg) {
+        if on && !c.on.load(Ordering::Relaxed) {
+            ms_set(&c.pedido, crate::anim::now());
+            ms_set(&c.ultimo, 0.0);
+            c.on.store(true, Ordering::Release);
+            unsafe {
+                let _ = SetEvent(HANDLE(c.wake.as_raw_handle()));
             }
-            return;
+        } else if !on {
+            c.on.store(false, Ordering::Release);
         }
+        return;
     }
     if !on {
         return;
     }
     unsafe {
-        let wake = CreateEventW(None, false, false, PCWSTR::null()).unwrap_or_default();
-        let c: &'static Clock = Box::leak(Box::new(Clock {
+        let owner = GetWindowThreadProcessId(hwnd, None);
+        if owner == 0 {
+            return;
+        }
+        let Ok(wake) = CreateEventW(None, false, false, PCWSTR::null()) else {
+            log!("relógio de quadros: falha ao criar evento");
+            return;
+        };
+        let c = Arc::new(Clock {
             hwnd: hwnd.0 as isize,
             msg,
             on: AtomicBool::new(true),
-            wake: wake.0 as isize,
+            closed: AtomicBool::new(false),
+            wake: OwnedHandle::from_raw_handle(wake.0),
             pending: AtomicBool::new(false),
             acks: AtomicBool::new(false),
             posted_at: AtomicU32::new(0),
@@ -1079,10 +1235,13 @@ pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
             pedido: std::sync::atomic::AtomicU64::new(crate::anim::now().to_bits()),
             ultimo: std::sync::atomic::AtomicU64::new(0),
             aviso: std::sync::atomic::AtomicU64::new(0),
-        }));
+            yield_: AtomicBool::new(false),
+            yielded_at: AtomicU32::new(0),
+        });
         thread_local!(static GANCHO: std::cell::Cell<isize> = const { std::cell::Cell::new(0) });
         let me = GetCurrentThreadId();
-        if GetWindowThreadProcessId(hwnd, None) == me {
+        let watched = owner == me && SetWindowSubclass(hwnd, Some(clock_window), 1, 0).as_bool();
+        if owner == me {
             if GANCHO.with(|g| g.get()) == 0 {
                 if let Ok(h) = SetWindowsHookExW(WH_GETMESSAGE, Some(quadro_saiu), None, me) {
                     GANCHO.with(|g| g.set(h.0 as isize));
@@ -1090,28 +1249,43 @@ pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
             }
             c.acks.store(GANCHO.with(|g| g.get()) != 0, Ordering::Relaxed);
         }
-        CLOCKS.get().push(c);
-        std::thread::spawn(move || {
+        {
+            let mut list = clocks();
+            if list.iter().any(|other| other.hwnd == c.hwnd && other.msg == msg) {
+                return;
+            }
+            list.push(c.clone());
+        }
+        let entry = Arc::clone(&c);
+        let worker = std::thread::Builder::new().spawn(move || {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             let (mut since, mut frames, mut vsync, mut passo) = (GetTickCount(), 0u32, 0u32, 1u32);
             // modo leve: numa tela rápida, um quadro a cada `passo` da tela (~60 por segundo)
+            let h = HWND(c.hwnd as *mut c_void);
             let mede_passo = |passo: &mut u32| {
+                if let Some(hz) = monitor_refresh(h) {
+                    *passo = light_frame_step(hz);
+                    return;
+                }
                 *passo = 1;
                 let mut ti = DWM_TIMING_INFO { cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
                 if DwmGetCompositionTimingInfo(HWND::default(), &mut ti).is_ok() && ti.rateRefresh.uiDenominator != 0 {
                     let hz = ti.rateRefresh.uiNumerator as f64 / ti.rateRefresh.uiDenominator as f64;
-                    if hz > 75.0 {
-                        *passo = (hz / 60.0).round() as u32;
-                    }
+                    *passo = light_frame_step(hz);
                 }
             };
             if crate::leve::ativo() {
                 mede_passo(&mut passo);
             }
-            let h = HWND(c.hwnd as *mut c_void);
-            loop {
-                if !c.on.load(Ordering::Relaxed) {
-                    WaitForSingleObject(HANDLE(c.wake as *mut c_void), INFINITE);
+            let mut last_measure = GetTickCount();
+            while !c.closed.load(Ordering::Acquire) {
+                if !c.on.load(Ordering::Acquire) {
+                    // SetWindowSubclass exige a thread dona. Só no caminho
+                    // alternativo verifique a janela durante a pausa.
+                    let wait = WaitForSingleObject(HANDLE(c.wake.as_raw_handle()), if watched { INFINITE } else { 1000 });
+                    if wait == WAIT_FAILED || (!watched && GetWindowThreadProcessId(h, None) != owner) {
+                        break;
+                    }
                     since = GetTickCount();
                     frames = 0;
                     vsync = 0;
@@ -1123,18 +1297,29 @@ pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
                     continue;
                 }
                 let _ = DwmFlush();
-                if !c.on.load(Ordering::Relaxed) {
+                if c.closed.load(Ordering::Acquire) || GetWindowThreadProcessId(h, None) != owner {
+                    break;
+                }
+                if !c.on.load(Ordering::Acquire) {
                     continue;
                 }
+                let now = GetTickCount();
+                if now.wrapping_sub(last_measure) >= 1500 {
+                    last_measure = now;
+                    if crate::leve::ativo() {
+                        mede_passo(&mut passo);
+                    } else {
+                        passo = 1;
+                    }
+                }
+                if c.yield_.swap(false, Ordering::Relaxed) {
+                    continue; // um timer da thread está esperando: esta atualização fica para ele
+                }
                 if passo > 1 {
-                    vsync += 1;
+                    vsync = vsync.wrapping_add(1).max(1);
                     if (vsync - 1) % passo != 0 {
                         continue; // modo leve: pula este quadro da tela
                     }
-                }
-                if !IsWindow(h).as_bool() {
-                    c.on.store(false, Ordering::Relaxed);
-                    continue;
                 }
                 // issue #490: na bateria, um relógio ligado há mais de 2 s (visualizador, mola que não assenta, painel
                 // animado) vai a ~30 quadros por segundo; as animações curtas (abrir, Dock) continuam inteiras
@@ -1154,7 +1339,94 @@ pub fn frame_clock(hwnd: HWND, msg: u32, on: bool) {
                     log!("relógio de quadros: msg {} ligado há {} s", c.msg, GetTickCount().wrapping_sub(since) / 1000);
                 }
             }
+            // Uma janela nova já pode ter reutilizado o mesmo HWND.
+            clocks().retain(|other| !Arc::ptr_eq(other, &c));
         });
+        if let Err(e) = worker {
+            clocks().retain(|other| !Arc::ptr_eq(other, &entry));
+            log!("relógio de quadros: falha ao iniciar thread: {e}");
+        }
+    }
+}
+#[cfg(test)]
+mod frame_clock_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn window() -> HWND {
+        unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0),
+                0, 0, 0, 0, HWND_MESSAGE, None, None, None).unwrap()
+        }
+    }
+
+    fn wait_until(mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done() {
+            assert!(Instant::now() < deadline, "frame clock timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn pause_reuses_clock_and_resume_posts_frames() {
+        let h = window();
+        let msg = WM_APP + 41;
+        frame_clock(h, msg, false);
+        assert!(find_clock(h, msg).is_none());
+        frame_clock(h, msg, true);
+        let first = find_clock(h, msg).unwrap();
+        for _ in 0..3 {
+            wait_until(|| unsafe { PeekMessageW(&mut MSG::default(), h, msg, msg, PM_REMOVE).as_bool() });
+            frame_ack(h, msg);
+            frame_clock(h, msg, false);
+            assert!(!first.on.load(Ordering::Acquire));
+            frame_clock(h, msg, true);
+            assert!(Arc::ptr_eq(&first, &find_clock(h, msg).unwrap()));
+        }
+        unsafe { DestroyWindow(h).unwrap() };
+        assert!(first.closed.load(Ordering::Acquire));
+        assert!(find_clock(h, msg).is_none());
+    }
+
+    #[test]
+    fn destroy_releases_active_and_paused_clocks_only_for_that_window() {
+        let other = window();
+        let msg = WM_APP + 42;
+        frame_clock(other, msg, true);
+        for _ in 0..6 {
+            let h = window();
+            frame_clock(h, msg, true);
+            frame_clock(h, msg, false);
+            frame_clock(h, msg + 1, true);
+            let paused = Arc::downgrade(&find_clock(h, msg).unwrap());
+            let active = Arc::downgrade(&find_clock(h, msg + 1).unwrap());
+            unsafe { DestroyWindow(h).unwrap() };
+            assert!(find_clock(h, msg).is_none() && find_clock(h, msg + 1).is_none());
+            wait_until(|| paused.upgrade().is_none() && active.upgrade().is_none());
+            assert!(find_clock(other, msg).is_some());
+        }
+        unsafe { DestroyWindow(other).unwrap() };
+    }
+
+    #[test]
+    fn paused_clock_exits_when_another_thread_owns_the_window() {
+        let (created, hwnd) = std::sync::mpsc::channel();
+        let (close, done) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let h = window();
+            created.send(h.0 as isize).unwrap();
+            let _ = done.recv_timeout(Duration::from_secs(3));
+            unsafe { DestroyWindow(h).unwrap() };
+        });
+        let h = HWND(hwnd.recv().unwrap() as *mut c_void);
+        let msg = WM_APP + 43;
+        frame_clock(h, msg, true);
+        frame_clock(h, msg, false);
+        let paused = Arc::downgrade(&find_clock(h, msg).unwrap());
+        close.send(()).unwrap();
+        owner.join().unwrap();
+        wait_until(|| paused.upgrade().is_none());
     }
 }
 // ---------------------------------------------------------------------------
@@ -2078,23 +2350,56 @@ pub fn doc_ext(name: &str) -> String {
 pub fn doc_is_app(path: &str) -> bool {
     ["exe", "msi", "lnk", "url", "appref-ms", "scr", "com", "cpl"].contains(&doc_ext(path).as_str())
 }
-/// arquivo como no Finder do Mac: miniatura de verdade; sem ela, a folha do Mac com o tipo; pastas e programas: o ícone
+/// Miniatura real ou ícone da associação. O documento desenhado é o último recurso.
 pub fn file_image(path: &str, px: i32) -> Option<Img> {
-    let p = std::path::Path::new(path);
-    let plain = p.is_file() && !doc_is_app(path);
-    if plain {
-        let tem_mini = unsafe {
-            let wp = wz(path);
-            SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(pc(&wp), None).and_then(|f| f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)).map(|hb| DeleteObject(hb)).is_ok()
-        };
-        if tem_mini {
-            return shell_image(path, px, false);
-        }
-        if let Some(i) = doc_pixels(path, px) {
-            return Some(i);
+    file_image_info(path, px).map(|(img, _)| img)
+}
+
+pub fn file_image_info(path: &str, px: i32) -> Option<(Img, String)> {
+    if !std::path::Path::new(path).is_file() || doc_is_app(path) {
+        return shell_image(path, px, false).or_else(|| shell_image(path, px, true)).map(|img| (img, String::new()));
+    }
+    let ext = doc_ext(path);
+    let mut assoc = comum::abrircom::consultar(&format!(".{ext}"));
+    if assoc.icone.is_none() && crate::shell::setting("midia_padrao", "1") != "0" {
+        if let Some(exe) = comum::nomes::app_mac_para(path) {
+            assoc.nome = crate::apps::our_name(&exe);
+            assoc.icone = Some(exe);
         }
     }
-    shell_image(path, px, false).or_else(|| shell_image(path, px, true))
+    let icon = || {
+        assoc.icone.as_deref().and_then(|p| shell_image(p, px, true)).or_else(|| {
+            (!assoc.nome.is_empty()).then(|| shell_image(path, px, true)).flatten()
+        })
+    };
+    let preview = || unsafe {
+        let wp = wz(path);
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&wp), None).ok()?;
+        let hb = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).ok()?;
+        bitmap_em_img(hb)
+    };
+    let img = if comum::abrircom::icone_primeiro(&ext) {
+        icon().or_else(preview)
+    } else {
+        preview().or_else(icon)
+    }.or_else(|| doc_pixels(path, px)).or_else(|| shell_image(path, px, true))?;
+    Some((img, assoc.nome))
+}
+/// issue #189: uma pasta comum (sem ícone próprio no desktop.ini) com a pasta do Mac do tema, como na mesa; o ícone do
+/// Windows (com a borda escura) aparecia na Pilha do Dock e na Grade/Leque dos Downloads
+pub fn mac_folder_image(path: &str, px: i32) -> Option<Img> {
+    if !std::path::Path::new(path).is_dir() || crate::mesa::icone_proprio(path) {
+        return None;
+    }
+    let png = pack_icon("folder default");
+    if png.is_empty() {
+        return None;
+    }
+    let mut i = load_png(&png)?;
+    if px > 0 {
+        downscale(&mut i, px as u32);
+    }
+    Some(i)
 }
 /// ícone de documento do Mac para arquivo sem miniatura (comum\docicone.h): folha com o canto dobrado e o tipo
 pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
@@ -2321,6 +2626,12 @@ pub fn pack_icon(name: &str) -> String {
     let root = install_dir().join("icones");
     let ex = |p: std::path::PathBuf| p.exists().then(|| p.to_string_lossy().into_owned());
     let file = format!("{name}.png");
+    if crate::liquid::system1() {
+        // System 1: os ícones próprios em 1 bit (tools/icones-system1.py) antes de qualquer outro
+        if let Some(p) = ex(root.join("system1").join(&file)) {
+            return p;
+        }
+    }
     if crate::liquid::leopard() {
         if let Some(p) = ex(root.join("leopard").join(&file)) {
             return p;

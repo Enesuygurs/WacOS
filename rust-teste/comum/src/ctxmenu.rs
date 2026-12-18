@@ -119,6 +119,8 @@ pub struct Glass {
     pub golden: bool,
     /// Mac OS X Leopard: branco translúcido e destaque azul em degradê de ponta a ponta
     pub leopard: bool,
+    /// System 1: caixa branca com borda preta de 1 px, sombra seca de 1 px e o item escolhido invertido
+    pub system1: bool,
     pub alpha: Option<fn(f32) -> f32>,
 }
 
@@ -155,7 +157,7 @@ static FONT: Global<String> = Global::new(String::new());
 static INIT: Global<bool> = Global::new(false);
 static FADE_MS: AtomicI32 = AtomicI32::new(160);
 static DEMO: Global<bool> = Global::new(false);
-static GLASS: Global<Glass> = Global::new(Glass { liquid: false, golden: false, leopard: false, alpha: None });
+static GLASS: Global<Glass> = Global::new(Glass { liquid: false, golden: false, leopard: false, system1: false, alpha: None });
 static GLASS_SET: Global<bool> = Global::new(false);
 static PLAIN_NEXT: Global<bool> = Global::new(false);
 static PLAIN: Global<bool> = Global::new(false);
@@ -225,7 +227,7 @@ pub fn extra_next(items: Vec<Item>) {
 
 // ---------------------------------------------------------------------------- tema (Tahoe, Golden Gate, Leopard)
 
-static FILE_THEME: Mutex<(u32, bool, bool, bool)> = Mutex::new((0, false, false, false));
+static FILE_THEME: Mutex<(u32, bool, bool, bool, bool)> = Mutex::new((0, false, false, false, false));
 /// Tema Tahoe ligado (liquid_glass=1 no ajustes.txt). O Shell avisa pelo set_glass; os outros apps leem o arquivo, no
 /// máximo a cada 2 s.
 fn tahoe() -> bool {
@@ -248,6 +250,7 @@ fn tahoe() -> bool {
     if let Some(v) = m.get("leopard") {
         t.3 = v == "1";
     }
+    t.4 = m.get("system1").is_some_and(|v| v == "1");
     t.1
 }
 /// macOS 27 Golden Gate: linhas de 24, separador de 11, 5,5 de folga e de recuo do destaque, destaque com canto 7, menu
@@ -260,12 +263,17 @@ fn golden() -> bool {
 /// (a 2x): linha de 22, separador de 11 com o fio de 1 pt a 14,5 das bordas, texto a 15, atalho a 16 da direita, seta a
 /// 18 da direita, menu com canto 6
 fn sequoia() -> bool {
-    !tahoe() && !leopard()
+    !tahoe() && !leopard() && !system1()
+}
+/// System 1 (sem o Liquid Glass): o menu de 1984 em 1 bit — caixa branca, borda preta, sombra seca e inversão
+fn system1() -> bool {
+    let t = tahoe();
+    !t && if *GLASS_SET.get() { GLASS.get().system1 } else { FILE_THEME.lock().unwrap().4 }
 }
 /// Mac OS X Leopard (sem o Liquid Glass): menus brancos translúcidos e o item escolhido num degradê azul
 fn leopard() -> bool {
     let t = tahoe();
-    !t && if *GLASS_SET.get() { GLASS.get().leopard } else { FILE_THEME.lock().unwrap().3 }
+    !t && !system1() && if *GLASS_SET.get() { GLASS.get().leopard } else { FILE_THEME.lock().unwrap().3 }
 }
 fn golden_icon(l: &str) -> bool {
     ["Ajustes", "Settings", "System Settings", "Preferências", "Preferences", "Sobre Este", "About This", "App Store", "Microsoft Store"].iter().any(|k| l.starts_with(k))
@@ -898,6 +906,9 @@ fn pad_y() -> f32 {
     }
 }
 fn inset() -> f32 {
+    if system1() {
+        return 0.0; // System 1: a inversão vai de borda a borda
+    }
     // Sequoia: o destaque a 5,5 da borda (11 px no print a 2x)
     if golden() || sequoia() {
         5.5
@@ -915,7 +926,9 @@ fn icon_cx() -> f32 {
     }
 }
 fn hot_r() -> f32 {
-    if golden() {
+    if system1() {
+        0.0
+    } else if golden() {
         7.0
     } else if tahoe() {
         8.0
@@ -925,7 +938,9 @@ fn hot_r() -> f32 {
 }
 /// raio do canto do menu (macOS 27: 11; Tahoe: 12)
 fn card_r() -> f32 {
-    if golden() {
+    if system1() {
+        0.0
+    } else if golden() {
         11.0
     } else if sequoia() {
         6.0
@@ -939,6 +954,7 @@ fn selectable(m: &MItem) -> bool {
 
 #[derive(Default)]
 struct Level {
+    dropdown: bool,
     hwnd: HWND,
     items: *mut Vec<MItem>,
     rects: Vec<RectF>,
@@ -972,7 +988,14 @@ struct Level {
     ext: bool,
     /// Discord (menus longos, MilkShape/Photoshop): px rolados quando o menu é mais alto que a tela
     rol: f32,
+    /// "Animações líquidas" com o vidro do Shell: o menu cresce de 18 × 18 em volta do ponteiro (popup do rust-glass;
+    /// o Shell faz o vidro com as mesmas molas) e o conteúdo entra em foco
+    liq: bool,
+    surgir: crate::liquido::Surgir,
+    rel: crate::liquido::Relogio,
+    origem: RectF,
 }
+const T_LIQ: usize = 0x4C51;
 /// Discord (Azeil, build-66): um menu mais alto que a tela era cortado embaixo e os últimos itens ficavam fora de
 /// alcance. Agora ele rola: roda do mouse, setas do teclado e o ponteiro parado na borda de cima/de baixo
 fn rolar(l: &mut Level, d: f32) -> bool {
@@ -1025,12 +1048,20 @@ fn zona_rolagem(l: &Level, p: POINT) -> i32 {
     }
 }
 impl Level {
+    /// o menu acabou de crescer: o relógio dos quadros para
+    fn liq_parou(&mut self) {
+        self.rel.parar();
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_LIQ);
+        }
+    }
     fn items(&self) -> &'static mut Vec<MItem> {
         unsafe { &mut *self.items }
     }
 }
 #[derive(Default)]
 struct Session {
+    anchor_field: Option<RECT>,
     levels: Vec<Level>,
     owner: HWND,
     done: bool,
@@ -1155,6 +1186,20 @@ fn draw_shadow(l: &Level) {
         dc.SetTransform(&mat::trans(off.x as f32, off.y as f32));
         dc.PushAxisAlignedClip(&rf(0.0, 0.0, l.mw + 2.0 * m, l.mh + 2.0 * m), D2D1_ANTIALIAS_MODE_ALIASED);
         dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        if system1() {
+            // System 1: a sombra seca de 1 pixel à direita e embaixo, sem desfoque
+            let t = sc.round().max(1.0);
+            if let Ok(b) = dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) {
+                dc.FillRectangle(&rf(m + t, m + t, m + l.mw + t, m + l.mh + t), &b);
+                b.SetColor(&col(0.0, 0.0, 0.0, 0.0));
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                dc.FillRectangle(&rf(m, m, m + l.mw, m + l.mh), &b);
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
+            dc.PopAxisAlignedClip();
+            let _ = si.EndDraw();
+            return;
+        }
         let orig = dc.GetTarget().ok();
         if let Ok(cl) = dc.CreateCommandList() {
             dc.SetTarget(&cl);
@@ -1201,6 +1246,14 @@ fn draw_shadow(l: &Level) {
                     dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                 }
             }
+        }
+        // A sombra fica só fora do cartão. O retângulo borrado cobria o cartão inteiro; com o desfoque próprio do menu
+        // (opaco) ninguém via, mas com o vidro do Shell atrás ("Menus de vidro") o cartão é quase transparente e o preto
+        // da sombra aparecia por dentro: o menu ficava cinza e o submenu (sem o vidro do Shell) ficava claro
+        if let Ok(b) = dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 0.0), None) {
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc.FillRoundedRectangle(&rr(rf(m, m, m + l.mw, m + l.mh), r, r), &b);
+            dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         }
         dc.PopAxisAlignedClip();
         let _ = si.EndDraw();
@@ -1272,9 +1325,9 @@ fn invalidate(l: &Level) {
 }
 fn apply_effects(h: HWND, dark: bool) {
     unsafe {
-        let corner = 2u32; // DWMWCP_ROUND
+        let corner = if system1() { 1u32 } else { 2u32 }; // DWMWCP_ROUND (System 1: canto reto)
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
-        let border: u32 = if dark { 0x00484646 } else { 0x00CCC8C8 };
+        let border: u32 = if system1() { 0x0000_0000 } else if dark { 0x00484646 } else { 0x00CCC8C8 };
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(34), &border as *const _ as *const _, 4);
         // desfoque acrílico atrás da janela (API não documentada, usada por Seelen UI, YASB etc.)
         #[repr(C)]
@@ -1307,7 +1360,12 @@ fn text_width(tf: &IDWriteTextFormat, s: &str) -> f32 {
     }
 }
 fn make_format(size: f32, wt: DWRITE_FONT_WEIGHT) -> Option<IDWriteTextFormat> {
-    let tf = cjk::format(app2d::dw(), FONT.get(), wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?;
+    // System 1: tudo em negrito, na fonte de traço reto do tema (desenhada sem suavização, em 1 bit)
+    let tf = if system1() {
+        cjk::format(app2d::dw(), crate::tema::FONTE_SYSTEM1, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, size * 12.0 / 13.0, "pt-br")?
+    } else {
+        cjk::format(app2d::dw(), FONT.get(), wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?
+    };
     unsafe {
         let _ = crate::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -1352,7 +1410,7 @@ fn tell_shell_glass(l: &Level, code: i32) {
 }
 /// medidas do nível: formatos de texto, ícones automáticos do Tahoe, margens do texto e o retângulo de cada linha;
 /// devolve a largura e a altura sem a folga de baixo (px)
-unsafe fn layout(l: &mut Level, sc: f32) -> (f32, f32) {
+unsafe fn layout(l: &mut Level, sc: f32, field_width: Option<i32>) -> (f32, f32) {
     l.tf = make_format(FONT_SZ * sc, DWRITE_FONT_WEIGHT_NORMAL);
     l.tf_hdr = make_format(HDR_FONT * sc, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     let its = l.items();
@@ -1360,6 +1418,11 @@ unsafe fn layout(l: &mut Level, sc: f32) -> (f32, f32) {
         for m in its.iter_mut() {
             if !m.sep && !m.header && m.icon == 0 && m.img == 0 && m.swatch == 0 && m.dots.is_empty() && (!golden() || golden_icon(&m.label)) {
                 m.icon = auto_icon(&m.label);
+            }
+            // macOS 27: os menus perderam quase todos os ícones que o Tahoe pôs (também os que o app escolheu, como os
+            // do menu do Finder); só ficam os mesmos poucos de golden_icon
+            if golden() && m.icon != 0 && !golden_icon(&m.label) {
+                m.icon = 0;
             }
         }
     }
@@ -1420,7 +1483,7 @@ unsafe fn layout(l: &mut Level, sc: f32) -> (f32, f32) {
     } else {
         18.0
     }) * sc;
-    let ww = (l.text_l + max_w.ceil() + 2.0 * sc + l.text_r).clamp(MIN_W * sc, MAX_W * sc);
+    let ww = field_width.map_or_else(|| (l.text_l + max_w.ceil() + 2.0 * sc + l.text_r).clamp(MIN_W * sc, MAX_W * sc), |width| width as f32);
     let mut y = pad_y() * sc;
     for m in its.iter() {
         let h = (if m.sep {
@@ -1479,12 +1542,27 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
                 }
             }
         }
-        let (ww, y) = layout(&mut l, sc);
+        let field = s.anchor_field.filter(|_| parent_win.is_none());
+        l.dropdown = field.is_some();
+        let (ww, y) = layout(&mut l, sc, field.map(|r| r.right - r.left));
         let w_ = ww.ceil() as i32;
-        let h = ((y + pad_y() * sc).ceil() as i32).min(wa.bottom - wa.top);
+        let mut h = ((y + pad_y() * sc).ceil() as i32).min(wa.bottom - wa.top);
         let (mut x, mut top);
-        match parent_win {
-            None => {
+        match (parent_win, field) {
+            (None, Some(field)) => {
+                let gap = (4.0 * sc).round() as i32;
+                let below = (wa.bottom - field.bottom - gap).max(0);
+                let above = (field.top - wa.top - gap).max(0);
+                x = field.left;
+                if h <= below || below >= above {
+                    h = h.min(below.max(1));
+                    top = field.bottom + gap;
+                } else {
+                    h = h.min(above.max(1));
+                    top = field.top - gap - h;
+                }
+            }
+            (None, None) => {
                 x = anchor.x + 1;
                 top = anchor.y + 1;
                 if *ABOVE.get() {
@@ -1500,7 +1578,7 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
                     top = if top + h <= mi.rcWork.bottom { wa.bottom - h } else { anchor.y - h };
                 }
             }
-            Some(pw) => {
+            (Some(pw), _) => {
                 x = pw.right - (3.0 * sc) as i32;
                 top = item_top - (pad_y() * sc) as i32;
                 if x + w_ > wa.right {
@@ -1538,6 +1616,17 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
         if l.comp && ask_shell_glass(&l, s.dark) {
             // o vidro do Shell já está atrás: o desfoque do Windows sai
             l.ext = true;
+            if crate::liquido::ligado() {
+                let mut c = POINT::default();
+                let _ = GetCursorPos(&mut c);
+                let k = l.scale;
+                let (ox, oy) = ((x + l.margin) as f32, (top + l.margin) as f32);
+                let d = 9.0 * k;
+                let (cx, cy) = ((c.x as f32 - ox).clamp(d, (l.mw - d).max(d)), (c.y as f32 - oy).clamp(d, (l.mh - d).max(d)));
+                l.origem = rf(cx - d, cy - d, cx + d, cy + d);
+                l.liq = true;
+                SetTimer(l.hwnd, T_LIQ, 16, None);
+            }
             if let Some(b) = &l.back_v {
                 let _ = b.SetIsVisible(false);
             }
@@ -1858,16 +1947,20 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
     if l.ext {
         bg = if dk { col(0.12, 0.12, 0.13, 0.26) } else { col(0.98, 0.98, 0.985, 0.30) };
     }
-    let leo = leopard();
+    let leo = leopard() && !(l.dropdown && dk);
     if leo {
         bg = col(1.0, 1.0, 1.0, 0.94); // Leopard: sempre claro
     }
-    let dkt = dk && !leo;
+    let s1 = system1();
+    if s1 {
+        bg = col(1.0, 1.0, 1.0, 1.0); // System 1: branco chapado, sem vidro (nem o do Shell atrás)
+    }
+    let dkt = dk && !leo && !s1;
     let sc_dim = brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.40) } else { col(0.0, 0.0, 0.0, 0.40) });
     let Some(sc_dim) = sc_dim else { return };
     let (Some(text), Some(dim), Some(sep), Some(hdr), Some(accent), Some(white)) = (
-        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, if leo { 1.0 } else { 0.88 }) }),
-        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.30) } else { col(0.0, 0.0, 0.0, 0.30) }),
+        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, if leo || s1 { 1.0 } else { 0.88 }) }),
+        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.30) } else { col(0.0, 0.0, 0.0, if s1 { 0.5 } else { 0.30 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.12) } else { col(0.0, 0.0, 0.0, if leo { 0.14 } else { 0.10 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) }),
         // Sequoia: o azul do destaque com a vibração do menu por baixo (no print, o #007AFF sai 81,147,244 sobre o
@@ -1881,14 +1974,21 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
     if begin {
         rt.BeginDraw();
     }
-    if clear {
+    if s1 {
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_ALIASED); // 1 bit (a foto desenha num alvo emprestado)
+    }
+    // com as animações líquidas o vidro do Shell é o material do rust-glass: sem a tinta e sem o aro por cima
+    let liq = l.ext && l.liq;
+    if clear && liq {
+        rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+    } else if clear {
         rt.Clear(Some(&bg));
     } else if let Some(b) = brush(rt, bg) {
         // modo foto: o cartão sobre o que já está desenhado
         rt.FillRoundedRectangle(&rr(rf(0.0, 0.0, l.mw, l.mh), card_r() * l.scale, card_r() * l.scale), &b);
     }
     let ww = l.rects.first().map(|r| r.right).unwrap_or(0.0);
-    if tahoe() {
+    if tahoe() && !liq {
         // Liquid Glass: borda escurecida e brilho especular nos cantos
         let sz = if l.comp { D2D_SIZE_F { width: l.mw, height: l.mh } } else { rt.GetSize() };
         vidro::borda(rt, rf(0.0, 0.0, sz.width, sz.height), (if l.comp { card_r() } else { 8.0 }) * sc, sc, dk, 1.0, false, 1.0, -1.0, -1.0);
@@ -1897,6 +1997,19 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
     for (i, m) in l.items().iter().enumerate() {
         let r = l.rects[i];
         if m.sep {
+            if s1 {
+                // System 1: a linha pontilhada de ponta a ponta (1 pixel aceso, 1 apagado)
+                let t = sc.round().max(1.0);
+                let yy = ((r.top + r.bottom) / 2.0 - t / 2.0).round();
+                if let Some(b) = brush(rt, col(0.0, 0.0, 0.0, 1.0)) {
+                    let mut x = 0.0;
+                    while x < ww {
+                        rt.FillRectangle(&rf(x, yy, (x + t).min(ww), yy + t), &b);
+                        x += 2.0 * t;
+                    }
+                }
+                continue;
+            }
             if sequoia() {
                 // Sequoia: o fio de 1 pt (2 px a 2x), alinhado à grade de pixels, a 14,5 das bordas
                 let t = sc.round().max(1.0);
@@ -1934,7 +2047,12 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
             continue;
         }
         let hot = i as i32 == l.hover || (i as i32 == l.open_child && l.hover == -1);
-        if hot && !m.disabled && leo {
+        if hot && !m.disabled && s1 {
+            // System 1: o item escolhido invertido (preto de borda a borda, texto branco)
+            if let Some(b) = brush(rt, col(0.0, 0.0, 0.0, 1.0)) {
+                rt.FillRectangle(&rf(0.0, r.top, ww, r.bottom), &b);
+            }
+        } else if hot && !m.disabled && leo {
             // Leopard: degradê azul de ponta a ponta, com o fio claro em cima
             let st = [D2D1_GRADIENT_STOP { position: 0.0, color: col(0.39, 0.56, 0.96, 1.0) }, D2D1_GRADIENT_STOP { position: 1.0, color: col(0.13, 0.35, 0.88, 1.0) }];
             if let Ok(gs) = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
@@ -1964,6 +2082,8 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
                 let sr = rf(ww - sdir - sw, r.top, ww - sdir + 2.0 * sc, r.bottom);
                 let cor = if hot && !m.disabled {
                     &white
+                } else if s1 && !m.disabled {
+                    &text // System 1: o atalho preto como o resto
                 } else if sequoia() && !m.disabled {
                     &sc_dim
                 } else {
@@ -2020,6 +2140,20 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
             }
         }
     }
+    if s1 {
+        // System 1: a borda preta de 1 pixel (a sombra seca fica por fora, no draw_shadow)
+        let t = sc.round().max(1.0);
+        let (w0, h0) = if l.comp || !clear { (l.mw, l.mh) } else { let z = rt.GetSize(); (z.width, z.height) };
+        if let Some(b) = brush(rt, col(0.0, 0.0, 0.0, 1.0)) {
+            rt.DrawRectangle(&rf(t / 2.0, t / 2.0, w0 - t / 2.0, h0 - t / 2.0), &b, t, None);
+            if !clear {
+                // modo foto: a sombra seca aqui mesmo (na tela ela fica na superfície da sombra)
+                rt.FillRectangle(&rf(w0, t, w0 + t, h0 + t), &b);
+                rt.FillRectangle(&rf(t, h0, w0, h0 + t), &b);
+            }
+        }
+        return;
+    }
     if l.comp && !tahoe() {
         // contorno fino no canto arredondado (o DWM fazia isso na janela)
         let inn = 0.5;
@@ -2042,7 +2176,7 @@ fn draw_level(li: usize) {
             let mut off = POINT::default();
             let Ok(cdc) = si.BeginDraw::<ID2D1DeviceContext>(None, &mut off) else { return };
             cdc.SetTransform(&mat::trans(off.x as f32, off.y as f32));
-            cdc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            cdc.SetTextAntialiasMode(if system1() { D2D1_TEXT_ANTIALIAS_MODE_ALIASED } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE });
             cdc.PushAxisAlignedClip(&rf(0.0, 0.0, l.mw, l.mh), D2D1_ANTIALIAS_MODE_ALIASED);
             rt = cdc.cast().unwrap();
             csi = Some(si);
@@ -2057,14 +2191,43 @@ fn draw_level(li: usize) {
             if l.rt.is_none() {
                 let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT, pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
                 let Ok(r) = app2d::d2d().CreateDCRenderTarget(&props) else { return };
-                r.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                r.SetTextAntialiasMode(if system1() { D2D1_TEXT_ANTIALIAS_MODE_ALIASED } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE });
                 l.rt = Some(r);
             }
             let dcrt = l.rt.clone().unwrap();
             let _ = dcrt.BindDC(l.mem, &rc);
             rt = dcrt.cast().unwrap();
         }
-        paint_body(&rt, l, dk, !l.comp, true);
+        let quadro = if l.liq && csi.is_some() {
+            let dt = l.rel.dt();
+            let q = l.surgir.passo(true, l.origem, rf(0.0, 0.0, l.mw, l.mh), 22.0 * l.scale, dt);
+            if !q.movendo {
+                l.liq_parou();
+            }
+            Some(q)
+        } else {
+            None
+        };
+        match quadro {
+            Some(q) if q.t < 0.999 || q.movendo => {
+                // o conteúdo no tamanho final, recortado na forma de agora e deslocado 0,6 do caminho do centro; a
+                // revelação e o desfoque (10 pt sumindo) entram pelo shader
+                rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                let sh = q.shape;
+                let (dx, dy) = (((sh.left + sh.right) - l.mw) * 0.3, ((sh.top + sh.bottom) - l.mh) * 0.3);
+                rt.PushAxisAlignedClip(&sh, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                let mut base = mat::ident();
+                rt.GetTransform(&mut base);
+                rt.SetTransform(&mat::mul(&mat::trans(dx, dy), &base));
+                paint_body(&rt, l, dk, !l.comp, true);
+                rt.SetTransform(&base);
+                rt.PopAxisAlignedClip();
+                if let Ok(dc) = rt.cast::<ID2D1DeviceContext>() {
+                    let _ = crate::liquido_gpu::desfocar_revelando(&dc, rf(sh.left + 1.0, sh.top + 1.0, sh.right - 1.0, sh.bottom - 1.0), (q.raio - 1.0).max(0.0), q.blur * l.scale, q.presence, q.show);
+                }
+            }
+            _ => paint_body(&rt, l, dk, !l.comp, true),
+        }
         if let Some(si) = csi {
             rt.PopAxisAlignedClip();
             let _ = si.EndDraw();
@@ -2124,7 +2287,7 @@ fn opacity_anim(l: &Level) -> bool {
 /// acontece. true: os níveis passaram para DYING e somem sozinhos (só com composição)
 fn fade_out_async() -> bool {
     let Some(s) = ses() else { return false };
-    if s.levels.is_empty() || !s.levels[0].comp {
+    if s.levels.is_empty() || !s.levels[0].comp || system1() {
         return false;
     }
     // a janela dona fechou antes do fim: o Windows já destruiu o menu
@@ -2153,6 +2316,9 @@ fn fade_out_async() -> bool {
 }
 fn fade_out() {
     let Some(s) = ses() else { return };
+    if system1() {
+        return; // System 1: o menu some na hora, sem fade
+    }
     let fade = FADE_MS.load(Ordering::SeqCst);
     if !s.levels.is_empty() && s.levels[0].comp {
         // composição: a opacidade anima sozinha
@@ -2272,6 +2438,14 @@ unsafe extern "system" fn popup_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
             }
             LRESULT(0)
         }
+        WM_TIMER if w_.0 == T_LIQ => {
+            if li >= 0 {
+                draw_level(li as usize);
+            } else {
+                let _ = KillTimer(h, T_LIQ);
+            }
+            LRESULT(0)
+        }
         WM_TIMER => {
             if w_.0 == 2 {
                 let _ = KillTimer(h, 2);
@@ -2288,13 +2462,18 @@ fn is_dark_mode() -> bool {
     app2d::dark()
 }
 /// mostra o menu e devolve o item escolhido (ou None). Laço modal próprio, como o TrackPopupMenu.
-fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32) -> Option<MItem> {
+fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32, field: Option<(RECT, bool)>) -> Option<MItem> {
     ensure_init();
     if ses().is_some() {
         return None; // já há um menu aberto
     }
     *SES.get() = Some(Session { owner, dark: is_dark_mode() && !leopard(), pend_level: -1, pend_item: -1, result: std::ptr::null_mut(), t_show, ..Default::default() });
-    *PLAIN.get() = std::mem::take(PLAIN_NEXT.get());
+    if let Some((rect, dark)) = field {
+        let s = ses().unwrap();
+        s.dark = dark;
+        s.anchor_field = Some(rect);
+    }
+    *PLAIN.get() = std::mem::take(PLAIN_NEXT.get()) || field.is_some();
     *ABOVE.get() = std::mem::take(ABOVE_NEXT.get());
     unsafe {
         *OPEN_TICK.get() = GetTickCount();
@@ -2379,10 +2558,11 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32) -> Optio
     let s = ses().unwrap();
     let res = if s.result.is_null() { None } else { Some(unsafe { (*s.result).clone() }) };
     log(&match &res {
+        Some(r) if field.is_some() => format!("  menu fechado: item {}", r.cmd),
         Some(r) => format!("  menu fechado: escolheu \"{}\" id={}", r.label, r.cmd),
         None => format!("  menu fechado: {}", if s.done { "cancelado (Esc ou clique fora)" } else { "perdeu o foco" }),
     });
-    if res.is_some() {
+    if !SEM_PISCAR.swap(false, Ordering::SeqCst) && res.is_some() {
         blink();
     }
     if !SEM_FADE.swap(false, Ordering::SeqCst) && (demo || !fade_out_async()) {
@@ -2394,6 +2574,12 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32) -> Optio
 }
 pub fn is_open() -> bool {
     ses().is_some()
+}
+/// o próximo menu não pisca o item escolhido: a ação abre na hora (o alerta de Esvaziar Lixeira no Dock, que pelo
+/// Finder já abria sem esperar)
+static SEM_PISCAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn sem_piscar_next() {
+    SEM_PISCAR.store(true, Ordering::SeqCst);
 }
 /// o próximo fechar não esmaece: outro menu abre no lugar
 static SEM_FADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2433,7 +2619,17 @@ fn to_mitems(items: &[Item]) -> Vec<MItem> {
 pub fn show_items(owner: HWND, p: POINT, items: &[Item]) -> i32 {
     let t = unsafe { GetTickCount() };
     let mut m = to_mitems(items);
-    run_menu(owner, &mut m, p, t).map(|r| r.cmd as i32).unwrap_or(0)
+    run_menu(owner, &mut m, p, t, None).map(|r| r.cmd as i32).unwrap_or(0)
+}
+/// Shows a dropdown aligned to a field in screen coordinates, with the owner's appearance.
+pub fn show_dropdown(owner: HWND, field: RECT, items: &[Item], dark: bool) -> i32 {
+    if items.is_empty() || field.right <= field.left {
+        return 0;
+    }
+    let t = unsafe { GetTickCount() };
+    let mut m = to_mitems(items);
+    let p = POINT { x: field.left, y: field.bottom };
+    run_menu(owner, &mut m, p, t, Some((field, dark))).map(|r| r.cmd as i32).unwrap_or(0)
 }
 unsafe fn invoke_cmd(owner: HWND, cm: &IContextMenu, cmd: u32, p: POINT, folder: &str) -> HRESULT {
     let dir = wz(folder);
@@ -2514,7 +2710,7 @@ pub fn show(owner: HWND, p: POINT, folder: &str, paths: &[String], full: bool) -
             }
         }
     }
-    let r = run_menu(owner, &mut items, p, t_show);
+    let r = run_menu(owner, &mut items, p, t_show, None);
     if let (Some(r), Some(m)) = (&r, &modernos) {
         if r.special >= MODERNO && ((r.special - MODERNO) as usize) < m.comandos.len() {
             let c = &m.comandos[(r.special - MODERNO) as usize];
@@ -2727,7 +2923,7 @@ pub unsafe fn draw_on(rt: &ID2D1RenderTarget, x: f32, y: f32, items: &[Item], da
     ensure_init();
     let mut m = to_mitems(items);
     let mut l = Level { items: &mut m, hover, open_child: -1, dot_hover: -1, scale: sc, comp: true, ..Default::default() };
-    let (ww, yy) = layout(&mut l, sc);
+    let (ww, yy) = layout(&mut l, sc, None);
     l.mw = ww.ceil();
     l.mh = (yy + pad_y() * sc).ceil();
     let mut old = mat::ident();

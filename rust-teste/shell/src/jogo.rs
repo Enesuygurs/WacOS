@@ -55,6 +55,8 @@ const NOT_GAMES: &[&str] = &[
     "epicgameslauncher.exe", "explorer.exe", "applicationframehost.exe", "riot client.exe", "riotclientux.exe", "riotclientuxrender.exe", "riotclientservices.exe", "eadesktop.exe", "ealauncher.exe", "upc.exe", "ubisoftconnect.exe",
     "leagueclient.exe", "leagueclientux.exe", "leagueclientuxrender.exe",
     "battle.net.exe", "galaxyclient.exe", "rockstarlauncher.exe", "epicwebhelper.exe", "hoyoplay.exe",
+    // MyDockFinder também é distribuído pelo Steam. Suas janelas e o Launchpad são parte da mesa.
+    "dock_64.exe", "mydock.exe", "dockmod.exe", "dockmod64.exe",
     // o Wallpaper Engine fica em steamapps\common, mas é app de papel de parede: com a janela dele na frente o modo jogo
     // ligava e o vidro real ficava fosco (PR #262)
     "wallpaperui.exe", "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "webwallpaper64.exe",
@@ -117,11 +119,30 @@ fn has_window(pid: u32) -> bool {
         let c = &mut *(l.0 as *mut (u32, bool));
         let mut p = 0;
         GetWindowThreadProcessId(h, Some(&mut p));
-        if p == c.0 && IsWindowVisible(h).as_bool() {
+        if p == c.0 && IsWindowVisible(h).as_bool() && janela_de_verdade(h) {
             c.1 = true;
             return FALSE;
         }
         TRUE
+    }
+    // issue #316: um jogo na bandeja (Tauri/Tao) deixa uma janela auxiliar de 15x15 visível ("Tao Thread Event
+    // Target"); contada como janela do jogo, o modo jogo ficava ligado por horas (sombras paradas, clique no papel de
+    // parede sem efeito). Só conta janela de app: sem WS_EX_TOOLWINDOW, não minúscula e não escondida (cloaked).
+    unsafe fn janela_de_verdade(h: HWND) -> bool {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW.0 != 0 {
+            return false;
+        }
+        if IsIconic(h).as_bool() {
+            return true; // o jogo minimizado continua aberto (o retângulo dele é o ícone, 160x28)
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() || r.right - r.left < 64 || r.bottom - r.top < 64 {
+            return false;
+        }
+        let mut cloak = 0u32;
+        let _ = comum::windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, comum::windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloak as *mut u32 as *mut _, 4);
+        cloak == 0
     }
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut c as *mut _ as isize));
@@ -187,9 +208,10 @@ fn ganchos(on: bool) {
     }
 }
 fn eco(on: bool) {
+    // o timer fica sempre no controle do Shell (issue #463, memoria::protege_shell): sair do jogo não o devolve ao Windows
     unsafe {
         let _ = SetPriorityClass(GetCurrentProcess(), if on { BELOW_NORMAL_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS });
-        let s_ = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED, StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 } };
+        let s_ = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 } };
         let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s_ as *const _ as *const _, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
     }
 }
@@ -215,6 +237,7 @@ fn apply(on: bool) {
         // "Hitch in GPU" de 300 ms). O Shell guardava ~1 GB de vídeo e o Whisper da escuta do nome mais 1 GB: o jogo
         // fica com a placa (a escuta do nome pausa no modo jogo e volta sozinha depois)
         crate::aviso_jogo::mostrar(unsafe { GetForegroundWindow() });
+        crate::pilhas::release_hidden_thumbnails();
         crate::ui::gpu_soltar_escondidas_agora();
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(800)); // a escuta do nome sai antes (vê o modo jogo)
@@ -386,10 +409,23 @@ pub fn minimizar_para(alvo: HWND) {
     }
     let monitor = unsafe { MonitorFromWindow(alvo, MONITOR_DEFAULTTONEAREST) };
     let Some(game) = fullscreen_window_on_monitor(pid, monitor) else { return };
+    // Tela cheia exclusiva (ou "sempre em cima") não larga a tela só com outro app ativado: minimiza, como sempre. O sem
+    // borda comum fica: a outra janela o cobre, como no Alt+Tab do Windows. Minimizar fazia o jogo refazer a tela na volta
+    // (às vezes do tamanho errado, ou sem voltar)
+    let em_cima = unsafe { GetWindowLongW(game, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    if !em_cima && EXCLUSIVE_WINDOW.load(Ordering::Relaxed) != game.0 as isize {
+        return;
+    }
     if unsafe { ShowWindowAsync(game, SW_SHOWMINNOACTIVE).as_bool() } {
         FULLSCREEN_WINDOW.store(game.0 as isize, Ordering::Relaxed);
         log!("game mode: requested minimizing {} to switch apps", s().name);
     }
+}
+
+/// a janela é do jogo do modo jogo
+pub fn e_do_jogo(h: HWND) -> bool {
+    let pid = GAME_PID.load(Ordering::Relaxed);
+    pid != 0 && window_pid(h) == pid
 }
 
 pub fn na_frente() -> bool {
@@ -411,6 +447,13 @@ pub fn use_windows_switcher(prefer_mac_for_games: bool) -> bool {
 mod switching_tests {
     use super::*;
     use comum::windows::core::w;
+
+    #[test]
+    fn steam_desktop_dock_processes_are_excluded_from_game_detection() {
+        for exe in ["dock_64.exe", "mydock.exe", "dockmod.exe", "dockmod64.exe"] {
+            assert!(NOT_GAMES.contains(&exe));
+        }
+    }
 
     #[test]
     fn prefers_the_minimized_game_over_its_launcher() {
@@ -451,6 +494,10 @@ mod switching_tests {
         assert!(use_windows_switcher(false));
         assert!(!use_windows_switcher(true));
         EXCLUSIVE_WINDOW.store(game.hwnd.0 as isize, Ordering::Relaxed);
+        // A foreground notification and a later periodic check can both see a minimized game.
+        remember_fullscreen_window(game.hwnd, false);
+        remember_fullscreen_window(game.hwnd, true);
+        assert_eq!(fullscreen_window_to_activate([launcher.hwnd, game.hwnd]), Some(game.hwnd));
         assert!(use_windows_switcher(true));
         assert_eq!(last_fullscreen_window(pid.wrapping_add(1)), None);
         let destroyed = game.hwnd;

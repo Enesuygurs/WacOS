@@ -1,12 +1,15 @@
 [package]
-name = "wacos-gancho-teste"
+name = "wacos-gancho"
 version = "0.1.0"
 edition = "2021"
-description = "Prova de conceito: a carregadora WacOSGancho.dll em Rust sem a biblioteca padrão"
+description = "A carregadora WacOSGancho.dll / WacOSGancho32.dll (o gancho do Windows), sem a biblioteca padrão e sem a CRT"
 publish = false
+build = "build.rs"
 
+# x86_64 -> WacOSGancho.dll; i686 -> WacOSGancho.dll também, que o build-rust.ps1 copia como WacOSGancho32.dll
+# (o recursos.rs liga o WacOSGancho32.res no alvo de 32 bits, como faz com a WacOSWindow32)
 [lib]
-name = "WacOSGanchoRust"
+name = "WacOSGancho"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 

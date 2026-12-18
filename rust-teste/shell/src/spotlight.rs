@@ -19,7 +19,7 @@ use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Networking::WinHttp::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::DataExchange::*;
@@ -43,10 +43,12 @@ use crate::indice;
 use crate::voz;
 use crate::launchpad;
 use crate::quicklook;
-use crate::{anim, apps, backdrop, dock, liquid, log, menubar, shell, ui, vidro};
+use crate::{anim, apps, backdrop, dock, log, menubar, shell, ui, vidro};
 
 #[path = "apps_grade.rs"]
 mod grade;
+#[path = "spotlight_smart.rs"]
+mod smart;
 
 // ---- medidas (pt): Sequoia 720 × 60; Tahoe 640 × 56 (seções 39 e 56); Golden Gate barra de 520 × 85 e painel separado
 const RADIUS: f32 = 22.0;
@@ -80,6 +82,49 @@ const WM_SP_FRAME: u32 = WM_APP + 63;
 const WM_SP_SUGG: u32 = WM_APP + 64;
 const WM_SP_FORA: u32 = WM_APP + 65;
 const WM_SP_VOZ: u32 = WM_APP + 66; // voz.rs: o texto falado (ditado pelo microfone do campo)
+const WM_SP_COMMIT: u32 = WM_APP + 67; // backdrop::after_commit: o quadro no vidro já foi entregue ao compositor
+
+#[derive(Clone, PartialEq, Eq)]
+struct BackdropKey {
+    mode: u8,
+    w: u32,
+    h: u32,
+    pw: u32,
+    tint: [u32; 4],
+    reveal: bool,
+    broken: u32,
+    fg: [u32; 2],
+}
+
+static COMMIT_PENDENTE: AtomicBool = AtomicBool::new(false);
+static COMMIT_AT: Global<f64> = Global::new(0.0);
+static LAST_GLASS_PAINT: Global<f64> = Global::new(0.0);
+static LAST_FADE: Global<(f32, f32, f32, f32)> = Global::new((-1.0, -1.0, -1.0, -1.0));
+static LAST_BACKDROP: Global<Option<BackdropKey>> = Global::new(None);
+static MON_CACHE: Global<(isize, f64)> = Global::new((0, 16.0));
+
+/// período real (ms) do monitor onde o painel está aberto (evita inundar o CompositionDrawingSurface a 240 Hz num monitor de 60–75 Hz)
+fn mon_period_ms(h: HWND) -> f64 {
+    unsafe {
+        let hm = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
+        let key = hm.0 as isize;
+        let cached = *MON_CACHE.get();
+        if cached.0 == key && cached.1 > 0.0 {
+            return cached.1;
+        }
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut period = 1000.0 / 60.0;
+        if GetMonitorInfoW(hm, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+            if EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() && dm.dmDisplayFrequency >= 30 {
+                period = 1000.0 / (dm.dmDisplayFrequency.min(360) as f64);
+            }
+        }
+        *MON_CACHE.get() = (key, period);
+        period
+    }
+}
 const T_SEARCH: usize = 1;
 const T_CARET: usize = 2;
 const T_ICONS: usize = 3;
@@ -103,8 +148,9 @@ enum Kind {
     Calc = 7,
     Web = 8,
     Ai = 9,
+    Timer = 10,
 }
-const KINDS: [Kind; 10] = [Kind::App, Kind::Setting, Kind::Doc, Kind::Folder, Kind::Image, Kind::Media, Kind::Other, Kind::Calc, Kind::Web, Kind::Ai];
+const KINDS: [Kind; 11] = [Kind::App, Kind::Setting, Kind::Doc, Kind::Folder, Kind::Image, Kind::Media, Kind::Other, Kind::Calc, Kind::Web, Kind::Ai, Kind::Timer];
 #[derive(Clone)]
 struct Res {
     kind: Kind,
@@ -345,6 +391,7 @@ struct S {
     open_at: f64,
     close_at: f64,
     last_frame: f64,
+    frame_active: bool,
     s: ui::GpuSurface,
     tf: Option<[IDWriteTextFormat; 7]>,
     query: String,
@@ -415,10 +462,17 @@ struct S {
     foto: Option<(f32, f32)>,
     /// atalho de palavra-chave ativo ("kl" + Tab: encerrar processo; os outros em Ajustes > Spotlight)
     kw: Option<palavras::Atalho>,
-    /// modo encerrar: (pid, detalhe original) de cada resultado, pelo índice em res
-    kill: Vec<(u32, String)>,
+    /// modo encerrar: (pids, detalhe original) de cada resultado, pelo índice em res
+    kill: Vec<(Vec<u32>, String)>,
     /// resultado armado pelo primeiro Enter (o segundo encerra); -1 = nenhum
     kill_armed: i32,
+    /// cache curto da lista de processos enquanto o usuário digita no modo `kl`
+    kill_procs: Vec<Proc>,
+    kill_procs_at: f64,
+    /// histórico recente de buscas nesta sessão (Alt+↑/↓)
+    history: Vec<String>,
+    hist_idx: Option<usize>,
+    hist_draft: String,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -443,6 +497,7 @@ fn s() -> &'static mut S {
         open_at: 0.0,
         close_at: 0.0,
         last_frame: 0.0,
+        frame_active: false,
         s: ui::GpuSurface::default(),
         tf: None,
         query: String::new(),
@@ -505,6 +560,11 @@ fn s() -> &'static mut S {
         kw: None,
         kill: Vec::new(),
         kill_armed: -1,
+        kill_procs: Vec::new(),
+        kill_procs_at: 0.0,
+        history: Vec::new(),
+        hist_idx: None,
+        hist_draft: String::new(),
     })
 }
 static GEN: AtomicI32 = AtomicI32::new(0);
@@ -555,49 +615,11 @@ fn metricas() {
 // ---- texto
 /// sem acentos, para "configuracoes" achar "Configurações"
 fn fold(t: &str) -> String {
-    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñ";
-    const TO: &str = "aaaaaeeeeiiiiooooouuuucn";
-    t.to_lowercase()
-        .chars()
-        .map(|c| match FROM.chars().position(|f| f == c) {
-            Some(i) => TO.chars().nth(i).unwrap(),
-            None => c,
-        })
-        .collect()
+    smart::fold(t)
 }
-/// 0 = não casa. Começo do nome > começo de uma palavra > iniciais > qualquer parte
+/// 0 = não casa. Começo do nome > começo de uma palavra > CamelCase > acrônimo > múltiplos termos > subcadeia > erro de 1 letra
 fn score(name: &str, q: &str) -> i32 {
-    let n = fold(name);
-    if q.is_empty() {
-        return 0;
-    }
-    if n == q {
-        return 120;
-    }
-    if n.starts_with(q) {
-        return 100;
-    }
-    let nc: Vec<char> = n.chars().collect();
-    for i in 1..nc.len() {
-        if matches!(nc[i - 1], ' ' | '-' | '.') && nc[i..].iter().collect::<String>().starts_with(q) {
-            return 80;
-        }
-    }
-    let mut ini = String::new();
-    let mut start = true;
-    for &c in &nc {
-        if start && c.is_alphanumeric() {
-            ini.push(c);
-        }
-        start = c == ' ' || c == '-';
-    }
-    if q.chars().count() >= 2 && ini.starts_with(q) {
-        return 70;
-    }
-    if n.contains(q) {
-        return 50;
-    }
-    0
+    smart::smart_score(name, q)
 }
 fn eh_win(target: &str) -> bool {
     target.starts_with(WIN_PREFIXO)
@@ -1037,144 +1059,9 @@ fn scan_apps() {
         APPS_SCANNING.store(false, Ordering::Relaxed);
     });
 }
-// ---- calculadora: + - × ÷ ^ %, parênteses, vírgula ou ponto decimal
-struct Calc<'a> {
-    p: &'a [char],
-    i: usize,
-    ok: bool,
-}
-impl Calc<'_> {
-    fn c(&self) -> char {
-        self.p.get(self.i).copied().unwrap_or('\0')
-    }
-    fn ws(&mut self) {
-        while self.c() == ' ' {
-            self.i += 1;
-        }
-    }
-    fn num(&mut self) -> f64 {
-        self.ws();
-        match self.c() {
-            '(' => {
-                self.i += 1;
-                let v = self.expr();
-                self.ws();
-                if self.c() == ')' {
-                    self.i += 1;
-                } else {
-                    self.ok = false;
-                }
-                return v;
-            }
-            '-' => {
-                self.i += 1;
-                return -self.num();
-            }
-            '+' => {
-                self.i += 1;
-                return self.num();
-            }
-            _ => {}
-        }
-        let mut t = String::new();
-        while self.c().is_ascii_digit() || self.c() == '.' || self.c() == ',' {
-            t.push(if self.c() == ',' { '.' } else { self.c() });
-            self.i += 1;
-        }
-        if t.is_empty() {
-            self.ok = false;
-            return 0.0;
-        }
-        let mut v: f64 = t.parse().unwrap_or_else(|_| {
-            self.ok = false;
-            0.0
-        });
-        self.ws();
-        if self.c() == '%' {
-            self.i += 1;
-            v /= 100.0;
-        }
-        v
-    }
-    fn pow(&mut self) -> f64 {
-        let b = self.num();
-        self.ws();
-        if self.c() == '^' {
-            self.i += 1;
-            return b.powf(self.pow());
-        }
-        b
-    }
-    fn term(&mut self) -> f64 {
-        let mut v = self.pow();
-        loop {
-            self.ws();
-            match self.c() {
-                '*' | 'x' | '×' => {
-                    self.i += 1;
-                    v *= self.pow();
-                }
-                '/' | '÷' => {
-                    self.i += 1;
-                    let dd = self.pow();
-                    if dd == 0.0 {
-                        self.ok = false;
-                    } else {
-                        v /= dd;
-                    }
-                }
-                _ => return v,
-            }
-        }
-    }
-    fn expr(&mut self) -> f64 {
-        let mut v = self.term();
-        loop {
-            self.ws();
-            match self.c() {
-                '+' => {
-                    self.i += 1;
-                    v += self.term();
-                }
-                '-' => {
-                    self.i += 1;
-                    v -= self.term();
-                }
-                _ => return v,
-            }
-        }
-    }
-}
+// ---- calculadora, conversões e expressões inteligentes
 fn calculate(q: &str) -> Option<String> {
-    let (mut op, mut digit) = (false, false);
-    for c in q.chars() {
-        if c.is_ascii_digit() {
-            digit = true;
-        } else if "+-*/x×÷^%()".contains(c) {
-            op = true;
-        } else if !" .,".contains(c) {
-            return None;
-        }
-    }
-    if !digit || !op {
-        return None;
-    }
-    let chars: Vec<char> = q.chars().collect();
-    let mut c = Calc { p: &chars, i: 0, ok: true };
-    let v = c.expr();
-    c.ws();
-    if !c.ok || c.i < chars.len() || !v.is_finite() {
-        return None;
-    }
-    // %.10g e vírgula decimal, como no Brasil
-    let mut t = format!("{:.10}", v);
-    if t.contains('.') {
-        t = t.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
-    if v.abs() >= 1e10 {
-        t = format!("{v:e}");
-    }
-    Some(t.replace('.', ","))
+    smart::eval_math(q)
 }
 // ---- arquivos
 fn kind_of(path: &str, dir: bool) -> Kind {
@@ -1291,12 +1178,15 @@ fn icon_key(r: &Res) -> String {
         Kind::Calc => "calc".into(),
         Kind::Web => "web".into(),
         Kind::Ai => "siri".into(),
+        Kind::Timer => "timer".into(),
         _ => format!("file:{}", r.target),
     }
 }
 /// moldura do Windows em volta de um ícone pequeno ampliado (borda opaca, faixa transparente por dentro)
 fn framed(sz: u32, px: &[u8]) -> bool {
-    if sz < 40 {
+    // ícone que não é quadrado (largura sz, altura maior ou menor): o índice passava do fim do buffer e o Shell caía
+    // no meio da indexação (issues #575, #551, #541; "len 263168, index 263179" num ícone 256x257)
+    if sz < 40 || px.len() < (sz as usize) * (sz as usize) * 4 {
         return false;
     }
     let a = |x: u32, y: u32| px[((y * sz + x) * 4 + 3) as usize];
@@ -1532,6 +1422,7 @@ fn section(k: Kind) -> String {
         Kind::Calc => tr("Calculadora"),
         Kind::Web => tr("Web"),
         Kind::Ai => "Siri".into(),
+        Kind::Timer => tr("Timer"),
         Kind::Other => tr("Outros"),
     }
 }
@@ -1688,7 +1579,7 @@ fn chip_allows(k: Kind, name: &str) -> bool {
 }
 fn mode_allows(k: Kind) -> bool {
     match s().mode {
-        1 => k == Kind::App || k == Kind::Calc,
+        1 => matches!(k, Kind::App | Kind::Calc | Kind::Timer),
         2 => matches!(k, Kind::Doc | Kind::Folder | Kind::Image | Kind::Media | Kind::Other),
         3 => k == Kind::Setting,
         _ => true,
@@ -1882,6 +1773,8 @@ fn enter_keyword(k: palavras::Atalho) {
     let st = s();
     st.query.clear();
     st.sel_all = false;
+    st.hist_idx = None;
+    st.kill_procs_at = 0.0;
     st.cur.fim();
     match k.acao {
         palavras::Acao::Apps | palavras::Acao::Files | palavras::Acao::Settings => {
@@ -1930,9 +1823,14 @@ fn run_target(q: &str) -> (String, String) {
     }
 }
 fn run_keyword(k: &palavras::Atalho, q: &str) {
+    run_keyword_ex(k, q, false);
+}
+fn run_keyword_ex(k: &palavras::Atalho, q: &str, admin: bool) {
     if q.is_empty() {
         return;
     }
+    let st = s();
+    history_push(&mut st.history, &mut st.hist_idx, &mut st.hist_draft, q);
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
@@ -1942,7 +1840,7 @@ fn run_keyword(k: &palavras::Atalho, q: &str) {
         palavras::Acao::Run => {
             // como o Executar do Windows: programa, pasta, documento ou endereço, com argumentos depois do espaço
             let (f, a) = run_target(q);
-            shell::abrir(Some("open"), &f, &a, "", SW_SHOWNORMAL);
+            shell::abrir(Some(if admin { "runas" } else { "open" }), &f, &a, "", SW_SHOWNORMAL);
         }
         _ => {
             if let Some(u) = palavras::url_para(k, &url_encode(q)) {
@@ -1958,14 +1856,15 @@ struct Proc {
     path: String,
     title: String,
 }
-/// os processos que casam com o texto: nome do executável contém o texto (sem acento, sem ".exe");
+/// os processos que casam com o texto: nome do executável (sem ".exe") ou título da janela contém o texto;
 /// os que têm janela vêm primeiro, depois por nome e pid
 fn kill_order(procs: &[Proc], q: &str) -> Vec<usize> {
     let q = fold(q.trim());
     let mut v: Vec<usize> = (0..procs.len())
         .filter(|&i| {
             let n = fold(&procs[i].exe);
-            q.is_empty() || n.trim_end_matches(".exe").contains(&q)
+            let t = fold(&procs[i].title);
+            q.is_empty() || n.trim_end_matches(".exe").contains(&q) || (!t.is_empty() && t.contains(&q))
         })
         .collect();
     v.sort_by(|&a, &b| {
@@ -1973,6 +1872,39 @@ fn kill_order(procs: &[Proc], q: &str) -> Vec<usize> {
         pa.title.is_empty().cmp(&pb.title.is_empty()).then_with(|| pa.exe.to_lowercase().cmp(&pb.exe.to_lowercase())).then(pa.pid.cmp(&pb.pid))
     });
     v
+}
+struct KillGroup {
+    exe: String,
+    path: String,
+    pids: Vec<u32>,
+    detail: String,
+}
+fn group_processes(procs: &[Proc], order: &[usize]) -> Vec<KillGroup> {
+    let mut groups: Vec<KillGroup> = Vec::new();
+    let mut by_exe: HashMap<String, usize> = HashMap::new();
+    for &idx in order {
+        let p = &procs[idx];
+        let key = p.exe.to_lowercase();
+        if let Some(&gi) = by_exe.get(&key) {
+            let g = &mut groups[gi];
+            g.pids.push(p.pid);
+            if g.path.is_empty() && !p.path.is_empty() {
+                g.path = p.path.clone();
+            }
+            let cnt = g.pids.len();
+            let first_title = g.detail.split(" · ").next().filter(|t| !t.starts_with("PID ") && !t.contains(" processos") && !t.contains(" processes")).unwrap_or("").to_string();
+            g.detail = if first_title.is_empty() {
+                format!("{cnt} {}", tr_pick("processos", "processes"))
+            } else {
+                format!("{first_title} · {cnt} {}", tr_pick("processos", "processes"))
+            };
+        } else {
+            let gi = groups.len();
+            by_exe.insert(key, gi);
+            groups.push(KillGroup { exe: p.exe.clone(), path: p.path.clone(), pids: vec![p.pid], detail: kill_detail(p) });
+        }
+    }
+    groups
 }
 fn list_processes() -> Vec<Proc> {
     // o título da primeira janela visível de cada processo, para distinguir os do mesmo nome
@@ -2031,16 +1963,20 @@ fn build_kill(q: &str) {
     let st = s();
     st.kill.clear();
     st.kill_armed = -1;
-    let procs = list_processes();
-    let order = kill_order(&procs, q);
+    let now = anim::now();
+    if st.kill_procs.is_empty() || now - st.kill_procs_at > 2000.0 {
+        st.kill_procs = list_processes();
+        st.kill_procs_at = now;
+    }
+    let order = kill_order(&st.kill_procs, q);
+    let groups = group_processes(&st.kill_procs, &order);
     if !liquid::golden() {
         st.rows.push(row(&tr_pick("Processos", "Processes"), -1, RowType::Head));
     }
-    for i in order.into_iter().take(300) {
-        let p = &procs[i];
-        let d = kill_detail(p);
-        push_res(res(Kind::Other, &p.exe, &p.path, &d, 0), RowType::Row);
-        st.kill.push((p.pid, d));
+    for g in groups.into_iter().take(200) {
+        let name = if g.pids.len() > 1 { format!("{} ({})", g.exe, g.pids.len()) } else { g.exe };
+        push_res(res(Kind::Other, &name, &g.path, &g.detail, 0), RowType::Row);
+        s().kill.push((g.pids, g.detail));
     }
 }
 fn kill_disarm() {
@@ -2063,7 +1999,7 @@ fn terminate(pid: u32) -> bool {
         ok
     }
 }
-/// Enter no modo encerrar: o primeiro arma a linha, o segundo (na mesma linha) encerra o processo
+/// Enter no modo encerrar: o primeiro arma a linha, o segundo (na mesma linha) encerra o(s) processo(s)
 fn kill_enter(rowi: i32) {
     let st = s();
     if rowi < 0 || rowi as usize >= st.rows.len() || st.rows[rowi as usize].res < 0 {
@@ -2076,13 +2012,21 @@ fn kill_enter(rowi: i32) {
     if st.kill_armed != ri {
         kill_disarm();
         st.kill_armed = ri;
-        st.res[ri as usize].detail = tr_pick("Enter de novo para encerrar", "Press Enter again to kill");
+        let cnt = st.kill[ri as usize].0.len();
+        st.res[ri as usize].detail = if cnt > 1 {
+            format!("{} ({cnt})", tr_pick("Enter de novo para encerrar todos", "Press Enter again to kill all"))
+        } else {
+            tr_pick("Enter de novo para encerrar", "Press Enter again to kill")
+        };
         paint();
         return;
     }
-    let (pid, name) = (st.kill[ri as usize].0, st.res[ri as usize].name.clone());
-    if terminate(pid) {
-        log!("spotlight: encerrou {name} (pid {pid})");
+    let pids = st.kill[ri as usize].0.clone();
+    let name = st.res[ri as usize].name.clone();
+    let killed = pids.iter().filter(|&&pid| terminate(pid)).count();
+    if killed > 0 {
+        log!("spotlight: encerrou {name} ({killed}/{} pids)", pids.len());
+        s().kill_procs_at = 0.0;
         refresh();
         // a seleção fica perto de onde estava
         let st = s();
@@ -2095,7 +2039,7 @@ fn kill_enter(rowi: i32) {
             }
         }
     } else {
-        log!("spotlight: não encerrou {name} (pid {pid})");
+        log!("spotlight: não encerrou {name} (pids {:?})", pids);
         st.kill_armed = -1;
         st.res[ri as usize].detail = tr_pick("Sem permissão para encerrar", "Access denied");
         paint();
@@ -2191,12 +2135,27 @@ fn rebuild() {
     let by_score = |a: &Res, b: &Res| b.score.cmp(&a.score).then(a.name.chars().count().cmp(&b.name.chars().count()));
     apps_r.sort_by(by_score);
     set_r.sort_by(by_score);
-    // melhor resultado: a conta; senão o de maior nota (o app ganha no empate e de pasta/arquivo com nota parecida)
+    // melhor resultado: resposta instantânea (cálculo, conversão, caminho ou endereço); senão o de maior nota
     let mut groups: Vec<(String, Vec<Res>)> = Vec::new();
     let mut top: Option<Res> = None;
-    if let Some(c) = calculate(&st.query) {
+    st.calc.clear();
+    if let Some(ans) = smart::instant_answer(&st.query) {
+        top = Some(match ans.kind {
+            smart::AnswerKind::Calc => {
+                st.calc = ans.display.clone();
+                res(Kind::Calc, &ans.display, &ans.value, &ans.detail, 0)
+            }
+            smart::AnswerKind::DirectUrl => res(Kind::Web, &format!("{} {}", tr_pick("Abrir", "Open"), ans.display), &ans.value, "", 0),
+            smart::AnswerKind::DirectPath { is_dir } => {
+                let k = if is_dir { Kind::Folder } else { kind_of(&ans.value, false) };
+                res(k, &ans.display, &ans.value, &ans.detail, 0)
+            }
+        });
+    } else if let Some(c) = (shell::setting("spotlight_conversoes", "0") == "1").then(|| comum::unidades::converte_frase(&st.query)).flatten() {
         st.calc = c.clone();
         top = Some(res(Kind::Calc, &c, &c, &st.query.clone(), 0));
+    } else if let Some(seg) = (shell::setting("spotlight_timer", "0") == "1").then(|| comum::unidades::timer_frase(&st.query)).flatten() {
+        top = Some(res(Kind::Timer, &format!("{} {}", tr("Timer de"), crate::ilha::dur_txt(seg)), &seg.to_string(), "", 0));
     } else {
         let mut best: Option<&Res> = None;
         let mut best_score = 0;
@@ -2470,11 +2429,15 @@ unsafe fn draw_icon(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, r: &Res, 
         sym(rt, "apple.intelligence", rf(bx.left + k, bx.top + k, bx.right - k, bx.bottom - k), br);
         return;
     }
-    if r.kind == Kind::Calc || r.kind == Kind::Web {
+    if matches!(r.kind, Kind::Calc | Kind::Web | Kind::Timer) {
         br.SetColor(&p.text2);
         let k = (bx.right - bx.left) * 0.12;
         let inn = rf(bx.left + k, bx.top + k, bx.right - k, bx.bottom - k);
-        if !sym(rt, if r.kind == Kind::Web { "globe" } else { "plus.magnifyingglass" }, inn, br) {
+        if !sym(rt, match r.kind {
+            Kind::Web => "globe",
+            Kind::Timer => "timer",
+            _ => "plus.magnifyingglass",
+        }, inn, br) {
             rt.DrawEllipse(&ell(pt((inn.left + inn.right) / 2.0, (inn.top + inn.bottom) / 2.0), (inn.right - inn.left) / 2.0, (inn.bottom - inn.top) / 2.0), br, 1.0, None);
         }
         return;
@@ -2558,6 +2521,7 @@ fn accessory(r: &Res) -> String {
         }
         Kind::Web => "\u{2197}".into(),
         Kind::Calc => tr("Calculadora"),
+        Kind::Timer => tr("Relógio"),
         _ => r.detail.rsplit('\\').next().unwrap_or(&r.detail).to_string(),
     }
 }
@@ -2569,22 +2533,34 @@ fn compact() -> bool {
 fn since() -> f32 {
     ((anim::now() - s().reveal_at) / 1000.0) as f32
 }
-/// 0 = ainda na gota, 1 = no lugar (no vídeo: se separam de ~170 a ~330 ms)
+/// 0 = ainda na gota, 1 = no lugar. Medido quadro a quadro num vídeo do Tahoe (30 fps): a cauda já se forma enquanto
+/// a ponta recua (40 ms); em ~100 ms são quatro contas grudadas, com 65 % da altura; o fio solta da cápsula em ~170 ms,
+/// as contas se separam em ~200-240 ms e param em ~300 ms, sem quicar. Sem espera no começo: as da direita atrasam
+/// um pouco, o que afina a cauda para a ponta
+/// "Animações líquidas" com o vidro real: os círculos são as gotas do SplitButton do rust-glass
+fn liq_gotas() -> bool {
+    comum::liquido::ligado() && liquid::on() && !liquid::leopard() && backdrop::real()
+}
 fn circ_e(i: i32) -> f32 {
     if !s().reveal {
         return 0.0;
     }
-    let t = since() - 0.15 - i as f32 * 0.022;
+    if liq_gotas() {
+        // cada gota sai um pouco depois da anterior: mola 0,40 + 0,055 × i s, amortecimento 0,72 (SplitButton)
+        let t = comum::liquido::tuning(comum::liquido::Tuning::new(0.40 + 0.055 * i as f32, 0.72));
+        return anim::spring(since(), t.response, t.damping);
+    }
+    let t = since() - i as f32 * 0.015;
     if t <= 0.0 {
         0.0
     } else if t > 1.2 {
         1.0
     } else {
-        anim::spring(t, 0.24, 0.78)
+        anim::spring(t, 0.36, 0.92)
     }
 }
 fn goo_animating() -> bool {
-    s().reveal && anim::now() - s().reveal_at < 950.0
+    s().reveal && anim::now() - s().reveal_at < if liq_gotas() { 1400.0 } else { 650.0 }
 }
 fn pill_w() -> f32 {
     let st = s();
@@ -2607,6 +2583,16 @@ fn circle_rect(i: i32) -> RectF {
 /// o círculo i agora (DIP): começa agrupado logo depois da ponta da cápsula (a gota), cresce e vai para o lugar
 fn circle_now(i: i32, cdx: f32) -> RectF {
     let fh = s().field_h;
+    if liq_gotas() {
+        // SplitButton: a gota sai da ponta da cápsula com 45 % do tamanho e anda até o lugar (pode passar e voltar)
+        let c = circle_rect(i);
+        let t = circ_e(i);
+        let xf = (c.left + c.right) / 2.0 + cdx;
+        let x0 = cap_end(pill_w() + cdx) - fh / 2.0;
+        let cx = x0 + (xf - x0) * t;
+        let r = fh * (0.45 + 0.55 * t.clamp(0.0, 1.0)) / 2.0;
+        return rf(cx - r, fh / 2.0 - r, cx + r, fh / 2.0 + r);
+    }
     let c = circle_rect(i);
     let (e, r) = (circ_e(i), fh / 2.0);
     let xf = (c.left + c.right) / 2.0 + cdx;
@@ -2614,7 +2600,7 @@ fn circle_now(i: i32, cdx: f32) -> RectF {
     let x0 = (c0.left + c0.right) / 2.0 + cdx;
     let xs = x0 - r * 0.55 + (xf - x0) * 0.62;
     let cx = xs + (xf - xs) * e;
-    let grow = 0.70 + 0.30 * e.min(1.0);
+    let grow = 0.40 + 0.60 * e.min(1.0); // a cauda começa fina (no vídeo, ~45 % da altura) e as contas crescem no lugar
     let sp = (e * (1.0 - e) * 4.0).clamp(0.0, 1.0);
     let (rx, ry) = (r * grow * (1.0 + 0.10 * sp), r * grow * (1.0 - 0.05 * sp));
     rf(cx - rx, fh / 2.0 - ry, cx + rx, fh / 2.0 + ry)
@@ -2625,7 +2611,7 @@ fn cap_end(pw: f32) -> f32 {
     if !st.reveal {
         return st.w;
     }
-    st.w - (st.w - pw) * anim::spring(since(), 0.20, 0.64)
+    st.w - (st.w - pw) * anim::spring(since(), 0.18, 0.92) // ~100 ms, quase sem passar do ponto (no vídeo, nada)
 }
 fn mode_name(m: i32) -> String {
     match m {
@@ -2659,7 +2645,7 @@ fn transition() -> (f32, f32) {
         return (1.0, 1.0);
     }
     let now = anim::now();
-    let p = anim::painel(st.open, st.open_at, st.close_at, now); // fechar no meio da abertura: sai de onde estava
+    let p = anim::painel_classico(st.open, st.open_at, st.close_at, now); // fechar no meio da abertura: sai de onde estava
     (p.fade, p.scale)
 }
 fn push_op(dc: &ID2D1DeviceContext, op: f32, mask: Option<&ID2D1Brush>) {
@@ -2822,6 +2808,7 @@ pub fn paint() {
         paint_leopard();
         return;
     }
+    *LAST_GLASS_PAINT.get() = anim::now();
     let k = sc();
     let (wpx, hpx) = ((st.w * k).round() as i32, (st.win_h * k).round() as i32);
     // desenho dentro do vidro (mesmo quadro que ele); a janela de cima fica vazia, só para o mouse e o teclado
@@ -2848,6 +2835,9 @@ pub fn paint() {
     }
     if in_glass {
         backdrop::content_end(st.back);
+        COMMIT_PENDENTE.store(true, Ordering::Release);
+        *COMMIT_AT.get() = anim::now();
+        backdrop::after_commit(st.wnd, WM_SP_COMMIT);
     } else {
         ui::gpu_end(&mut st.s);
     }
@@ -2860,48 +2850,90 @@ pub fn paint() {
     let pw = if liquid::on() { pill_w().max(st.w.min(st.pill)) } else { st.w };
     let compact_ = liquid::on() && morph_t() < 0.995;
     let real = backdrop::real();
-    if compact_ && real {
-        let cw = cap_end(pw);
-        let ca = 1.0 - morph_t();
-        let cdx = pw - pill_w();
-        let mut pcs = Vec::new();
-        if goo_animating() && ca > 0.04 {
-            let mut g = backdrop::Piece { r: rf(0.0, 0.0, st.w * k, h * k), radius: h / 2.0 * k, goo: true, cap: rf(0.0, 0.0, cw * k, h * k), cap_r: h / 2.0 * k, broken: st.broken, ..Default::default() };
-            for i in 0..4 {
-                let c = circle_now(i, cdx);
-                g.circ.push(ell(pt((c.left + c.right) / 2.0 * k, (c.top + c.bottom) / 2.0 * k), (c.right - c.left) / 2.0 * ca * k, (c.bottom - c.top) / 2.0 * ca * k));
-            }
-            pcs.push(g);
-        } else {
-            pcs.push(backdrop::Piece { r: rf(0.0, 0.0, cw * k, h * k), radius: spot_r(h).min(h / 2.0) * k, ..Default::default() });
-            // Discord (3mk, Tahoe): parados, os quatro círculos não tinham vidro nem fundo (o liquid::tile só sai sem o
-            // vidro real) e sumiam sobre um fundo branco; agora cada um é uma peça de vidro como a cápsula
-            if st.reveal && ca > 0.04 {
+    let goo = compact_ && real && goo_animating() && (1.0 - morph_t()) > 0.04;
+    let fpw_key = if liquid::golden() && (real || !compact_) { st.w.min(GG_BAR_W) } else { pw };
+    let bkey = BackdropKey {
+        mode: if compact_ && real { 1 } else if liquid::golden() && (real || !compact_) { 2 } else if liquid::on() && real { 3 } else { 4 },
+        w: (st.w * k).to_bits(),
+        h: (h * k).to_bits(),
+        pw: (pw * k).to_bits(),
+        tint: [tint.r.to_bits(), tint.g.to_bits(), tint.b.to_bits(), tint.a.to_bits()],
+        reveal: st.reveal,
+        broken: st.broken,
+        fg: [fpw_key.to_bits(), st.field_h.to_bits()],
+    };
+    if goo || LAST_BACKDROP.get().as_ref() != Some(&bkey) {
+        *LAST_BACKDROP.get() = if goo { None } else { Some(bkey) };
+        if compact_ && real {
+            let cw = cap_end(pw);
+            let ca = 1.0 - morph_t();
+            let cdx = pw - pill_w();
+            let mut pcs = Vec::new();
+            if comum::liquido::ligado() && !liquid::leopard() {
+                // "Animações líquidas": a cápsula e os quatro círculos são um vidro só do rust-glass (SplitButton): as
+                // formas se fundem por mínimo suave como gotas; a atração só existe enquanto elas se mexem
+                use comum::liquido::{Corner, Material, Vidro};
+                let cap = rf(0.0, 0.0, cw, h);
+                let mut v = Vidro::new(cap, Corner::Capsule, Material::REGULAR).darkness(ui::dark() as u32 as f32);
+                if ca > 0.04 && (st.reveal || goo_animating()) {
+                    for i in 0..4 {
+                        let c = circle_now(i, cdx);
+                        let (cx, cy, r) = ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0, (c.right - c.left) / 2.0 * ca);
+                        v = v.com(rf(cx - r, cy - r, cx + r, cy + r), Corner::Capsule, None);
+                    }
+                }
+                // a atração só existe com as gotas em movimento: nenhuma dentro da principal, nenhuma depois de
+                // separadas (SplitButton: 22 × smoothstep(0, 0,25, a da frente) × (1 − smoothstep(0,55, 0,96, a de trás)))
+                let (mut lead, mut tail) = (0.0f32, 1.0f32);
+                for i in 0..4 {
+                    let t = circ_e(i).clamp(0.0, 1.0);
+                    lead = lead.max(t);
+                    tail = tail.min(t);
+                }
+                v.fuse = 22.0 * comum::liquido::smoothstep(0.0, 0.25, lead) * (1.0 - comum::liquido::smoothstep(0.55, 0.96, tail));
+                pcs.push(backdrop::Piece { r: rf(0.0, 0.0, st.w * k, h * k), radius: h / 2.0 * k, camadas: vec![backdrop::Camada::Vidro(v, 0)], ..Default::default() });
+            } else if goo_animating() && ca > 0.04 {
+                let mut g = backdrop::Piece { r: rf(0.0, 0.0, st.w * k, h * k), radius: h / 2.0 * k, goo: true, cap: rf(0.0, 0.0, cw * k, h * k), cap_r: h / 2.0 * k, broken: st.broken, ..Default::default() };
                 for i in 0..4 {
                     let c = circle_now(i, cdx);
-                    let cr = (c.bottom - c.top) / 2.0;
-                    pcs.push(backdrop::Piece { r: rf(c.left * k, c.top * k, c.right * k, c.bottom * k), radius: cr * k, ..Default::default() });
+                    g.circ.push(ell(pt((c.left + c.right) / 2.0 * k, (c.top + c.bottom) / 2.0 * k), (c.right - c.left) / 2.0 * ca * k, (c.bottom - c.top) / 2.0 * ca * k));
+                }
+                pcs.push(g);
+            } else {
+                pcs.push(backdrop::Piece { r: rf(0.0, 0.0, cw * k, h * k), radius: spot_r(h).min(h / 2.0) * k, ..Default::default() });
+                // Discord (3mk, Tahoe): parados, os quatro círculos não tinham vidro nem fundo (o liquid::tile só sai sem o
+                // vidro real) e sumiam sobre um fundo branco; agora cada um é uma peça de vidro como a cápsula
+                if st.reveal && ca > 0.04 {
+                    for i in 0..4 {
+                        let c = circle_now(i, cdx);
+                        let cr = (c.bottom - c.top) / 2.0;
+                        pcs.push(backdrop::Piece { r: rf(c.left * k, c.top * k, c.right * k, c.bottom * k), radius: cr * k, ..Default::default() });
+                    }
                 }
             }
+            backdrop::set_pieces(st.back, st.w * k, h * k, &pcs, tint, 10.0);
+        } else if liquid::golden() && (real || !compact_) {
+            // o campo e o painel de baixo são duas peças, com ou sem o vidro real (GitLab #16: sem ele o vidro era um
+            // retângulo só, da largura do painel, e ficava um desfoque largo dos dois lados do campo, mais estreito)
+            let fpw = st.w.min(GG_BAR_W);
+            let fx = (st.w - fpw) / 2.0;
+            let mut pcs = vec![backdrop::Piece { r: rf(fx * k, 0.0, (fx + fpw) * k, st.field_h * k), radius: st.field_h / 2.0 * k, ..Default::default() }];
+            if h > st.field_h + 1.5 {
+                pcs.push(backdrop::Piece { r: rf(0.0, (st.field_h + st.gg_gap) * k, st.w * k, h * k), radius: 30.0 * k, ..Default::default() });
+            }
+            backdrop::set_pieces(st.back, st.w * k, h * k, &pcs, tint, 10.0);
+        } else if liquid::on() && real {
+            backdrop::set_pieces(st.back, st.w * k, h * k, &[backdrop::Piece { r: rf(0.0, 0.0, pw * k, h * k), radius: spot_r(h) * k, ..Default::default() }], tint, 10.0);
+        } else {
+            backdrop::set(st.back, pw * k, h * k, spot_r(h) * k, tint);
         }
-        backdrop::set_pieces(st.back, st.w * k, h * k, &pcs, tint, 10.0);
-    } else if liquid::golden() && (real || !compact_) {
-        // o campo e o painel de baixo são duas peças, com ou sem o vidro real (GitLab #16: sem ele o vidro era um
-        // retângulo só, da largura do painel, e ficava um desfoque largo dos dois lados do campo, mais estreito)
-        let fpw = st.w.min(GG_BAR_W);
-        let fx = (st.w - fpw) / 2.0;
-        let mut pcs = vec![backdrop::Piece { r: rf(fx * k, 0.0, (fx + fpw) * k, st.field_h * k), radius: st.field_h / 2.0 * k, ..Default::default() }];
-        if h > st.field_h + 1.5 {
-            pcs.push(backdrop::Piece { r: rf(0.0, (st.field_h + st.gg_gap) * k, st.w * k, h * k), radius: 30.0 * k, ..Default::default() });
-        }
-        backdrop::set_pieces(st.back, st.w * k, h * k, &pcs, tint, 10.0);
-    } else if liquid::on() && real {
-        backdrop::set_pieces(st.back, st.w * k, h * k, &[backdrop::Piece { r: rf(0.0, 0.0, pw * k, h * k), radius: spot_r(h) * k, ..Default::default() }], tint, 10.0);
-    } else {
-        backdrop::set(st.back, pw * k, h * k, spot_r(h) * k, tint);
     }
     let _ = pieces;
-    backdrop::fade(st.back, fade, scale, st.w * k / 2.0, st.field_h * k / 2.0);
+    let fkey = (fade, scale, st.w * k / 2.0, st.field_h * k / 2.0);
+    if *LAST_FADE.get() != fkey {
+        *LAST_FADE.get() = fkey;
+        backdrop::fade(st.back, fade, scale, fkey.2, fkey.3);
+    }
 }
 #[allow(clippy::too_many_lines)]
 unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f32, k_: f32, _pieces: &mut Vec<backdrop::Piece>) {
@@ -2942,7 +2974,10 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
     if compact_ {
         // cápsula + 4 círculos: contorno fino em cada peça e os símbolos
         let ce = cap_end(pw);
-        if goo_animating() && ca > 0.01 {
+        // o vidro do rust-glass já desenha a borda das gotas: sem o contorno de cima
+        let liq_borda = liq_gotas();
+        if liq_borda {
+        } else if goo_animating() && ca > 0.01 {
             let cs: Vec<D2D1_ELLIPSE> = (0..4)
                 .map(|i| {
                     let c = circle_now(i, cdx);
@@ -2979,7 +3014,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 }
                 let c = circle_now(i, cdx);
                 let cr = (c.bottom - c.top) / 2.0;
-                if !goo_animating() {
+                if !goo_animating() && !liq_borda {
                     if !backdrop::real() {
                         liquid::tile(&rt, c, cr, dark, 1.4);
                     }
@@ -2989,7 +3024,8 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                     liquid::rim(&rt, c, cr, dark, 0.8, if hov { 1.0 } else { 0.0 }, lx, ly);
                 }
                 const SYMS: [&str; 4] = ["square.grid.2x2", "folder", "slider.horizontal.3", "rectangle.on.rectangle"];
-                br.SetColor(&col(p.text2.r, p.text2.g, p.text2.b, p.text2.a * ((e - 0.55) / 0.4).clamp(0.0, 1.0)));
+                // os símbolos chegam no fim, quando as contas já se separaram (no vídeo: borrados em ~200 ms, nítidos em ~280)
+                br.SetColor(&col(p.text2.r, p.text2.g, p.text2.b, p.text2.a * ((e - 0.72) / 0.24).clamp(0.0, 1.0)));
                 let (cx, sz) = ((c.left + c.right) / 2.0, 11.0);
                 sym(&rt, SYMS[i as usize], rf(cx - sz, fh / 2.0 - sz, cx + sz, fh / 2.0 + sz), &br);
             }
@@ -3004,7 +3040,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         dc.DrawRoundedRectangle(&comum::rr(rf(0.5, 0.5, w_ - 0.5, h - 0.5), r_ - 0.5, r_ - 0.5), &br, 1.0, None);
     }
     // Golden Gate: a barra é uma cápsula escura e esfumada, com texto branco, centrada quando o painel é mais largo
-    let fpw = if gg { w_.min(GG_BAR_W) } else { pw };
+    // Tahoe: na cápsula com os círculos, o campo (e o microfone) acompanha a ponta que recua com a mola; antes o
+    // microfone pulava 256 px num quadro, porque st.pill vai direto para a largura curta quando o ponteiro chega
+    let fpw = if gg { w_.min(GG_BAR_W) } else if compact_ { cap_end(pw).max(pill_w()) } else { pw };
     let fx0 = if gg { (w_ - fpw) / 2.0 } else { 0.0 };
     let mut pf = p;
     let mut field_old = Matrix3x2::default();
@@ -3110,7 +3148,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         if !dica && st.kw.is_none() && selecao.is_none() && no_fim && st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
             let r = &st.res[st.rows[st.sel as usize].res as usize];
             let (ln, lq) = (r.name.to_lowercase(), st.query.to_lowercase());
-            if !matches!(r.kind, Kind::Web | Kind::Calc | Kind::Ai) && ln.starts_with(&lq) && r.name.chars().count() > st.query.chars().count() {
+            if !matches!(r.kind, Kind::Web | Kind::Calc | Kind::Ai | Kind::Timer) && ln.starts_with(&lq) && r.name.chars().count() > st.query.chars().count() {
                 let resto: String = r.name.chars().skip(st.query.chars().count()).collect();
                 text(&rt, &resto, &tf_f, rf(field.left + tw, 0.0, field.right, fh), &br, pf.place);
                 completou = true;
@@ -3280,10 +3318,12 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 if st.dragging && i as i32 == st.press {
                     continue;
                 }
-                if let Some(at) = st.cell_at.get(&rs.target) {
-                    r = rf(at.x, at.y + oy, at.x + (rw.r.right - rw.r.left), at.y + oy + (rw.r.bottom - rw.r.top));
+                if rw.sect != 7 {
+                    if let Some(at) = st.cell_at.get(&rs.target) {
+                        r = rf(at.x, at.y + oy, at.x + (rw.r.right - rw.r.left), at.y + oy + (rw.r.bottom - rw.r.top));
+                    }
                 }
-                let edit = st.edit && can_arrange();
+                let edit = st.edit && can_arrange() && rw.sect != 7;
                 if sel && !edit && (!gg || st.key_nav) {
                     br.SetColor(&p.hi);
                     dc.FillRoundedRectangle(&comum::rr(rf(r.left + 6.0, r.top + 4.0, r.right - 6.0, r.bottom - 4.0), 16.0, 16.0), &br);
@@ -3463,7 +3503,7 @@ fn place_rect() -> RECT {
         let (mut x, mut y) = (m.left + (m.right - m.left - wpx) / 2, m.top + ((m.bottom - m.top) as f32 * if liquid::on() { 0.30 } else { 0.22 }) as i32);
         if liquid::leopard() {
             x = m.right - wpx - 2;
-            y = m.top + menubar::height();
+            y = m.top + menubar::top_inset_on(hm);
         } else {
             // issue #88: a 125 % (1080p) o painel Apps passava da área livre e caía em cima do Dock: sobe o que faltar
             let wk = mi.rcWork;
@@ -3556,15 +3596,20 @@ fn step() -> bool {
     }
     layout();
     if st.edit || !st.cell_at.is_empty() {
-        for rw in st.rows.clone().iter().filter(|r| r.ty == RowType::App && r.res >= 0) {
-            let t = st.res[rw.res as usize].target.clone();
-            match st.cell_at.get_mut(&t) {
+        for i in 0..st.rows.len() {
+            let rw = &st.rows[i];
+            if rw.ty != RowType::App || rw.res < 0 || rw.sect == 7 {
+                continue;
+            }
+            let (rl, rt_) = (rw.r.left, rw.r.top);
+            let t = &st.res[rw.res as usize].target;
+            match st.cell_at.get_mut(t) {
                 None => {
-                    st.cell_at.insert(t, pt(rw.r.left, rw.r.top));
+                    st.cell_at.insert(t.clone(), pt(rl, rt_));
                 }
                 Some(at) => {
-                    moving |= ease(&mut at.x, rw.r.left, 0.07);
-                    moving |= ease(&mut at.y, rw.r.top, 0.07);
+                    moving |= ease(&mut at.x, rl, 0.07);
+                    moving |= ease(&mut at.y, rt_, 0.07);
                 }
             }
         }
@@ -3650,8 +3695,42 @@ fn step() -> bool {
 }
 fn animate() {
     let st = s();
+    if st.frame_active {
+        return;
+    }
+    st.frame_active = true;
     st.last_frame = anim::now();
     ui::frame_clock(st.wnd, WM_SP_FRAME, true);
+}
+
+fn wheel_target(current: f32, pending: Option<f32>, delta: f32, max: f32) -> f32 {
+    // Ao inverter a roda, descarta a inércia na direção anterior.
+    let base = pending.filter(|target| (*target - current) * delta >= 0.0).unwrap_or(current);
+    (base + delta).clamp(0.0, max.max(0.0))
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::wheel_target;
+
+    #[test]
+    fn wheel_accumulates_without_losing_fractional_input() {
+        assert_eq!(wheel_target(40.0, Some(100.0), 72.0, 500.0), 172.0);
+        assert_eq!(wheel_target(40.0, None, 0.6, 500.0), 40.6);
+    }
+
+    #[test]
+    fn reversing_wheel_moves_back_from_visible_position() {
+        assert_eq!(wheel_target(40.0, Some(300.0), -36.0, 500.0), 4.0);
+        assert_eq!(wheel_target(200.0, Some(0.0), 36.0, 500.0), 236.0);
+    }
+
+    #[test]
+    fn wheel_stays_within_content_bounds() {
+        assert_eq!(wheel_target(20.0, None, -72.0, 500.0), 0.0);
+        assert_eq!(wheel_target(480.0, Some(500.0), 72.0, 500.0), 500.0);
+        assert_eq!(wheel_target(20.0, None, 72.0, 0.0), 0.0);
+    }
 }
 fn refresh() {
     rebuild();
@@ -3667,7 +3746,8 @@ fn query_changed() {
     unsafe {
         let _ = KillTimer(st.wnd, T_SEARCH);
         if st.kw.is_none() && fold(&st.query).chars().count() >= 2 {
-            SetTimer(st.wnd, T_SEARCH, 140, None);
+            let delay = if indice::ready() { 35 } else { 140 };
+            SetTimer(st.wnd, T_SEARCH, delay, None);
         }
         st.caret_on = true;
         SetTimer(st.wnd, T_CARET, 530, None);
@@ -3702,12 +3782,19 @@ fn close(restore: bool) {
     st.open = false;
     st.kw = None;
     st.kill_armed = -1;
+    st.kill_procs.clear();
+    st.kill_procs_at = 0.0;
+    st.hist_idx = None;
+    st.hist_draft.clear();
     menubar::sound_changed(false);
     st.edit = false;
     st.dragging = false;
     st.press = -1;
     st.cell_at.clear();
     st.falta.clear();
+    COMMIT_PENDENTE.store(false, Ordering::Release);
+    *LAST_FADE.get() = (-1.0, -1.0, -1.0, -1.0);
+    *LAST_BACKDROP.get() = None;
     unsafe {
         let _ = KillTimer(st.wnd, T_REGRAB);
         let _ = KillTimer(st.wnd, T_FRENTE);
@@ -3747,7 +3834,106 @@ fn copy_text(t: &str) {
         }
     }
 }
+fn history_push(hist: &mut Vec<String>, idx: &mut Option<usize>, draft: &mut String, q: &str) {
+    let t = q.trim();
+    *idx = None;
+    draft.clear();
+    if t.is_empty() {
+        return;
+    }
+    if let Some(pos) = hist.iter().position(|x| x == t) {
+        hist.remove(pos);
+    }
+    hist.push(t.to_string());
+    if hist.len() > 25 {
+        let extra = hist.len() - 25;
+        hist.drain(0..extra);
+    }
+}
+fn history_step(hist: &[String], idx: &mut Option<usize>, draft: &mut String, cur_query: &str, dir: i32) -> Option<String> {
+    if hist.is_empty() {
+        return None;
+    }
+    match *idx {
+        None => {
+            if dir >= 0 {
+                return None;
+            }
+            *draft = cur_query.to_string();
+            let i = hist.len() - 1;
+            *idx = Some(i);
+            Some(hist[i].clone())
+        }
+        Some(i) => {
+            if dir < 0 {
+                let ni = i.saturating_sub(1);
+                *idx = Some(ni);
+                Some(hist[ni].clone())
+            } else if i + 1 < hist.len() {
+                let ni = i + 1;
+                *idx = Some(ni);
+                Some(hist[ni].clone())
+            } else {
+                *idx = None;
+                Some(std::mem::take(draft))
+            }
+        }
+    }
+}
+fn smart_copy_value(r: &Res) -> String {
+    match r.kind {
+        Kind::Calc => r.name.clone(),
+        Kind::Web => r.target.clone(),
+        _ if !r.target.is_empty() && (r.target.contains(":\\") || r.target.starts_with(r"\\")) => r.target.clone(),
+        _ => r.name.clone(),
+    }
+}
+fn tab_autocomplete_text(r: &Res, query: &str) -> Option<String> {
+    match r.kind {
+        Kind::Folder if r.target.contains(":\\") => Some(format!("{}\\", r.target.trim_end_matches('\\'))),
+        Kind::App | Kind::Setting | Kind::Doc | Kind::Folder | Kind::Image | Kind::Media | Kind::Other if !r.name.is_empty() && !r.name.eq_ignore_ascii_case(query.trim()) => Some(r.name.clone()),
+        _ => None,
+    }
+}
+fn next_selectable_row(selectable: &[bool], cur: i32, dir: i32) -> i32 {
+    if selectable.is_empty() || dir == 0 {
+        return cur;
+    }
+    let n = selectable.len() as isize;
+    let step = if dir > 0 { 1isize } else { -1isize };
+    let mut i = if cur < 0 { if step > 0 { -1 } else { n } } else { cur as isize };
+    for _ in 0..n {
+        i = (i + step).rem_euclid(n);
+        if selectable[i as usize] {
+            return i as i32;
+        }
+    }
+    cur
+}
+fn page_selectable_row(selectable: &[bool], cur: i32, delta: i32) -> i32 {
+    if selectable.is_empty() || delta == 0 {
+        return cur;
+    }
+    let step = if delta > 0 { 1isize } else { -1isize };
+    let mut remaining = delta.abs();
+    let mut i = if cur < 0 { if step > 0 { -1 } else { selectable.len() as isize } } else { cur as isize };
+    let mut last_valid = if cur >= 0 && (cur as usize) < selectable.len() && selectable[cur as usize] { cur } else { -1 };
+    while remaining > 0 {
+        i += step;
+        if i < 0 || i >= selectable.len() as isize {
+            break;
+        }
+        if selectable[i as usize] {
+            last_valid = i as i32;
+            remaining -= 1;
+        }
+    }
+    last_valid
+}
 fn open_row(rowi: i32, reveal: bool) {
+    open_row_ex(rowi, reveal, false);
+}
+fn open_row_ex(rowi: i32, reveal: bool, admin: bool) {
     let st = s();
     if rowi < 0 || rowi as usize >= st.rows.len() || st.rows[rowi as usize].res < 0 {
         return;
@@ -3757,10 +3943,12 @@ fn open_row(rowi: i32, reveal: bool) {
             kill_enter(rowi);
         } else {
             let q = st.query.trim().to_string();
-            run_keyword(&k, &q);
+            run_keyword_ex(&k, &q, admin);
         }
         return;
     }
+    let q_snapshot = st.query.trim().to_string();
+    history_push(&mut st.history, &mut st.hist_idx, &mut st.hist_draft, &q_snapshot);
     let r = st.res[st.rows[rowi as usize].res as usize].clone();
     if r.kind == Kind::App && !reveal {
         // aprende: este texto leva a este app
@@ -3783,18 +3971,19 @@ fn open_row(rowi: i32, reveal: bool) {
         shell::siri_sound("spotlight_enter", Some("Pop"));
     }
     crate::apps::espera_abrir(); // o app aberto fica na frente quando o Spotlight some (issue #268)
+    let verb = if admin { "runas" } else { "open" };
     match r.kind {
         Kind::App => {
             let target = format!("shell:AppsFolder\\{}", r.target);
             if !reveal && r.target.contains(":\\") && r.target.to_lowercase().ends_with(".exe") {
-                if r.target.to_lowercase().ends_with(&nomes::EXE_SETTINGS.to_lowercase()) {
+                if !admin && r.target.to_lowercase().ends_with(&nomes::EXE_SETTINGS.to_lowercase()) {
                     shell::open_settings("");
                 } else {
-                    shell::abrir(Some("open"), &r.target, "", "", SW_SHOWNORMAL);
+                    shell::abrir(Some(verb), &r.target, "", "", SW_SHOWNORMAL);
                 }
             } else if reveal && r.target.contains(":\\") {
                 show_in_finder(&r.target);
-            } else if shell::open_calculator(&target) || apps::launch_no_occlusion(&target, "", "") || apps::activate_packaged(&target, "") {
+            } else if !admin && (shell::open_calculator(&target) || apps::launch_no_occlusion(&target, "", "") || apps::activate_packaged(&target, "")) {
             } else {
                 unsafe {
                     let tw = wz(&target);
@@ -3802,6 +3991,10 @@ fn open_row(rowi: i32, reveal: bool) {
                     if SHParseDisplayName(pc(&tw), None, &mut pidl, 0, None).is_ok() {
                         let pasta = wz(&shell::pasta_do_app(&target)); // jogos que só abrem a partir da pasta deles (issue #38)
                         let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_IDLIST, lpIDList: pidl as *mut c_void, nShow: SW_SHOWNORMAL.0, ..Default::default() };
+                        let vw = if admin { Some(wz("runas")) } else { None };
+                        if let Some(ref vw_) = vw {
+                            se.lpVerb = pc(vw_);
+                        }
                         if pasta.len() > 1 {
                             se.lpDirectory = pc(&pasta);
                         }
@@ -3818,14 +4011,27 @@ fn open_row(rowi: i32, reveal: bool) {
                 shell::open_settings(&r.target);
             }
         }
-        Kind::Calc => copy_text(&r.name),
+        Kind::Calc => copy_text(if r.target.is_empty() { &r.name } else { &r.target }),
+        Kind::Timer => {
+            // na Ilha, se ela estiver ligada; senão, no app Relógio
+            let seg = r.target.parse::<u32>().unwrap_or(0);
+            if !crate::ilha::timer_de_fora(seg) {
+                crate::widgets::abrir_relogio(&format!("temporizador={seg}"));
+            }
+        }
         Kind::Ai => siri::perguntar(&r.target),
-        Kind::Web => shell::abrir(Some("open"), &format!("https://www.google.com/search?q={}", url_encode(&r.target)), "", "", SW_SHOWNORMAL),
+        Kind::Web => {
+            if r.target.starts_with("http://") || r.target.starts_with("https://") {
+                shell::abrir(Some("open"), &r.target, "", "", SW_SHOWNORMAL);
+            } else {
+                shell::abrir(Some("open"), &format!("https://www.google.com/search?q={}", url_encode(&r.target)), "", "", SW_SHOWNORMAL);
+            }
+        }
         _ => {
             if reveal {
                 show_in_finder(&r.target);
-            } else if !nomes::abrir_no_app_mac(&r.target) {
-                shell::abrir(Some("open"), &r.target, "", &r.detail, SW_SHOWNORMAL);
+            } else if admin || !nomes::abrir_no_app_mac(&r.target) {
+                shell::abrir(Some(verb), &r.target, "", &r.detail, SW_SHOWNORMAL);
             }
         }
     }
@@ -3898,22 +4104,17 @@ fn move_sel(dir: i32) {
         return;
     }
     kill_disarm();
-    let mut i = st.sel;
-    for _ in 0..st.rows.len() {
-        i += dir;
-        if i < 0 || i as usize >= st.rows.len() {
-            return;
-        }
-        if st.rows[i as usize].res >= 0 {
-            st.sel = i;
-            animate();
-            paint();
-            return;
-        }
+    let flags: Vec<bool> = st.rows.iter().map(|r| r.res >= 0).collect();
+    let next = next_selectable_row(&flags, st.sel, dir);
+    if next != st.sel && next >= 0 {
+        st.sel = next;
+        animate();
+        paint();
     }
 }
 fn paste() {
     let st = s();
+    st.hist_idx = None;
     if let Some(t) = clipboard_get_text(st.wnd) {
         let t: String = t.chars().map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c }).take(200).collect();
         escreve(&t);
@@ -3923,6 +4124,7 @@ fn paste() {
 /// escreve no lugar do que está selecionado (ou no cursor)
 fn escreve(t: &str) {
     let st = s();
+    st.hist_idx = None;
     if st.sel_all {
         st.query.clear();
         st.sel_all = false;
@@ -3971,6 +4173,67 @@ fn lp_pt(l: LPARAM) -> Ponto {
     let k = sc();
     pt(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k)
 }
+unsafe fn cursor_pt(h: HWND) -> Ponto {
+    let mut c = POINT::default();
+    let _ = GetCursorPos(&mut c);
+    let _ = ScreenToClient(h, &mut c);
+    let k = sc();
+    pt(c.x as f32 / k, c.y as f32 / k)
+}
+fn atualizar_arraste(h: HWND, p: Ponto, dt: f32) {
+    let st = s();
+    if !st.dragging {
+        if (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
+            return;
+        }
+        st.dragging = true;
+        unsafe {
+            let _ = KillTimer(h, T_HOLD);
+        }
+        if !st.edit {
+            start_edit();
+        }
+    }
+    st.drag_pt = p;
+    let list_h = panel_h() - list_top();
+    let passo = (480.0 * dt).clamp(2.0, 24.0);
+    if p.y < list_top() + 24.0 {
+        st.scroll = (st.scroll - passo).max(0.0);
+    } else if p.y > list_top() + list_h - 24.0 {
+        st.scroll = (layout() - list_h).max(0.0).min(st.scroll + passo);
+    }
+    let y = p.y - list_top() + st.scroll;
+    let t = st
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.ty == RowType::App && r.sect != 7)
+        .min_by(|a, b| {
+            let da = (p.x - (a.1.r.left + a.1.r.right) / 2.0).powi(2) + (y - (a.1.r.top + a.1.r.bottom) / 2.0).powi(2);
+            let db = (p.x - (b.1.r.left + b.1.r.right) / 2.0).powi(2) + (y - (b.1.r.top + b.1.r.bottom) / 2.0).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|x| x.0 as i32);
+    if let Some(t) = t {
+        if t != st.press && (st.press as usize) < st.rows.len() {
+            let had_sep = st.rows.iter().any(|r| r.sect == 8);
+            let moved = st.rows.remove(st.press as usize);
+            st.rows.insert(t as usize, moved);
+            st.press = t;
+            if had_sep {
+                for r in st.rows.iter_mut() {
+                    if r.sect == 8 {
+                        r.sect = 0;
+                    }
+                }
+                if let Some(first) = st.rows.iter_mut().find(|r| r.ty == RowType::App && r.sect != 7) {
+                    first.sect = 8;
+                }
+            }
+            layout();
+        }
+    }
+}
 /// linha/miniatura embaixo do ponto (coordenadas da janela)
 fn row_at(p: Ponto) -> i32 {
     let st = s();
@@ -3978,7 +4241,9 @@ fn row_at(p: Ponto) -> i32 {
         return -1;
     }
     let y = p.y - list_top() + st.scroll;
-    st.rows.iter().position(|r| r.res >= 0 && p.x >= r.r.left && p.x < r.r.right && y >= r.r.top && y < r.r.bottom).map(|x| x as i32).unwrap_or(-1)
+    // as linhas de modo (Aplicativos, Arquivos, Ações, Área de Transferência) não têm res: sem elas aqui o clique
+    // caía no vazio e a categoria só acendia no hover (Blitz, builds 70-71)
+    st.rows.iter().position(|r| (r.res >= 0 || r.ty == RowType::Mode) && p.x >= r.r.left && p.x < r.r.right && y >= r.r.top && y < r.r.bottom).map(|x| x as i32).unwrap_or(-1)
 }
 /// Um clique abre o app, como no Mac (antes o primeiro só selecionava). Arquivos e pastas: o primeiro seleciona
 fn abre_ao_soltar(k: Kind, na_mesma: bool, ja_era: bool) -> bool {
@@ -4190,17 +4455,45 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             }
             return LRESULT(0);
         }
+        WM_SP_COMMIT => {
+            COMMIT_PENDENTE.store(false, Ordering::Release);
+            return LRESULT(0);
+        }
         WM_SP_FRAME => {
             ui::frame_ack(h, WM_SP_FRAME);
+            // mesma proteção do Launchpad (PR #518): mensagem postada passa na frente do clique e da tecla;
+            // em telas rápidas (144–240 Hz), o próximo quadro já pode estar na fila antes deste terminar
+            if (GetQueueStatus(QS_MOUSEBUTTON | QS_KEY) >> 16) != 0 {
+                return LRESULT(0);
+            }
+            if st.glass && st.no_vidro && st.open {
+                let now = anim::now();
+                if COMMIT_PENDENTE.load(Ordering::Acquire) && now - *COMMIT_AT.get() < 80.0 {
+                    return LRESULT(0);
+                }
+                if now - *LAST_GLASS_PAINT.get() < mon_period_ms(h) - 1.5 {
+                    return LRESULT(0);
+                }
+            }
+            if st.press >= 0 && (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 {
+                let dt = ((anim::now() - st.last_frame) / 1000.0).clamp(0.001, 0.05) as f32;
+                let cp = cursor_pt(h);
+                atualizar_arraste(h, cp, dt);
+            }
             let mexia = st.mexeu;
             if !step() {
+                st.frame_active = false;
                 ui::frame_clock(h, WM_SP_FRAME, false);
             }
             // abrindo ou fechando com o conteúdo parado: o compositor só muda a escala e a opacidade (o quadro logo
             // depois de um movimento ainda é pintado, para o último passo aparecer)
             if st.no_vidro && st.glass && mode_panel() && st.visible && !st.mexeu && !mexia {
                 let (f, e) = transition();
-                backdrop::fade(st.back, f, e, st.w * sc() / 2.0, st.field_h * sc() / 2.0);
+                let fkey = (f, e, st.w * sc() / 2.0, st.field_h * sc() / 2.0);
+                if *LAST_FADE.get() != fkey {
+                    *LAST_FADE.get() = fkey;
+                    backdrop::fade(st.back, f, e, fkey.2, fkey.3);
+                }
                 return LRESULT(0);
             }
             paint();
@@ -4337,6 +4630,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         }
         WM_KEYDOWN => {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
             let vk = w.0 as u16;
             if shell::win_no_painel(vk) {
                 close(false); // a tecla Windows com o Spotlight aberto: fecha (o Iniciar não abre)
@@ -4349,10 +4644,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     } else if !st.query.is_empty() {
                         st.query.clear();
                         st.sel_all = false;
+                        st.hist_idx = None;
                         st.cur.fim();
                         query_changed();
                     } else if st.kw.is_some() {
                         st.kw = None;
+                        st.hist_idx = None;
                         query_changed();
                     } else if st.mode != 0 {
                         st.mode = 0;
@@ -4362,13 +4659,44 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                         close(true);
                     }
                 }
-                VK_RETURN => open_row(st.sel, ctrl),
+                VK_RETURN => open_row_ex(st.sel, ctrl && !shift, ctrl && shift),
                 VK_TAB => {
-                    // "kl" + Tab: entra no modo da palavra-chave, o campo fica livre para o nome
+                    // "kl" + Tab: entra no modo da palavra-chave; senão, autocompleta com o item selecionado
                     if st.kw.is_none() {
                         if let Some(k) = keyword(&st.query) {
                             enter_keyword(k);
+                        } else if st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
+                            let r = st.res[st.rows[st.sel as usize].res as usize].clone();
+                            if let Some(filled) = tab_autocomplete_text(&r, &st.query) {
+                                st.query = filled;
+                                st.sel_all = false;
+                                st.hist_idx = None;
+                                st.cur.fim();
+                                query_changed();
+                            }
                         }
+                    }
+                }
+                VK_UP | VK_DOWN if alt && st.kw.is_none() => {
+                    let dir = if VIRTUAL_KEY(vk) == VK_UP { -1 } else { 1 };
+                    let cur_q = st.query.clone();
+                    if let Some(next_q) = history_step(&st.history, &mut st.hist_idx, &mut st.hist_draft, &cur_q, dir) {
+                        st.query = next_q;
+                        st.sel_all = false;
+                        st.cur.fim();
+                        query_changed();
+                    }
+                }
+                VK_PRIOR | VK_NEXT => {
+                    st.key_nav = true;
+                    kill_disarm();
+                    let flags: Vec<bool> = st.rows.iter().map(|r| r.res >= 0).collect();
+                    let delta = if VIRTUAL_KEY(vk) == VK_PRIOR { -6 } else { 6 };
+                    let next = page_selectable_row(&flags, st.sel, delta);
+                    if next != st.sel && next >= 0 {
+                        st.sel = next;
+                        animate();
+                        paint();
                     }
                 }
                 VK_UP | VK_DOWN => {
@@ -4459,6 +4787,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     0x43 if ctrl => {
                         if let Some(t) = st.cur.texto_selecionado(&st.query) {
                             copy_text(&t);
+                        } else if st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
+                            let val = smart_copy_value(&st.res[st.rows[st.sel as usize].res as usize]);
+                            if !val.is_empty() {
+                                copy_text(&val);
+                                shell::siri_sound("spotlight_copy", Some("Pop"));
+                            }
                         }
                     }
                     0x58 if ctrl => {
@@ -4585,18 +4919,25 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             }
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             if st.rows[i as usize].ty == RowType::App && can_arrange() {
-                st.press = i;
-                st.dragging = false;
-                st.down_pt = p;
-                st.press_was_sel = i == st.sel;
-                SetCapture(h);
-                if st.edit {
+                if st.rows[i as usize].sect == 7 {
+                    if st.edit {
+                        end_edit();
+                        return LRESULT(0);
+                    }
+                } else {
+                    st.press = i;
+                    st.dragging = false;
+                    st.down_pt = p;
+                    st.press_was_sel = i == st.sel;
+                    SetCapture(h);
+                    if st.edit {
+                        return LRESULT(0);
+                    }
+                    SetTimer(h, T_HOLD, 550, None);
+                    st.sel = i;
+                    paint(); // o ícone escurece
                     return LRESULT(0);
                 }
-                SetTimer(h, T_HOLD, 550, None);
-                st.sel = i;
-                paint(); // o ícone escurece
-                return LRESULT(0);
             }
             let app = st.rows[i as usize].res >= 0 && st.res[st.rows[i as usize].res as usize].kind == Kind::App;
             if app || !row_path(i).is_empty() {
@@ -4665,44 +5006,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             if st.press < 0 || w.0 & 1 == 0 {
                 return LRESULT(0);
             }
-            if !st.dragging && (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
-                return LRESULT(0);
-            }
             if !st.dragging {
-                st.dragging = true;
-                let _ = KillTimer(h, T_HOLD);
-                if !st.edit {
-                    start_edit();
+                if (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
+                    return LRESULT(0);
                 }
+                atualizar_arraste(h, p, 0.016);
+            } else {
+                st.drag_pt = p;
             }
-            st.drag_pt = p;
-            let list_h = panel_h() - list_top();
-            if p.y < list_top() + 24.0 {
-                st.scroll = (st.scroll - 14.0).max(0.0);
-            } else if p.y > list_top() + list_h - 24.0 {
-                st.scroll = (layout() - list_h).max(0.0).min(st.scroll + 14.0);
-            }
-            let y = p.y - list_top() + st.scroll;
-            let t = st
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.ty == RowType::App)
-                .min_by(|a, b| {
-                    let da = (p.x - (a.1.r.left + a.1.r.right) / 2.0).powi(2) + (y - (a.1.r.top + a.1.r.bottom) / 2.0).powi(2);
-                    let db = (p.x - (b.1.r.left + b.1.r.right) / 2.0).powi(2) + (y - (b.1.r.top + b.1.r.bottom) / 2.0).powi(2);
-                    da.partial_cmp(&db).unwrap()
-                })
-                .map(|x| x.0 as i32);
-            if let Some(t) = t {
-                if t != st.press && (st.press as usize) < st.rows.len() {
-                    let moved = st.rows.remove(st.press as usize);
-                    st.rows.insert(t as usize, moved);
-                    st.press = t;
-                }
-            }
-            animate();
-            paint();
+            ui::frame_clock(h, WM_SP_FRAME, true);
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
@@ -4775,13 +5087,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             let list_h = panel_h() - list_top();
             let dz = ((w.0 >> 16) as u16 as i16) as f32 / 120.0;
+            comum::liquido::rolar_em(h, -dz * 60.0); // a luz do vidro gira um pouco (rust-glass)
             let max = (layout() - list_h).max(0.0);
             // a roda acumula no alvo (vários cliques seguidos somam) e o passo anda até ele a cada quadro
-            let base = match st.rola {
-                Some((alvo, ult)) if ult == st.scroll => alvo,
-                _ => st.scroll,
-            };
-            let alvo = (base - dz * ROW_H * 2.0).clamp(0.0, max);
+            let pending = st.rola.filter(|(_, ult)| *ult == st.scroll).map(|(alvo, _)| alvo);
+            let alvo = wheel_target(st.scroll_now, pending, -dz * ROW_H * 2.0, max);
             if st.rola.is_none() {
                 st.scroll = st.scroll_now; // sai de onde a lista está na tela
             }
@@ -5010,6 +5320,7 @@ pub fn icons_changed() {
     with_icons(|i| i.map.retain(|k, ic| !de_app(k) || ic.loading));
     let st = s();
     st.bmps.retain(|k, _| !de_app(k));
+    *LAST_BACKDROP.get() = None;
     if st.open {
         post(WM_SP_ICON, 0, 0);
     }
@@ -5023,7 +5334,14 @@ pub fn clicked_desktop() {
 pub fn is_open() -> bool {
     s().open
 }
+pub(crate) fn apps_open() -> bool {
+    let st = s();
+    st.open && st.mode == 1
+}
 pub fn toggle() {
+    if crate::liquid::system1() {
+        return; // System 1: o Mac de 1984 não tinha este painel (nada moderno no tema)
+    }
     let st = s();
     if st.open {
         close(true);
@@ -5036,6 +5354,9 @@ pub fn toggle() {
     open_with(-1);
 }
 pub fn open_mode(mode: i32) {
+    if crate::liquid::system1() {
+        return; // System 1: o Mac de 1984 não tinha este painel (nada moderno no tema)
+    }
     let st = s();
     if st.open && st.mode == mode && st.query.is_empty() {
         close(false);
@@ -5057,6 +5378,8 @@ fn open_with(mode: i32) {
     let _m = crate::desempenho::Abrir::new("spotlight");
     let st = s();
     st.open = true;
+    st.hist_idx = None;
+    *LAST_BACKDROP.get() = None;
     menubar::sound_changed(false);
     let at = APPS_AT.load(Ordering::Relaxed);
     if at != 0 && unsafe { GetTickCount64() } - at > 5 * 60 * 1000 {
@@ -5222,4 +5545,98 @@ mod kill_tests {
         assert_eq!(kill_detail(&p(7, "a.exe", r"C:\dir\f.txt")), "C:/dir/f.txt · PID 7");
         assert_eq!(kill_detail(&p(7, "a.exe", "")), "PID 7");
     }
+    #[test]
+    fn kill_groups_by_exe_and_filters_window_title() {
+        let v = vec![
+            p(10, "chrome.exe", "YouTube"),
+            p(11, "chrome.exe", ""),
+            p(12, "notepad.exe", "notes.txt"),
+        ];
+        let o = kill_order(&v, "");
+        let g = group_processes(&v, &o);
+        assert_eq!(g.len(), 2);
+        let chrome = g.iter().find(|x| x.exe == "chrome.exe").unwrap();
+        assert_eq!(chrome.pids, vec![10, 11]);
+        assert!(chrome.detail.starts_with("YouTube · 2 "));
+        let by_title = kill_order(&v, "youtube");
+        assert_eq!(by_title.iter().map(|&i| v[i].pid).collect::<Vec<_>>(), vec![10]);
+    }
+}
+
+#[cfg(test)]
+mod qol_tests {
+    use super::*;
+
+    #[test]
+    fn selection_wraps_and_pages_cleanly() {
+        let flags = [false, true, true, false, true];
+        assert_eq!(next_selectable_row(&flags, 1, 1), 2);
+        assert_eq!(next_selectable_row(&flags, 2, 1), 4);
+        assert_eq!(next_selectable_row(&flags, 4, 1), 1);
+        assert_eq!(next_selectable_row(&flags, 1, -1), 4);
+        assert_eq!(page_selectable_row(&flags, 1, 6), 4);
+        assert_eq!(page_selectable_row(&flags, 4, -6), 1);
+    }
+
+    #[test]
+    fn history_push_dedups_caps_and_restores_draft() {
+        let mut h = Vec::new();
+        let mut idx = None;
+        let mut draft = String::new();
+        for i in 0..30 {
+            history_push(&mut h, &mut idx, &mut draft, &format!("q{i}"));
+        }
+        assert_eq!(h.len(), 25);
+        assert_eq!(h.first().map(String::as_str), Some("q5"));
+        history_push(&mut h, &mut idx, &mut draft, "q10");
+        assert_eq!(h.last().map(String::as_str), Some("q10"));
+
+        assert_eq!(history_step(&h, &mut idx, &mut draft, "typing", -1).as_deref(), Some("q10"));
+        assert_eq!(history_step(&h, &mut idx, &mut draft, "q10", -1).as_deref(), Some("q29"));
+        assert_eq!(history_step(&h, &mut idx, &mut draft, "q29", 1).as_deref(), Some("q10"));
+        assert_eq!(history_step(&h, &mut idx, &mut draft, "q10", 1).as_deref(), Some("typing"));
+        assert_eq!(idx, None);
+    }
+
+    #[test]
+    fn smart_copy_and_tab_autocomplete() {
+        let calc = res(Kind::Calc, "42", "42", "40+2", 0);
+        assert_eq!(smart_copy_value(&calc), "42");
+        assert_eq!(tab_autocomplete_text(&calc, "40+2"), None);
+
+        let folder = res(Kind::Folder, "Projects", r"C:\Projects", r"C:\", 90);
+        assert_eq!(smart_copy_value(&folder), r"C:\Projects");
+        assert_eq!(tab_autocomplete_text(&folder, "proj").as_deref(), Some(r"C:\Projects\"));
+
+        let app = res(Kind::App, "Visual Studio Code", "vscode.exe", "", 95);
+        assert_eq!(tab_autocomplete_text(&app, "vs").as_deref(), Some("Visual Studio Code"));
+    }
+
+    #[test]
+    fn backdrop_key_detects_scroll_invariance_and_layout_changes() {
+        let a = BackdropKey { mode: 3, w: 720f32.to_bits(), h: 300f32.to_bits(), pw: 720f32.to_bits(), tint: [0; 4], reveal: false, broken: 0, fg: [0; 2] };
+        let b = a.clone();
+        assert!(a == b);
+        let c = BackdropKey { h: 340f32.to_bits(), ..a };
+        assert!(a != c);
+    }
+}
+
+// ---- Golden Gate sem Siri. No macOS 27, com a Siri desligada (Ajustes > Siri > Desligar Siri), o Spotlight deixa a
+// barra escura "Search or Ask" com o microfone e volta a ser o do macOS 26: a cápsula de vidro com a lupa, "Busca do
+// Spotlight" e os quatro círculos de modo (medidas e fontes em Documents\macOS27-Theme-Reference\SPOTLIGHT-SEM-SIRI.md).
+// No WacOS a Siri desligada é o serviço "Desligada" (siri_provedor=0) em Ajustes > Apple Intelligence e Siri.
+// Para o resto do arquivo o tema Golden Gate só vale com a Siri ligada: este `liquid` cobre o crate::liquid e troca
+// só o golden(); sem a Siri, o desenho cai no caminho do Tahoe, e o material do vidro continua o do Golden Gate
+// (backdrop::current().golden), daí o "quase" igual ao 26.
+mod liquid {
+    pub use crate::liquid::*;
+    /// Golden Gate com a Siri ligada: a barra "Pesquisar ou Perguntar" e o painel separado
+    pub fn golden() -> bool {
+        crate::liquid::golden() && super::siri_ligada()
+    }
+}
+/// a Siri do WacOS tem um serviço escolhido (siri_provedor ≠ 0); "Desligada" é o 0
+fn siri_ligada() -> bool {
+    shell::setting("siri_provedor", "0").trim().parse::<usize>().unwrap_or(0) != 0
 }

@@ -8,8 +8,11 @@
 
 pub use windows;
 
+pub mod abrircom;
 pub mod ado;
 pub mod edicao;
+pub mod versao;
+pub mod associacoes; // os apps do WacOS em "Abrir com" e em Aplicativos padrão do Windows
 pub mod ajustes;
 pub mod ampliacao;
 pub mod barravideo;
@@ -23,13 +26,19 @@ pub mod cidades;
 pub mod cjk;
 pub mod ctxmenu;
 pub mod cursor;
+pub mod dica; // a dica dos controles dos apps, mostrada pelo Shell (a do rust-glass em vidro)
 pub mod modernos; // comandos do menu moderno do Windows 11 (issue #559)
+pub mod liquido; // as interações e os materiais do rust-glass (molas, lente, toque, surgir)
+pub mod liquido_gpu; // o vidro do rust-glass pela GPU (glass.wgsl em HLSL)
+pub mod movimento; // molas analíticas (duracao/bounce) no modelo do liquid-rust / SwiftUI
 pub mod gpu;
 pub mod icones_online;
+pub mod kit; // botão, interruptor, caixa, progresso e segmentos que todos os apps usam
 pub mod idioma;
 pub mod leopard;
 pub mod nomes;
 pub mod palavras; // atalhos de palavra-chave do Spotlight
+pub mod atalhos_proprios; // atalhos próprios de Ajustes > Teclado (opcional)
 pub mod novoarq; // Novo Arquivo (issue #454)
 pub mod pressao;
 pub mod rede;
@@ -38,10 +47,14 @@ pub mod simbolo;
 pub mod siri;
 pub mod whisper;
 pub mod squircle;
+pub mod substituicoes; // a lista das Substituições de Texto
 pub mod tahoe;
+pub mod telas_windows; // os valores do HKCU que escondem telas do Windows (Shell, alternar e desinstalar)
 pub mod tema;
 pub mod temperatura;
+pub mod tempodetela;
 pub mod touch_keyboard;
+pub mod unidades; // a tabela do Converter, também usada pelo Spotlight
 pub mod url_busca; // URLs que o Shell aceita buscar (fontes da Ilha)
 pub mod util;
 pub mod vidro;

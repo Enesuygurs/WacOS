@@ -16,7 +16,7 @@ use crate::acoes::{free_name, stem_of};
 use crate::base::*;
 use crate::pasta::{is_dir, reload};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Escolha {
     Substituir,
     ManterAmbos,
@@ -113,8 +113,20 @@ pub fn pergunta_executavel(dono: HWND, nome: &str) -> Exec {
     }
 }
 
-/// copia ou move `paths` para `pasta` com a escolha feita (o Windows mostra o progresso, sem perguntar de novo)
+/// copia ou move `paths` para `pasta` com a escolha feita (usa fila assíncrona se opt-in, ou IFileOperation do Windows)
 pub fn executa(dono: HWND, paths: &[String], pasta: &str, mover: bool, e: Escolha) {
+    if e == Escolha::Parar {
+        return;
+    }
+    if crate::estado::s_pronto() && crate::estado::s().async_file_ops {
+        let kind = if mover { crate::fileops::OpKind::Move } else { crate::fileops::OpKind::Copy };
+        crate::fileops::enqueue_batch(dono, paths.to_vec(), pasta.to_string(), kind, e);
+        return;
+    }
+    executa_shell(dono, paths, pasta, mover, e);
+}
+
+pub fn executa_shell(dono: HWND, paths: &[String], pasta: &str, mover: bool, e: Escolha) {
     if e == Escolha::Parar {
         return;
     }

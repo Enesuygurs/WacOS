@@ -1,4 +1,4 @@
-// Recursos de cada programa (o tools\recursos.ps1 + rc + /MANIFEST:EMBED do build.cmd): ícone e VERSIONINFO
+// Recursos de cada programa (o tools\recursos.ps1 + rc + /MANIFEST:EMBED, como fazia o build.cmd do C++): ícone e VERSIONINFO
 // vêm de %WACOS_RES%\<nome>.res, que o build-rust.ps1 gera antes do cargo (sem a variável: sem ícone, como o C++
 // sem o pacote de ícones); o manifesto (recursos\*.manifest) entra em todo .exe. Usado como build script por todas
 // as crates que geram programa ou DLL (build = "../recursos/build.rs"), e incluído no build.rs do Relógio.

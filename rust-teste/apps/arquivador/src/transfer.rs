@@ -116,7 +116,9 @@ mod tests {
                     let _ = GlobalUnlock(global);
                 }
                 ReleaseStgMedium(&mut storage);
-                assert_eq!(actual, paths);
+                // Shell data objects can return long names for paths passed with an 8.3 alias.
+                let canonical = |paths: &[PathBuf]| paths.iter().map(std::fs::canonicalize).collect::<std::io::Result<Vec<_>>>();
+                assert_eq!(canonical(&actual)?, canonical(&paths)?);
                 Ok(())
             })();
             OleUninitialize();

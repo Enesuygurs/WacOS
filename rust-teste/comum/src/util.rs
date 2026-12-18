@@ -255,6 +255,27 @@ pub fn tem_arg(nome: &str) -> bool {
     std::env::args().any(|x| x == nome)
 }
 
+/// Leave space before the end of a media item when its duration permits it.
+pub fn media_seek_position(seconds: f64, duration: f64) -> f64 {
+    if !seconds.is_finite() {
+        return 0.0;
+    }
+    if duration.is_finite() && duration > 0.0 {
+        seconds.clamp(0.0, (duration - 0.05).max(0.0))
+    } else {
+        seconds.max(0.0)
+    }
+}
+
+#[test]
+fn media_seek_handles_short_items_and_unknown_durations() {
+    assert_eq!(media_seek_position(0.01, 0.02), 0.0);
+    assert_eq!(media_seek_position(3.0, 2.0), 1.95);
+    assert_eq!(media_seek_position(3.0, 0.0), 3.0);
+    assert_eq!(media_seek_position(-1.0, 2.0), 0.0);
+    assert_eq!(media_seek_position(f64::NAN, 2.0), 0.0);
+}
+
 /// ShellExecuteW(nullptr, "open", arquivo, params, nullptr, SW_SHOWNORMAL)
 pub fn shell_open(arquivo: &str, params: Option<&str>) -> bool {
     use windows::Win32::UI::Shell::ShellExecuteW;
@@ -338,12 +359,78 @@ pub fn shell_thumbnail(path: &str, size: i32, flags: windows::Win32::UI::Shell::
     }
 }
 
-/// Bitmap do Direct2D a partir de BGRA pré-multiplicado
+/// Bitmap do Direct2D a partir de BGRA pré-multiplicado. No tema System 1 toda imagem vira 1 bit (um_bit): ícones,
+/// miniaturas e fotos saem em preto e branco, como na tela do Mac de 1984
 pub unsafe fn bitmap_bgra(rt: &ID2D1RenderTarget, w_: u32, h_: u32, px: &[u8]) -> Option<ID2D1Bitmap> {
     use windows::Win32::Graphics::Direct2D::Common::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 0.0, dpiY: 0.0 };
+    if crate::semaforo::system1() && px.len() >= (w_ * h_ * 4) as usize {
+        let v = um_bit(px, w_, h_);
+        return rt.CreateBitmap(D2D_SIZE_U { width: w_, height: h_ }, Some(v.as_ptr() as *const _), w_ * 4, &bp).ok();
+    }
     rt.CreateBitmap(D2D_SIZE_U { width: w_, height: h_ }, Some(px.as_ptr() as *const _), w_ * 4, &bp).ok()
+}
+/// System 1: a imagem (BGRA pré-multiplicado) em 1 bit — só preto, branco e transparente. O brilho vira pontilhado
+/// ordenado (Bayer 8x8, o mesmo xadrez fino da mesa) e a borda de tudo que é opaco ganha o contorno preto de 1 pixel,
+/// como os ícones desenhados à mão de 1984
+pub fn um_bit(px: &[u8], w_: u32, h_: u32) -> Vec<u8> {
+    let (w, h) = (w_ as usize, h_ as usize);
+    // ícones (até 512 px): primeiro reduzidos à grade de 32 x 32 dos ícones de 1984 (a média de cada bloco); o pontilhado
+    // e o contorno são feitos nessa grade e cada ponto vira um bloco cheio, como o pixel grande da tela antiga
+    if w == h && w > 32 && w <= 512 {
+        let n = 32usize;
+        let mut peq = vec![0u8; n * n * 4];
+        for by in 0..n {
+            for bx in 0..n {
+                let (x0, x1, y0, y1) = (bx * w / n, ((bx + 1) * w / n).max(bx * w / n + 1), by * h / n, ((by + 1) * h / n).max(by * h / n + 1));
+                let mut soma = [0u32; 4];
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        for c in 0..4 {
+                            soma[c] += px[(y * w + x) * 4 + c] as u32;
+                        }
+                    }
+                }
+                let q = ((x1 - x0) * (y1 - y0)) as u32;
+                for c in 0..4 {
+                    peq[(by * n + bx) * 4 + c] = (soma[c] / q) as u8;
+                }
+            }
+        }
+        let p1 = um_bit_grade(&peq, n, n);
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let s = ((y * n / h) * n + x * n / w) * 4;
+                out[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&p1[s..s + 4]);
+            }
+        }
+        return out;
+    }
+    um_bit_grade(px, w, h)
+}
+fn um_bit_grade(px: &[u8], w: usize, h: usize) -> Vec<u8> {
+    const BAYER: [[u8; 8]; 8] = crate::tema::BAYER8;
+    let opaco = |x: usize, y: usize| px[(y * w + x) * 4 + 3] >= 128;
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            if !opaco(x, y) {
+                continue; // transparente
+            }
+            let borda = x == 0 || y == 0 || x + 1 == w || y + 1 == h || !opaco(x - 1, y) || !opaco(x + 1, y) || !opaco(x, y - 1) || !opaco(x, y + 1);
+            let a = px[i + 3] as f32;
+            // o brilho sem o alfa, com um pouco mais de contraste (os ícones coloridos viravam cinza chapado)
+            let l = (0.114 * px[i] as f32 + 0.587 * px[i + 1] as f32 + 0.299 * px[i + 2] as f32) / a;
+            let l = ((l - 0.5) * 1.35 + 0.5).clamp(0.0, 1.0);
+            let limiar = (BAYER[y & 7][x & 7] as f32 + 0.5) / 64.0;
+            let v = if !borda && l > limiar { 255 } else { 0 };
+            out[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    out
 }
 
 /// Uma propriedade de texto do Shell (PKEY_Title...) de um arquivo

@@ -1,7 +1,8 @@
 //! O mapa dos links ms-settings: (e dos ids de --pagina=) para a página equivalente do nosso Ajustes, com a subpágina
 //! quando houver. Vale para `WacOSSettings.exe ms-settings:...`, para o Shell (Win+I, links do Spotlight, da Central
 //! e da barra de menus) e para o Configurações do Windows que o Shell troca pelo nosso quando o ajuste
-//! "ajustes_no_lugar_windows" está ligado. O prefixo mais longo ganha; o que não está aqui abre em Geral.
+//! "ajustes_no_lugar_windows" está ligado (padrão). O prefixo mais longo ganha; o que não está aqui abre na página
+//! mais próxima pelas palavras do link (mais_proximo); sem nenhuma, em Geral.
 #![allow(dead_code)]
 
 use crate::modelo::Page;
@@ -15,6 +16,8 @@ pub enum Sub {
     Armazenamento,
     Instalados,
     HistoricoWU,
+    OpcoesWU,
+    OpcionaisWU,
 }
 use Sub::*;
 
@@ -28,7 +31,7 @@ fn inicio() -> Page {
 /// (prefixo do link ou id, painel da barra lateral, subpágina)
 pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
     let apps = Pagina("Aplicativos", crate::w_apps::pagina);
-    let wu = Pagina("Windows Update", crate::w_update::pagina);
+    let wu = Pagina("Atualização de Software", crate::paginas::atualizacao);
     let hora = Pagina("Data e Hora", crate::w_hora::data_hora);
     let idioma = Pagina("Idioma e Região", crate::w_hora::idioma_regiao);
     let proxy = Pagina("Proxies", crate::w_rede::proxies);
@@ -46,6 +49,8 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("microfone", "privacidade", Privacidade("microphone")),
         ("localizacao", "privacidade", Privacidade("location")),
         ("historicowu", "geral", HistoricoWU),
+        ("opcoeswu", "geral", OpcoesWU),
+        ("opcionaiswu", "geral", OpcionaisWU),
         ("airdrop", "geral", Pagina("AirDrop e Continuidade", crate::w_mac::airdrop)),
         ("compartilhamento", "geral", Pagina("Compartilhamento", crate::w_mac::compartilhamento)),
         ("senhas", "geral", Pagina("Preenchimento Automático e Senhas", crate::w_mac::senhas)),
@@ -81,6 +86,12 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:recovery", "geral", Nada),
         ("ms-settings:activation", "geral", Pagina("Sobre", sobre)),
         ("ms-settings:optionalfeatures", "geral", apps),
+        ("ms-settings:home", "geral", Nada),
+        ("ms-settings:holographic", "geral", Nada),
+        ("ms-settings:tabletmode", "dock", Nada),
+        ("ms-settings:presence", "privacidade", Nada),
+        ("ms-settings:battery", "energia", Nada),
+        ("ms-settings:dynamiclighting", "aparencia", Nada),
         // Bluetooth e dispositivos
         ("ms-settings:bluetooth", "bluetooth", Nada),
         ("ms-settings:connecteddevices", "bluetooth", Nada),
@@ -90,10 +101,13 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:autoplay", "bluetooth", Nada),
         ("ms-settings:usb", "bluetooth", Nada),
         ("ms-settings:mobile-devices", "bluetooth", Nada),
+        ("ms-settings:proximity", "bluetooth", Nada),
+        ("ms-settings:wheel", "bluetooth", Nada),
         ("ms-settings:printers", "impressoras", Nada),
         ("ms-settings:mousetouchpad", "mouse", Nada),
         ("ms-settings:devices-touchpad", "trackpad", Nada),
         ("ms-settings:typing", "teclado", Nada),
+        ("substituicoes", "teclado", Pagina("Substituições de Texto", crate::w_subst::pagina)),
         ("ms-settings:devicestyping", "teclado", Nada),
         // Rede e internet
         ("ms-settings:network", "rede", Nada),
@@ -101,6 +115,10 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:network-wifisettings", "wifi", Nada),
         ("ms-settings:availablenetworks", "wifi", Nada),
         ("ms-settings:network-proxy", "rede", proxy),
+        ("ms-settings:network-wifi-provisioning", "wifi", Nada),
+        ("ms-settings:datausage", "rede", Nada),
+        ("ms-settings:airplanemode", "rede", Nada),
+        ("ms-settings:proxy", "rede", proxy),
         // Personalização
         ("ms-settings:personalization", "fundo", Nada),
         ("ms-settings:personalization-background", "fundo", Nada),
@@ -118,6 +136,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:appsfeatures", "geral", Instalados),
         ("ms-settings:installed-apps", "geral", Instalados),
         ("ms-settings:defaultapps", "geral", apps),
+        ("ms-settings:defaultbrowsersettings", "geral", apps),
         ("ms-settings:appsforwebsites", "geral", apps),
         ("ms-settings:maps", "geral", apps),
         ("ms-settings:videoplayback", "geral", apps),
@@ -178,7 +197,10 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:windowsupdate", "geral", wu),
         ("ms-settings:windowsupdate-history", "geral", HistoricoWU),
         ("ms-settings:windowsinsider", "geral", wu),
-        ("ms-settings:delivery-optimization", "geral", wu),
+        ("ms-settings:windowsupdate-options", "geral", OpcoesWU),
+        ("ms-settings:windowsupdate-activehours", "geral", OpcoesWU),
+        ("ms-settings:delivery-optimization", "geral", OpcoesWU),
+        ("ms-settings:windowsupdate-optionalupdates", "geral", OpcionaisWU),
     ]
 }
 /// (painel, subpágina) de um link ou id; None = não é nosso
@@ -189,8 +211,68 @@ pub fn resolve(id: &str) -> Option<(&'static str, Sub)> {
     let melhor = t.iter().filter(|(p, _, _)| if p.starts_with("ms-settings:") { id.starts_with(p) } else { id == *p }).max_by_key(|(p, _, _)| p.len());
     match melhor {
         Some((_, lado, sub)) => Some((lado, *sub)),
-        None if id.starts_with("ms-settings:") => Some(("geral", Nada)),
+        None if id.starts_with("ms-settings:") => Some(mais_proximo(&id)),
         None => None,
+    }
+}
+/// um link ms-settings: que não está na tabela (páginas novas do Windows, nomes antigos): a página mais próxima pelas
+/// palavras dele, para não cair sempre em Geral
+pub fn mais_proximo(id: &str) -> (&'static str, Sub) {
+    let tem = |ks: &[&str]| ks.iter().any(|k| id.contains(k));
+    if tem(&["privacy", "permission"]) {
+        ("privacidade", Nada)
+    } else if tem(&["wifi", "wlan", "wireless"]) {
+        ("wifi", Nada)
+    } else if tem(&["network", "ethernet", "vpn", "proxy", "cellular", "hotspot", "dialup", "internet"]) {
+        ("rede", Nada)
+    } else if tem(&["bluetooth", "device", "usb", "pen", "camera"]) {
+        ("bluetooth", Nada)
+    } else if tem(&["printer", "scanner"]) {
+        ("impressoras", Nada)
+    } else if tem(&["display", "screen", "monitor", "hdr", "graphics"]) {
+        ("telas", Nada)
+    } else if tem(&["sound", "audio", "volume", "speaker", "microphone"]) {
+        ("som", Nada)
+    } else if tem(&["notification", "focus", "quiet"]) {
+        ("notificacoes", Nada)
+    } else if tem(&["power", "battery", "energy", "sleep"]) {
+        ("energia", Nada)
+    } else if tem(&["lockscreen"]) {
+        ("bloqueio", Nada)
+    } else if tem(&["background", "wallpaper"]) {
+        ("fundo", Nada)
+    } else if tem(&["personalization", "theme", "color", "font", "lighting"]) {
+        ("aparencia", Nada)
+    } else if tem(&["taskbar", "start", "multitask"]) {
+        ("dock", Nada)
+    } else if tem(&["keyboard", "typing", "textinput"]) {
+        ("teclado", Nada)
+    } else if tem(&["mouse"]) {
+        ("mouse", Nada)
+    } else if tem(&["touchpad"]) {
+        ("trackpad", Nada)
+    } else if tem(&["signin", "password"]) {
+        ("senha", Nada)
+    } else if tem(&["account", "user", "family"]) {
+        ("conta", Nada)
+    } else if tem(&["gaming", "game"]) {
+        ("jogos", Nada)
+    } else if tem(&["easeofaccess", "accessibility", "narrator", "magnifier"]) {
+        ("acessibilidade", Nada)
+    } else if tem(&["search", "cortana"]) {
+        ("spotlight", Nada)
+    } else if tem(&["update", "insider"]) {
+        ("geral", Pagina("Atualização de Software", crate::paginas::atualizacao))
+    } else if tem(&["storage", "disk"]) {
+        ("geral", Armazenamento)
+    } else if tem(&["apps", "default"]) {
+        ("geral", Pagina("Aplicativos", crate::w_apps::pagina))
+    } else if tem(&["date", "time", "clock"]) {
+        ("geral", Pagina("Data e Hora", crate::w_hora::data_hora))
+    } else if tem(&["region", "language"]) {
+        ("geral", Pagina("Idioma e Região", crate::w_hora::idioma_regiao))
+    } else {
+        ("geral", Nada)
     }
 }
 /// o painel da barra lateral (para sidebar_index_for)
@@ -209,8 +291,15 @@ pub fn abre_sub(id: &str) -> bool {
             push_page("Aplicativos", crate::w_apps::pagina);
             push_page("Aplicativos Instalados", crate::w_apps::instalados);
         }
+        OpcoesWU | OpcionaisWU => {
+            push_page("Atualização de Software", crate::paginas::atualizacao);
+            push_page("Opções Avançadas", crate::w_update::opcoes);
+            if matches!(sub, OpcionaisWU) {
+                push_page("Atualizações opcionais", crate::w_update::opcionais);
+            }
+        }
         HistoricoWU => {
-            push_page("Windows Update", crate::w_update::pagina);
+            push_page("Atualização de Software", crate::paginas::atualizacao);
             push_page("Histórico de Atualizações", crate::w_update::historico);
         }
     }
@@ -222,4 +311,30 @@ pub fn abrir(id: &str) -> bool {
     crate::select_side_id(lado);
     abre_sub(id);
     true
+}
+
+#[cfg(test)]
+mod testes {
+    use super::lado;
+
+    #[test]
+    fn paginas_comuns_e_as_fora_da_tabela() {
+        for (link, painel) in [
+            ("ms-settings:display", "telas"),
+            ("ms-settings:sound-devices", "som"),
+            ("ms-settings:bluetooth", "bluetooth"),
+            ("ms-settings:network-ethernet", "rede"),
+            ("ms-settings:privacy-webcam", "privacidade"),
+            ("ms-settings:notifications", "notificacoes"),
+            ("ms-settings:powersleep", "energia"),
+            ("ms-settings:personalization-colors", "aparencia"),
+            // fora da tabela: a página mais próxima, não Geral
+            ("ms-settings:vpn", "rede"),
+            ("ms-settings:audio-nova", "som"),
+            ("ms-settings:qualquer-coisa", "geral"),
+        ] {
+            assert_eq!(lado(link), Some(painel), "{link}");
+        }
+        assert_eq!(lado("nada"), None);
+    }
 }

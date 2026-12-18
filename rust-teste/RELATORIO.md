@@ -85,6 +85,12 @@ nenhum caminho de pânico. Não precisou de `memcpy`/`memset` (se um dia precisa
 "unresolved external", ou seja, o erro aparece na compilação, não dentro do app dos outros).
 **Ela não é instalada nem registrada**: serve só para mostrar que dá.
 
+> **Atualização (18/12/2026):** com o C++ fora do repositório, esta crate virou a carregadora de verdade
+> (`wacos-gancho`, saída `WacOSGancho.dll`; no i686 o build-rust.ps1 a copia como `WacOSGancho32.dll`), com a
+> VERSIONINFO do `tools\recursos.ps1`, `/DEBUG:NONE` e a entrada por um rótulo de `global_asm!` (a `DllMain` não é
+> mais exportada). O binário é outro, então ocupa um lugar novo na tabela de ganchos uma vez (até sair e entrar no
+> Windows); depois fica igual entre as versões, como a de C++.
+
 > Mas atenção: a carregadora real **não deve ser trocada nunca** — cada binário diferente ocupa outro lugar na
 > tabela de ~32 DLLs de gancho do Windows (ver o comentário no `gancho.cpp`). Num porte de verdade ela **fica em
 > C++** do jeito que está; a `WacOSWindow.dll` nova (Rust) seria carregada por ela com `LoadLibrary`, sem custo.
@@ -123,8 +129,8 @@ Para repetir (com `%USERPROFILE%\.cargo\bin` no PATH da sessão):
 cd rust-teste
 cargo test -p wacos-barra-teste
 cargo run --release -p wacos-barra-teste -- --foto barra.bmp --largura 1512 --escala 2
-cargo build --release -p wacos-gancho-teste
-cargo build --release -p wacos-gancho-teste --target i686-pc-windows-msvc
+cargo build --release -p wacos-gancho
+cargo build --release -p wacos-gancho --target i686-pc-windows-msvc
 ```
 
 ## 3. O que portaria bem
@@ -145,7 +151,7 @@ cargo build --release -p wacos-gancho-teste --target i686-pc-windows-msvc
 | Risco | Por quê | O que fazer |
 |---|---|---|
 | **DLL injetada em outros processos** (`WacOSWindow.dll`, 64 e 32 bits) | Roda dentro do Chrome, Explorer, Office... Em Rust, qualquer `unwrap`, índice fora do limite ou estouro vira pânico; com `panic=abort` (obrigatório: desde o Rust 1.81 um pânico que atravessa `extern "system"` aborta) o **app do usuário fecha**. Os ganchos de IAT e de vtable do Chrome são `unsafe` puro, sem ganho nenhum. | Portar por último (ou nunca). Se portar: `catch_unwind` em toda entrada, proibir `unwrap`/índices (clippy `indexing_slicing`, `unwrap_used`), testar na VM. |
-| **A carregadora `WacOSGancho.dll`** | Trocar o binário gasta lugar na tabela de ganchos (erro 126 de novo). | **Não portar.** Fica em C++, idêntica. |
+| **A carregadora `WacOSGancho.dll`** | Trocar o binário gasta lugar na tabela de ganchos (erro 126 de novo). | **Não portar.** Fica em C++, idêntica. (18/12/2026: portada mesmo assim, quando o C++ saiu do repositório; ver a seção `gancho/`.) |
 | ~~Exportações de 32 bits~~ | **Verificado: não é problema.** O Rust em `i686` já exporta `GetMsgProc` sem decoração. | — |
 | **Antivírus** | Já houve falso positivo com a carregadora em C++ (24/11/2026). Binários Rust são menos comuns e têm histórico próprio de falsos positivos no Defender, ainda mais numa DLL pequena que entra por `SetWindowsHookEx`. | Informação de versão em todo binário (crate `winresource` ou `embed-resource`, usa o `rc.exe` do Build Tools), assinar o código, enviar para análise da Microsoft a cada versão. |
 | **Tamanho do binário** | **Medido: não é problema.** A barra de teste (D2D + DWrite + WIC + std) deu 220 KB; as carregadoras, 3–4 KB. Hoje cada app tem ~1,7 MB (CRT estática + ~1,3 MB de traduções embutidas) e o Shell 5,2 MB. | Manter o perfil `release` deste teste; traduções como dado comprimido ou arquivo à parte. |

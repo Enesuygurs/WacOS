@@ -1,8 +1,8 @@
-// O mapa-múndi do C++ (src\relogio\mapa_mundi.inc, 768 x 375, 1 bit por ponto) vira um .bin incluído no exe.
+// O mapa-múndi herdado do C++ (mapa_mundi.inc, 768 x 375, 1 bit por ponto) vira um .bin incluído no exe.
 include!("../../recursos/recursos.rs");
 fn main() {
     recursos();
-    let p = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../../src/relogio/mapa_mundi.inc");
+    let p = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("mapa_mundi.inc");
     println!("cargo:rerun-if-changed={}", p.display());
     let t = std::fs::read_to_string(&p).unwrap();
     let ini = t.find("MAPA_BITS").unwrap();

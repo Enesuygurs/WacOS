@@ -127,6 +127,7 @@ pub unsafe extern "system" fn uncloak_shown(h: HWND, _: u32, _: usize, _: u32) {
 pub static G_TLS: AtomicU32 = AtomicU32::new(TLS_OUT_OF_INDEXES);
 pub static G_TLS_SHOW: AtomicU32 = AtomicU32::new(TLS_OUT_OF_INDEXES);
 pub static G_TLS_POS: AtomicU32 = AtomicU32::new(TLS_OUT_OF_INDEXES);
+pub static G_TLS_CBT: AtomicU32 = AtomicU32::new(TLS_OUT_OF_INDEXES);
 fn tls_get(slot: &AtomicU32) -> isize {
     let i = slot.load(Ordering::SeqCst);
     if i == TLS_OUT_OF_INDEXES {
@@ -208,7 +209,7 @@ unsafe extern "system" fn menu_show_event(_: HWINEVENTHOOK, _: u32, h: HWND, obj
         if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || h.0.is_null() {
             return;
         }
-        if class_name(h) != "#32768" || !GetPropW(h, w!("ShellMenuLivre")).0.is_null() || !host_de_menus() {
+        if class_name(h) != "#32768" || !GetPropW(h, w!("ShellMenuLivre")).0.is_null() || !host_de_menus() || menu_nativo_app() {
             return;
         }
         let r = win_rect(h);
@@ -262,6 +263,10 @@ unsafe extern "system" fn show_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT
                 comum::util::set_wlp(h, GWL_EXSTYLE, comum::util::get_wlp(h, GWL_EXSTYLE) | WS_EX_LAYERED.0 as isize);
                 let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
             }
+            // caixa de diálogo acabando de montar, ainda invisível: o alerta do Mac do Shell pode tomar o lugar dela já
+            if m.message == WM_INITDIALOG {
+                alerta_cedo(h);
+            }
             let wp = if m.message == WM_WINDOWPOSCHANGING && m.lParam.0 != 0 { Some(&*(m.lParam.0 as *const WINDOWPOS)) } else { None };
             // vai sumir (fechar/esconder, não minimizar): o Shell tira a foto agora, com ela ainda na tela, e anima
             if let Some(wp) = wp {
@@ -309,7 +314,7 @@ unsafe extern "system" fn show_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT
                     abre_escondida(h);
                 }
             }
-            if m.message == WM_SHOWWINDOW && m.wParam.0 != 0 {
+            if m.message == WM_SHOWWINDOW && m.wParam.0 != 0 && GetPropW(h, w!("ShellAlertaPego")).0.is_null() {
                 let md = mode(h, true);
                 if md != 0 {
                     attach(h, md);
@@ -349,12 +354,110 @@ unsafe extern "system" fn show_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT
         CallNextHookEx(None, code, w_, l)
     })
 }
+static MSG_ALERTA: AtomicU32 = AtomicU32::new(0);
+/// parece uma caixa de mensagem (o Static de id -1) ou um TaskDialog (um DirectUIHWND filho), sem nada de formulário
+unsafe fn parece_alerta(h: HWND) -> bool {
+    unsafe extern "system" fn cada(c: HWND, l: LPARAM) -> BOOL {
+        let (dono, sim, nao) = &mut *(l.0 as *mut (HWND, bool, bool));
+        let cls = class_name(c);
+        if cls.eq_ignore_ascii_case("Static") && GetDlgCtrlID(c) == 0xFFFF {
+            *sim = true;
+        } else if cls == "DirectUIHWND" && GetParent(c).is_ok_and(|p| p == *dono) {
+            *sim = true;
+        } else if ["DUIViewWndClassName", "SHELLDLL_DefView", "Edit", "ComboBox", "ComboBoxEx32", "SysTabControl32", "SysListView32", "SysTreeView32", "msctls_progress32"].contains(&cls.as_str()) || cls.starts_with("RichEdit") {
+            *nao = true;
+            return FALSE;
+        }
+        TRUE
+    }
+    let mut r = (h, false, false);
+    let _ = EnumChildWindows(h, Some(cada), LPARAM(&mut r as *mut _ as isize));
+    r.1 && !r.2
+}
+/// tira o véu que alerta_cedo pôs (a caixa aparece como sempre)
+unsafe fn desvela_cedo(h: HWND) {
+    let v = GetPropW(h, w!("ShellAlertaVeu"));
+    if v.0.is_null() {
+        return;
+    }
+    let _ = RemovePropW(h, w!("ShellAlertaVeu"));
+    let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+    if v.0 as isize & 2 == 0 {
+        comum::util::set_wlp(h, GWL_EXSTYLE, comum::util::get_wlp(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
+    }
+}
+/// uma #32770 de primeiro nível acabou o WM_INITDIALOG e ainda não apareceu: se parece caixa de mensagem ou TaskDialog
+/// e o alerta do Mac do Shell está aberto, ela fica invisível (alfa 0, a marca "ShellAlertaVeu" do alertas.rs) e o
+/// Shell decide na hora (ShellAlertaNovo, com o instante em que ela nasceu): 1 = o alerta do Mac tomou o lugar dela;
+/// 2 = o Shell está lendo (TaskDialog) e devolve se não der; 0, ou o Shell sem responder em 150 ms = ela aparece
+unsafe fn alerta_cedo(h: HWND) {
+    if GetAncestor(h, GA_ROOT) != h || get_style(h) as u32 & WS_CHILD.0 != 0 || class_name(h) != "#32770" {
+        return;
+    }
+    let Some(al) = comum::util::find_window("ShellAlerta") else { return };
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(al, Some(&mut pid));
+    if pid == GetCurrentProcessId() || !parece_alerta(h) {
+        return; // o próprio Shell, ou não é caixa de mensagem
+    }
+    if GetPropW(h, w!("ShellAlertaVeu")).0.is_null() {
+        let ex = get_ex(h) as isize;
+        let had = ex & WS_EX_LAYERED.0 as isize != 0;
+        if !had {
+            comum::util::set_wlp(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        }
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+        let _ = SetPropW(h, w!("ShellAlertaVeu"), HANDLE((1 | if had { 2 } else { 0 }) as *mut _));
+    }
+    let mut qpc = 0i64;
+    let _ = comum::windows::Win32::System::Performance::QueryPerformanceCounter(&mut qpc);
+    let mut r = 0usize;
+    // o Shell lê a caixa (WM_GETTEXT) enquanto esta thread espera aqui: a espera atende as mensagens mandadas
+    let ok = SendMessageTimeoutW(al, reg_static("ShellAlertaNovo", &MSG_ALERTA), WPARAM(h.0 as usize), LPARAM(qpc as isize), SMTO_ABORTIFHUNG | SMTO_NORMAL, 150, Some(&mut r)).0 != 0;
+    if !ok || r == 0 {
+        desvela_cedo(h);
+    }
+}
+/// terceiro gancho da thread: o pedido de minimizar (HCBT_MINMAX) chega antes de o programa saber de qualquer coisa.
+/// O aviso do WM_WINDOWPOSCHANGING (show_proc) vem depois de o programa tratar a mudança, e o Chromium já tinha parado
+/// de desenhar: a foto do gênio saía preta por um quadro e a tela piscava antes de o gênio começar
+unsafe extern "system" fn cbt_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
+    crate::guarda(LRESULT(0), || {
+        if code >= 0 && velha() {
+            stop_show_hook(); // cópia velha: sai da thread
+            return CallNextHookEx(None, code, w_, l);
+        }
+        if code == HCBT_MINMAX as i32 {
+            let h = HWND(w_.0 as *mut _);
+            let cmd = (l.0 & 0xFFFF) as i32;
+            let minimiza = cmd == SW_MINIMIZE.0 || cmd == SW_SHOWMINIMIZED.0 || cmd == SW_SHOWMINNOACTIVE.0 || cmd == SW_FORCEMINIMIZE.0;
+            // as mesmas janelas do gênio: sem WS_CAPTION também (Chromium maximizado), desde que tenham o botão de minimizar
+            if minimiza
+                && visible(h)
+                && !IsIconic(h).as_bool()
+                && !cloaked(h)
+                && GetAncestor(h, GA_ROOT) == h
+                && get_style(h) as u32 & (WS_CAPTION.0 | WS_MINIMIZEBOX.0) != 0
+                && get_ex(h) as u32 & WS_EX_TOOLWINDOW.0 == 0
+            {
+                notify_minimize(h);
+            }
+        }
+        CallNextHookEx(None, code, w_, l)
+    })
+}
 pub fn stop_show_hook() {
     unsafe {
         let hk = tls_get(&G_TLS_SHOW);
         if hk != 0 {
             let _ = UnhookWindowsHookEx(HHOOK(hk as *mut _)); // volta com a próxima varredura (Shell aberto de novo)
             tls_set(&G_TLS_SHOW, 0);
+        }
+        let hc = tls_get(&G_TLS_CBT);
+        if hc != 0 {
+            let _ = UnhookWindowsHookEx(HHOOK(hc as *mut _));
+            tls_set(&G_TLS_CBT, 0);
         }
         let hp = tls_get(&G_TLS_POS);
         if hp != 0 {
@@ -418,6 +521,11 @@ pub unsafe extern "system" fn GetMsgProc(code: i32, w_: WPARAM, l: LPARAM) -> LR
                         tls_set(&G_TLS_SHOW, hk.0 as isize);
                     }
                 }
+                if G_TLS_CBT.load(Ordering::SeqCst) != TLS_OUT_OF_INDEXES && tls_get(&G_TLS_CBT) == 0 {
+                    if let Ok(hk) = SetWindowsHookExW(WH_CBT, Some(cbt_proc), None, GetCurrentThreadId()) {
+                        tls_set(&G_TLS_CBT, hk.0 as isize);
+                    }
+                }
                 if G_TLS_POS.load(Ordering::SeqCst) != TLS_OUT_OF_INDEXES && tls_get(&G_TLS_POS) == 0 {
                     let hk = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, g_mod(), Some(menu_show_event), GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT);
                     tls_set(&G_TLS_POS, hk.0 as isize);
@@ -443,6 +551,11 @@ pub unsafe extern "system" fn WacOSPropria() -> BOOL {
         if G_TLS_SHOW.load(Ordering::SeqCst) != TLS_OUT_OF_INDEXES && tls_get(&G_TLS_SHOW) == 0 {
             if let Ok(s) = SetWindowsHookExW(WH_CALLWNDPROCRET, Some(show_proc), None, tid) {
                 tls_set(&G_TLS_SHOW, s.0 as isize);
+            }
+        }
+        if G_TLS_CBT.load(Ordering::SeqCst) != TLS_OUT_OF_INDEXES && tls_get(&G_TLS_CBT) == 0 {
+            if let Ok(s) = SetWindowsHookExW(WH_CBT, Some(cbt_proc), None, tid) {
+                tls_set(&G_TLS_CBT, s.0 as isize);
             }
         }
         hk.is_ok().into()
@@ -631,6 +744,7 @@ pub unsafe extern "system" fn DllMain(h: HINSTANCE, reason: u32, _: *mut core::f
             G_TLS.store(TlsAlloc(), Ordering::SeqCst);
             G_TLS_SHOW.store(TlsAlloc(), Ordering::SeqCst);
             G_TLS_POS.store(TlsAlloc(), Ordering::SeqCst);
+            G_TLS_CBT.store(TlsAlloc(), Ordering::SeqCst);
             let _ = DisableThreadLibraryCalls(HMODULE(h.0));
             // fica carregada até o programa fechar: se o Shell cair e o gancho sumir, as janelas que usam o nosso código não
             // podem perder a DLL (o programa travaria)

@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Ondas</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#0b1026}canvas{display:block;width:100vw;height:100vh}</style></head><body>
+<script src="../comum.js"></script><script>
+// faixas de cor em ondas, como a aurora; o mouse puxa as ondas e o clique solta um anel
+const cores = [[255, 106, 136], [255, 179, 71], [117, 151, 222], [0, 201, 167], [178, 102, 255]];
+let aneis = [], mx = 0.5, my = 0.5;
+rodar((t) => {
+  const g = W.g, w = W.w, h = W.h;
+  const fundo = g.createLinearGradient(0, 0, 0, h); fundo.addColorStop(0, '#0b1026'); fundo.addColorStop(1, '#1d1340');
+  g.fillStyle = fundo; g.fillRect(0, 0, w, h);
+  const alvoX = W.temMouse ? W.mx / w : 0.5 + 0.3 * Math.sin(t * 0.2), alvoY = W.temMouse ? W.my / h : 0.5 + 0.2 * Math.cos(t * 0.27);
+  mx += (alvoX - mx) * 0.05; my += (alvoY - my) * 0.05;
+  for (const c of W.cliques) aneis.push({ x: c.x, y: c.y, t0: t });
+  aneis = aneis.filter(a => t - a.t0 < 2.5);
+  g.globalCompositeOperation = 'lighter';
+  cores.forEach((c, i) => {
+    g.beginPath();
+    const base = h * (0.35 + i * 0.09);
+    for (let x = 0; x <= w; x += 8) {
+      let y = base + Math.sin(x * 0.0022 + t * (0.6 + i * 0.13) + i) * h * 0.06 + Math.sin(x * 0.0007 - t * 0.3) * h * 0.05;
+      const dx = x / w - mx; y += Math.exp(-dx * dx * 30) * (my - 0.5) * h * 0.5;
+      for (const a of aneis) { const d = Math.hypot(x - a.x, base - a.y) - (t - a.t0) * w * 0.4; y += Math.exp(-d * d / 4000) * h * 0.03 * (2.5 - (t - a.t0)); }
+      x ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.lineTo(w, h); g.lineTo(0, h); g.closePath();
+    const gr = g.createLinearGradient(0, base - h * 0.2, 0, h);
+    gr.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},0.35)`); gr.addColorStop(1, `rgba(${c[0]},${c[1]},${c[2]},0)`);
+    g.fillStyle = gr; g.fill();
+  });
+  g.globalCompositeOperation = 'source-over';
+});
+</script></body></html>

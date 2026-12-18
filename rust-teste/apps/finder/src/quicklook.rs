@@ -6,7 +6,6 @@
 
 use std::ffi::c_void;
 
-use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
 use comum::windows::Win32::Storage::EnhancedStorage::{PKEY_Music_Artist, PKEY_Title};
@@ -24,7 +23,10 @@ use crate::desenho::*;
 use crate::estado::*;
 use crate::media;
 use crate::pasta::*;
-use crate::vistas::child_items;
+use crate::vistas::child_item_count;
+
+#[path = "quicklook_rich.rs"]
+mod rich;
 
 const QL_ANIM_MS: f32 = 240.0;
 const QL_CLOSE_MS: f32 = 190.0;
@@ -39,7 +41,8 @@ pub fn ql_title_h() -> f32 {
 }
 pub fn is_text_file(e: &Entry) -> bool {
     const EXTS: [&str; 37] = ["txt", "md", "log", "json", "xml", "csv", "ini", "cfg", "yaml", "yml", "cpp", "c", "h", "hpp", "cs", "py", "js", "ts", "tsx", "jsx", "html", "htm", "css", "cmd", "bat", "ps1", "sh", "toml", "rs", "go", "java", "kt", "lua", "sql", "gitignore", "reg", "srt"];
-    EXTS.contains(&ext_of(e).as_str())
+    let ext = ext_of(e);
+    EXTS.contains(&ext.as_str()) || rich::is_rich_text_ext(&ext) || rich::is_zip_ext(&ext) || rich::is_hex_preview_ext(&ext)
 }
 /// Primeiro 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows).
 // issue #117: a leitura rodava dentro do desenho (caminho do WM_PAINT): 1 MB de leitura + decodificação na thread da
@@ -92,6 +95,9 @@ pub unsafe fn ql_text_chegou(l: LPARAM) {
 }
 /// Primeiros 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows), em linhas
 fn ler_texto(path: &str) -> Vec<String> {
+    if let Some(lines) = rich::format_for_path(path, None) {
+        return lines;
+    }
     let mut out = Vec::new();
     let Ok(mut b) = std::fs::read(path) else { return out };
     b.truncate(1024 * 1024);
@@ -106,6 +112,9 @@ fn ler_texto(path: &str) -> Vec<String> {
             Err(_) => b[off..].iter().map(|&c| c as char).collect(), // a página de código do Windows (Latin-1 aproximado)
         }
     };
+    if let Some(lines) = rich::format_for_path(path, Some(&text)) {
+        return lines;
+    }
     for l in text.split('\n') {
         if out.len() >= 20000 {
             break;
@@ -157,6 +166,11 @@ pub fn ql_item() -> i32 {
     }
     s().items.iter().position(|e| e.sel).map(|x| x as i32).unwrap_or(-1)
 }
+static APP_NAMES: Global<Option<std::collections::HashMap<String, String>>> = Global::new(None);
+pub fn clear_app_names() {
+    *APP_NAMES.get() = None;
+}
+
 /// Nome do app padrão para o tipo ("Fotos", "Bloco de Notas"...), para o botão "Abrir com".
 pub fn default_app_name(e: &Entry) -> String {
     if e.dir {
@@ -164,30 +178,27 @@ pub fn default_app_name(e: &Entry) -> String {
     }
     // issue #117: o WM_MOUSEMOVE sobre o botão consultava o Registro a cada pixel movido; o app padrão não muda com o
     // Finder aberto, então o resultado é guardado por extensão
-    static CACHE: Global<Option<std::collections::HashMap<String, String>>> = Global::new(None);
     let chave = format!(".{}", ext_of(e));
-    let c = CACHE.get().get_or_insert_with(Default::default);
+    let c = APP_NAMES.get().get_or_insert_with(Default::default);
     if let Some(r) = c.get(&chave) {
         return r.clone();
     }
-    let ext = wz(&chave);
-    let mut name = [0u16; 256];
-    let mut n = 256u32;
-    let mut r = String::new();
-    unsafe {
-        if AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, pc(&ext), PCWSTR::null(), PWSTR(name.as_mut_ptr()), &mut n).is_ok() && name[0] != 0 {
-            r = from_w(&name);
-        }
-    }
+    let r = abrircom::consultar(&chave).nome;
     c.insert(chave, r.clone());
     r
 }
 /// miniatura grande, se já chegou (senão a pequena)
 pub fn ql_image(e: &Entry) -> Option<ID2D1Bitmap> {
-    if e.dir || !s().show_thumbs || s().kinds.contains_key(&e.key()) {
+    if e.dir || !s().show_thumbs {
         return None;
     }
-    for key in [format!("{}|G", e.key()), e.key()] {
+    // versão grande só para o Quick Look (~1600 px), pedida na primeira vez; a de 512 px aparece enquanto ela carrega
+    let ql = format!("{}|Q", e.key());
+    if !s().images.contains_key(&ql) && !s().kinds.contains_key(&ql) {
+        crate::request_thumb(&e.path, &ql, (1600.0 * s().scale).round() as i32, true);
+    }
+    for key in [ql, format!("{}|G", e.key()), e.key()] {
+        if s().kinds.contains_key(&key) { continue; }
         if let Some(Some(b)) = crate::image_for(&key) {
             return Some(b);
         }
@@ -314,7 +325,7 @@ pub fn ql_panel() -> RectF {
             h = 430.0;
         } else if let Some(bmp) = ql_image(&e) {
             let sz = unsafe { bmp.GetPixelSize() };
-            let k = (max_w / sz.width as f32).min((max_h - th) / sz.height as f32).min(1.4); // a miniatura tem no máximo ~512 px
+            let k = (max_w / sz.width as f32).min((max_h - th) / sz.height as f32).min(1.4); // a imagem do Quick Look tem até ~1600 px (a miniatura, 512)
             w_ = 420f32.max(sz.width as f32 * k);
             h = sz.height as f32 * k + th;
         }
@@ -563,8 +574,11 @@ unsafe fn draw_quick_look_leopard(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBru
         let mut info = if audio { s().ql_media_artist.clone() } else { kind_name(e) };
         if !audio {
             if e.dir {
-                let n = child_items(&e.path).len();
-                info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+                if let Some(n) = child_item_count(&e.path) {
+                    info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+                } else {
+                    info += " · …";
+                }
             } else {
                 info += &format!(" · {}", size_text(e));
             }
@@ -777,8 +791,11 @@ pub unsafe fn draw_quick_look(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1So
         text(rt, &e.label, &pn, rf(body.left + 20.0, y, body.right - 20.0, y + 40.0), &bb);
         let mut info = kind_name(&e);
         if e.dir {
-            let n = child_items(&e.path).len();
-            info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+            if let Some(n) = child_item_count(&e.path) {
+                info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+            } else {
+                info += " · …";
+            }
         } else {
             info += &format!(" · {}", size_text(&e));
         }

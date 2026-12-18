@@ -33,6 +33,14 @@ const WM_RV_UP: u32 = WM_APP + 83;
 const PEEK: i32 = 40; // px de cada janela que ficam à mostra na borda
 const RESPONSE: f32 = 0.42;
 const DAMPING: f32 = 0.95;
+/// "Animações líquidas": as janelas saem e voltam na mola do rust-glass (SMOOTH, 0,86: passa um pouco e assenta)
+fn amortecimento() -> f32 {
+    if comum::liquido::ligado() {
+        comum::liquido::Tuning::SMOOTH.damping
+    } else {
+        DAMPING
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -66,10 +74,12 @@ struct S {
     desk_thumbs: Vec<isize>,
     win_thumbs: Vec<isize>,
     from_k: f32,
+    /// "Animações líquidas": a velocidade com que a volta começou (a ida interrompida passa a velocidade adiante)
+    vel0: f32,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), ov: HWND::default(), revealed: false, anim_at: 0, moved: Vec::new(), uia: None, phase: Phase::Idle, t0: 0.0, dur: 0.45, ov_rect: RECT::default(), desk_thumbs: Vec::new(), win_thumbs: Vec::new(), from_k: 0.0 })
+    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), ov: HWND::default(), revealed: false, anim_at: 0, moved: Vec::new(), uia: None, phase: Phase::Idle, t0: 0.0, dur: 0.45, ov_rect: RECT::default(), desk_thumbs: Vec::new(), win_thumbs: Vec::new(), from_k: 0.0, vel0: 0.0 })
 }
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
@@ -81,6 +91,9 @@ fn is_desktop_window(h: HWND) -> bool {
 }
 /// o gancho só anota o ponto e passa adiante (WindowFromPoint aqui travava o mouse do PC com o app ocupado, 20/11/2026)
 unsafe extern "system" fn mouse_hook(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if w_.0 == WM_LBUTTONDOWN as usize || w_.0 == WM_RBUTTONDOWN as usize || w_.0 == WM_MBUTTONDOWN as usize {
+        crate::substituir::clique();
+    }
     let wk = WORKER.load(Ordering::Relaxed);
     if code == HC_ACTION as i32 && wk != 0 && (w_.0 == WM_LBUTTONDOWN as usize || w_.0 == WM_LBUTTONUP as usize) {
         let m = &*(l.0 as *const MSLLHOOKSTRUCT);
@@ -332,7 +345,10 @@ fn comp_slide(k0: f32, k1: f32) {
         let Some(Some(v)) = cp.win.get(i) else { continue };
         let x: Vec<f32> = (0..K)
             .map(|k| {
-                let sp = if k == K - 1 { 1.0 } else { anim::spring(st.dur * k as f32 / (K - 1) as f32, RESPONSE, DAMPING).min(1.0) };
+                if liq() {
+                    return photo_x(m, if k == K - 1 { k1 } else { k_mola(st.dur * k as f32 / (K - 1) as f32).0 });
+                }
+                let sp = if k == K - 1 { 1.0 } else { anim::spring(st.dur * k as f32 / (K - 1) as f32, RESPONSE, amortecimento()).min(1.0) };
                 photo_x(m, lerp(k0, k1, sp))
             })
             .collect();
@@ -444,15 +460,34 @@ fn move_real(k: f32) {
         }
     }
 }
+/// "Animações líquidas": onde as janelas estão `t` s depois do começo, numa mola do rust-glass que parte de from_k com
+/// a velocidade vel0 (e a velocidade agora)
+fn k_mola(t: f32) -> (f32, f32) {
+    let st = s();
+    let alvo = if matches!(st.phase, Phase::Out) { 1.0 } else { 0.0 };
+    let mut m = comum::liquido::Spring::new(st.from_k);
+    m.velocity = st.vel0;
+    m.step_within(alvo, comum::liquido::Tuning::new(RESPONSE, comum::liquido::Tuning::SMOOTH.damping), t.max(0.0), 0.0005);
+    (m.value, m.velocity)
+}
+fn liq() -> bool {
+    comum::liquido::ligado() && !anim::reduce_motion()
+}
 fn progress() -> f32 {
-    anim::spring(((anim::now() - s().t0) / 1000.0) as f32, RESPONSE, DAMPING).min(1.0)
+    anim::spring(((anim::now() - s().t0) / 1000.0) as f32, RESPONSE, amortecimento()).min(1.0)
 }
 fn step() {
     let st = s();
     let t = ((anim::now() - st.t0) / 1000.0) as f32;
     if matches!(st.phase, Phase::Out | Phase::Back) {
         let sp = progress();
-        let k = if st.phase == Phase::Out { lerp(st.from_k, 1.0, sp) } else { lerp(st.from_k, 0.0, sp) };
+        let k = if liq() {
+            k_mola(t).0
+        } else if st.phase == Phase::Out {
+            lerp(st.from_k, 1.0, sp)
+        } else {
+            lerp(st.from_k, 0.0, sp)
+        };
         place_thumbs(k);
         if t >= st.dur {
             if st.phase == Phase::Out {
@@ -514,7 +549,26 @@ fn reveal() {
                 m.src = RECT { left: vis.left - m.from.left, top: vis.top - m.from.top, right: vis.right - m.from.left, bottom: vis.bottom - m.from.top };
                 let (left, w_, cx) = (vis.left - m.from.left, vis.right - vis.left, (vis.left + vis.right) / 2);
                 // para a borda mais perto, deixando uma faixa (as maximizadas também, como no Mac)
-                let nx = if cx < mid { mi.rcWork.left - w_ + peek } else { mi.rcWork.right - peek };
+                // com outro monitor colado naquele lado, a janela estacionada aparecia inteira nele
+                // (issue #630): usa o lado sem vizinho; com vizinho dos dois lados, a borda externa da área
+                // de trabalho virtual
+                let vizinho = |x: i32| {
+                    let p = POINT { x, y: (vis.top + vis.bottom) / 2 };
+                    let o = MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
+                    !o.is_invalid() && o != mon
+                };
+                let (viz_e, viz_d) = (vizinho(mi.rcMonitor.left - 2), vizinho(mi.rcMonitor.right + 1));
+                let a_esquerda = match (viz_e, viz_d) {
+                    (false, true) => true,
+                    (true, false) => false,
+                    _ => cx < mid,
+                };
+                let nx = if !(viz_e && viz_d) {
+                    if a_esquerda { mi.rcWork.left - w_ + peek } else { mi.rcWork.right - peek }
+                } else {
+                    let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    if a_esquerda { vx - w_ + peek } else { vx + GetSystemMetrics(SM_CXVIRTUALSCREEN) - peek }
+                };
                 let dx = nx - left - m.from.left;
                 m.to = RECT { left: m.from.left + dx, top: m.from.top, right: m.from.right + dx, bottom: m.from.bottom };
                 st.moved.push(m);
@@ -528,6 +582,7 @@ fn reveal() {
     st.revealed = true;
     mesa::settings_changed();
     st.from_k = 0.0;
+    st.vel0 = 0.0;
     show_overlay(0.0);
     st.phase = Phase::Out;
     st.t0 = anim::now();
@@ -545,7 +600,13 @@ fn restore() {
         return;
     }
     let mut k = 1.0;
-    if st.phase == Phase::Out {
+    st.vel0 = 0.0;
+    if st.phase == Phase::Out && liq() {
+        // ainda saindo: volta de onde está, com a velocidade que tinha (a mola do rust-glass leva adiante)
+        let (kk, v) = k_mola(((anim::now() - st.t0) / 1000.0) as f32);
+        k = kk;
+        st.vel0 = v;
+    } else if st.phase == Phase::Out {
         k = lerp(st.from_k, 1.0, progress()); // ainda saindo: volta de onde está
     } else if st.phase == Phase::Idle {
         show_overlay(1.0); // a camada aparece com elas na borda e as de verdade voltam escondidas
@@ -673,7 +734,7 @@ pub fn start() {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(overlay_proc), hInstance: hi, lpszClassName: w!("ShellRevelarCamada"), ..Default::default() });
         st.ov = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, w!("ShellRevelarCamada"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
         apps::ours().push(st.ov);
-        st.dur = anim::spring_duration(RESPONSE, DAMPING).min(0.6);
+        st.dur = anim::spring_duration(RESPONSE, amortecimento()).min(0.6);
         st.uia = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
     }
     std::thread::spawn(|| {
@@ -725,6 +786,22 @@ pub fn foreground(h: HWND) {
 /// as maximizadas não são mais minimizadas neste porte (vão para a borda, como no Mac): nenhuma é "nossa"
 pub fn owns(_h: HWND) -> bool {
     false
+}
+/// Só o Mostrar Mesa pode mover estas janelas até terminar a restauração.
+pub fn parked(h: HWND) -> bool {
+    let st = s();
+    parked_during_reveal(st.revealed, &st.moved, h.0 as isize)
+}
+fn parked_during_reveal(revealed: bool, windows: &[Moved], h: isize) -> bool {
+    revealed && windows.iter().any(|m| m.h == h)
+}
+#[test]
+fn only_parked_windows_skip_the_work_area_check() {
+    let windows = [Moved { h: 7, ..Default::default() }];
+    assert!(parked_during_reveal(true, &windows, 7));
+    assert!(!parked_during_reveal(true, &windows, 8));
+    assert!(!parked_during_reveal(false, &windows, 7));
+    assert!(!parked_during_reveal(true, &[], 7));
 }
 pub fn active() -> bool {
     s().revealed

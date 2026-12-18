@@ -16,10 +16,18 @@ pub fn apply_region(i: &mut Info) {
             }
             return;
         }
-        if fundo_dwm(h) && !fullscreen(h) {
-            // Mica/Acrylic do DWM: sem recorte e com o quadro do DWM (senão o fundo some), cantos redondos do DWM
+        if (fundo_dwm(h) || winui_caption_child(h)) && !fullscreen(h) {
+            // Mica/Acrylic do DWM: sem recorte e com o quadro do DWM (senão o fundo some), cantos redondos do DWM.
+            // WinUI com a filha dos botões (iCloud): idem — a região não corta a superfície composta dele (o canto
+            // quadrado da janela aparecia por fora da faixa) e desligava o arredondamento do DWM
             if i.rgn.cx != 0 {
                 i.rgn = SIZE::default();
+            }
+            // a região pode ter sobrado de uma volta anterior da DLL (i.rgn zerado no attach): confere a da janela
+            let atual = CreateRectRgn(0, 0, 0, 0);
+            let tem = GetWindowRgn(h, atual) != GDI_REGION_TYPE(0);
+            let _ = DeleteObject(atual);
+            if tem {
                 let _ = SetWindowRgn(h, None, true);
             }
             let on = DWMNCRP_USEWINDOWSTYLE;
@@ -187,25 +195,152 @@ pub fn show_preview(i: &mut Info, mut t: RECT) {
         let _ = SetWindowPos(i.preview, i.owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW); // logo atrás
     }
 }
+#[cfg(test)]
+mod testes_tamanho_f11 {
+    use super::*;
+
+    #[test]
+    fn maximizada_respeita_barra_e_nao_insiste_contra_o_app() {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""),
+                WS_OVERLAPPEDWINDOW, 20, 30, 600, 400, None, None, None, None).unwrap();
+            let mut i = Info::new(h);
+            i.style = get_style(h);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            assert!(GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool());
+            let (m, wa) = (mi.rcMonitor, mi.rcWork);
+            let ocupar = |estilo: WINDOW_STYLE| {
+                SetWindowLongW(h, GWL_STYLE, (estilo | WS_MAXIMIZE).0 as i32);
+                SetWindowPos(h, None, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED).unwrap();
+                assert!(zoomed(h));
+            };
+            let titulo = WS_CAPTION | WS_THICKFRAME;
+            ocupar(titulo);
+            fix_oversize(&mut i);
+            let primeira = win_rect(h);
+            ocupar(titulo);
+            fix_oversize(&mut i);
+            let repetida = win_rect(h);
+            ocupar(WS_POPUP);
+            fix_oversize(&mut i);
+            let cheia = win_rect(h);
+            ocupar(titulo);
+            fix_oversize(&mut i);
+            let volta = win_rect(h);
+            let dpi = GetDpiForWindow(h);
+            let bx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            let by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            DestroyWindow(h).unwrap();
+            let esperado = if wa.top > m.top + by {
+                RECT { left: wa.left - bx, top: wa.top - by, right: wa.right + bx, bottom: wa.bottom + by }
+            } else {
+                m
+            };
+            assert_eq!(primeira, esperado);
+            assert_eq!(repetida, m);
+            assert_eq!(cheia, m);
+            assert_eq!(volta, esperado);
+        }
+    }
+
+    #[test]
+    fn f11_nao_reduz_a_janela_ao_processar_o_ajuste_pendente() {
+        unsafe {
+            let menu = CreateMenu().unwrap();
+            AppendMenuW(menu, MF_STRING, 1, w!("Menu")).unwrap();
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""),
+                WS_OVERLAPPEDWINDOW, 20, 30, 600, 400, None, menu, None, None).unwrap();
+            let mut i = Info::new(h);
+            i.style = get_style(h);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            assert!(GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool());
+            let m = mi.rcMonitor;
+            let colocar = |estilo: WINDOW_STYLE| {
+                SetWindowLongW(h, GWL_STYLE, estilo.0 as i32);
+                SetWindowPos(h, None, m.left, m.top, m.right - m.left, m.bottom - m.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED).unwrap();
+            };
+            // F11 mantém o HWND e o menu, mas retira a moldura após o attach.
+            let sem_titulo = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+            let mut ajustes = 0;
+            let mut reduzida = RECT::default();
+            for _ in 0..32 {
+                colocar(sem_titulo);
+                assert_eq!(win_rect(h), m);
+                fix_oversize(&mut i);
+                if win_rect(h) != m {
+                    ajustes += 1;
+                    reduzida = win_rect(h);
+                }
+            }
+            // Ao sair do F11, o ajuste de janelas normais grandes continua valendo.
+            colocar(WS_CAPTION | WS_THICKFRAME);
+            fix_oversize(&mut i);
+            let normal = win_rect(h);
+            DestroyWindow(h).unwrap();
+            assert_eq!(ajustes, 0, "F11: {m:?} -> {reduzida:?}");
+            assert!(normal.right - normal.left < m.right - m.left);
+            assert!(normal.bottom - normal.top < m.bottom - m.top);
+        }
+    }
+}
+
+// WM_GETMINMAXINFO usa coordenadas relativas ao monitor. A correção
+// posterior ao F11 usa o mesmo retângulo em coordenadas da tela.
+fn area_maximizada(h: HWND, wa: RECT) -> RECT {
+    unsafe {
+        let dpi = GetDpiForWindow(h);
+        let bx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        let by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        RECT { left: wa.left - bx, top: wa.top - by, right: wa.right + bx, bottom: wa.bottom + by }
+    }
+}
+
 /// janela cobrindo o monitor inteiro com barra de título (o Ableton guarda esse tamanho como "normal"): vai para o
 /// tamanho normal, 3/4 da tela no meio. Ampliar fica com o botão verde.
 pub fn fix_oversize(i: &mut Info) {
     let h = i.owner;
-    if i.custom || i.zoomed || i.moving || zoomed(h) || iconic(h) {
+    if i.custom || i.zoomed || i.moving || i.transit || iconic(h) {
         return;
+    }
+    let maximizada = zoomed(h);
+    let titulo = get_style(h) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+    if !maximizada || !titulo {
+        i.max_corrigida = false;
     }
     let st = i.style as u32;
     if st & WS_THICKFRAME.0 == 0 || st & WS_MAXIMIZEBOX.0 == 0 {
         return;
     }
+    // A mensagem é assíncrona. No F11 o app pode ter retirado o título
+    // do mesmo HWND desde o attach e volta a ocupar a tela se o reduzirmos.
+    if !titulo {
+        return;
+    }
     let wr = win_rect(h);
-    let (l, t, r, b) = insets(i);
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
             return;
         }
     }
+    if maximizada {
+        // Ao voltar do F11 o app pode manter rcMonitor mesmo com título.
+        // Só uma tentativa por maximização: o app pode impor outro tamanho.
+        if !i.max_corrigida && wr == mi.rcMonitor && mi.rcWork.top > mi.rcMonitor.top && !fullscreen(h) {
+            let destino = area_maximizada(h, mi.rcWork);
+            if destino.top > wr.top {
+                i.max_corrigida = true;
+                unsafe {
+                    let _ = SetWindowPos(h, None, destino.left, destino.top, destino.right - destino.left,
+                        destino.bottom - destino.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+            }
+        }
+        return;
+    }
+    let (l, t, r, b) = insets(i);
     // quase toda a área de trabalho (95%) e, além disso, maior que ela ou recém-aberta (10 s)
     let wa = mi.rcWork;
     let (vw, vh) = ((wr.right - r) - (wr.left + l), (wr.bottom - b) - (wr.top + t));

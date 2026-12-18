@@ -39,9 +39,6 @@ For permission requests (collaborations, ports, commercial use), open an issue o
 on GitHub: https://github.com/renzyxx
 
 THIRD-PARTY MATERIAL (not covered by this license)
-- docs/windhawk/bloqueio-sequoia/sequoia-lockscreen.wh.cpp is derived from the "Windows 11 Settings
-  Styler" Windhawk mod by m417z and stays under the GNU General Public License v3.0
-  (docs/windhawk/bloqueio-sequoia/LICENSE-GPL-3.0.txt).
 - Apple's icons, fonts, sounds, cursors and wallpapers, and the third-party icon and cursor packs
   bundled in the release package, belong to their owners and are included for personal use only.
   Apple, macOS, Finder and related names are trademarks of Apple Inc. WacOS is not affiliated with Apple.

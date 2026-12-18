@@ -105,9 +105,12 @@ pub unsafe fn draw_slider(rt: &ID2D1RenderTarget, _pal: &Palette, b: &ID2D1Solid
 /// barra fina de progresso à direita do rodapé enquanto o Finder comprime/expande (GitLab #29)
 pub unsafe fn draw_zip_progress(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush, _sw: f32, w_: f32, h: f32) {
     let Some((_, f)) = crate::zipar::progresso() else { return };
-    let (bw, bh) = (150.0f32, 5.0f32);
+    let (mut bw, bh) = (150.0f32, 5.0f32);
     let cy = h - s().lay.status_h / 2.0;
-    let r = rf(w_ - 16.0 - bw, cy - bh / 2.0, w_ - 16.0, cy + bh / 2.0);
+    // issue #349: na visão de ícones o controle do tamanho fica no mesmo canto; a barra vai para a esquerda dele
+    let direita = if s().view == View::Icons { slider_rect().left - 16.0 } else { w_ - 16.0 };
+    bw = bw.min((direita - _sw - 16.0).max(40.0));
+    let r = rf(direita - bw, cy - bh / 2.0, direita, cy + bh / 2.0);
     fill_rr(rt, b, r, bh / 2.0, if s().dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.10) });
     if f > 0.0 {
         fill_rr(rt, b, rf(r.left, r.top, r.left + (bw * f).max(bh), r.bottom), bh / 2.0, pal.accent);
@@ -143,18 +146,50 @@ pub fn status_text() -> String {
         }
         if s().search_busy {
             t += &tr(" \u{2014} buscando\u{2026}");
+        } else if s().search_limited {
+            t += " · ";
+            t += &tr("A análise com tempo limitado retornou resultados parciais.");
         } else if n >= 3000 {
             t += &tr(" (limite)");
         }
         return t;
     }
-    let mut fr = 0u64;
-    let fw = wz(&s().folder);
-    let free = unsafe {
-        if comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(pc(&fw), Some(&mut fr), None, None).is_ok() {
-            free_size(fr)
+    let free = if !crate::modo_foto() && s_pronto() && !s().hwnd.0.is_null() {
+        let now = unsafe { GetTickCount() };
+        if let Some((ref f_path, fb)) = s().folder_free {
+            if same_path(f_path, &s().folder) {
+                free_size(fb)
+            } else {
+                "?".into()
+            }
+        } else if let Some(root) = crate::listing::drive_prefix_root(&s().folder) {
+            if let Some(meta) = s().drive_cache.get(&root) {
+                if now.wrapping_sub(meta.probed_at_ms) > 15_000 {
+                    crate::listing::request_drive_probe(s().hwnd, &root, false);
+                }
+                if meta.exists && meta.total_bytes > 0 {
+                    free_size(meta.free_bytes)
+                } else {
+                    "?".into()
+                }
+            } else {
+                crate::listing::request_drive_probe(s().hwnd, &root, false);
+                if s().loading { "...".into() } else { "?".into() }
+            }
+        } else if s().loading {
+            "...".into()
         } else {
             "?".into()
+        }
+    } else {
+        let mut fr = 0u64;
+        let fw = wz(&s().folder);
+        unsafe {
+            if comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(pc(&fw), Some(&mut fr), None, None).is_ok() {
+                free_size(fr)
+            } else {
+                "?".into()
+            }
         }
     };
     let sc = sel_count();

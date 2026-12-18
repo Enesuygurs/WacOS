@@ -1,11 +1,12 @@
-// Gera, a partir dos MESMOS arquivos do C++ (só leitura de src\comum):
-//  - idioma_gen.rs: os 11 dicionários pt -> idioma (idioma_<código>.inc, pares { L"pt", L"tr" })
+// Gera, a partir dos arquivos herdados do C++ (trazidos de src\comum quando o C++ saiu do repositório):
+//  - idioma_gen.rs: os dicionários pt -> idioma (idioma/base/idioma_<código>.inc, pares { L"pt", L"tr" }, mais os
+//    complementos de idioma/ por cima)
 //  - mac27_2x.bin / mac27_1x.bin: os botões da janela do macOS 27 (semaforo_mac27.inc, BGRA pré-multiplicado)
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 // "zh_tw" (com _): o nome da constante gerada é T_ZH_TW; o código do idioma= é "zh-tw" (idioma.rs)
-const LINGUAS: [&str; 14] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar", "zh_tw"];
+const LINGUAS: [&str; 15] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar", "zh_tw", "sk"];
 
 /// Lê um literal L"..." do C a partir de `i` (aponta para o L). Devolve (texto, posição depois das aspas).
 fn literal(b: &[char], mut i: usize) -> (String, usize) {
@@ -96,18 +97,19 @@ fn pares(texto: &str) -> Vec<(String, String)> {
 }
 
 fn main() {
-    let raiz = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..").join("..").join("src").join("comum");
+    let manifesto = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let raiz = manifesto.join("idioma").join("base");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let mut gen = String::new();
     for l in LINGUAS {
         let p = raiz.join(format!("idioma_{l}.inc"));
         println!("cargo:rerun-if-changed={}", p.display());
-        // idioma novo só no Rust (o árabe, o zh_tw): sem o dicionário do C++, vale só o complemento de rust-teste/comum/idioma
+        // idioma sem dicionário base (o zh_tw, o sk): vale só o complemento de rust-teste/comum/idioma
         let t = std::fs::read_to_string(&p).unwrap_or_default();
         let t = t.trim_start_matches('\u{feff}');
         let mut v = pares(t);
-        // complemento: traduções que entraram no main do C++ depois do ponto do porte (rust-teste/comum/idioma)
+        // complemento: traduções que entraram depois do ponto do porte (rust-teste/comum/idioma)
         // e os arquivos de cada assunto (ajustes-windows_<l>.inc: o Configurações do Windows no Ajustes), à parte para
         // várias sessões não mexerem no mesmo arquivo
         let pasta = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("idioma");
@@ -129,7 +131,7 @@ fn main() {
     std::fs::write(out.join("idioma_gen.rs"), gen).unwrap();
 
     // semaforo_mac27.inc: dois arrays de bytes (5 x 36x36x4 e 5 x 18x18x4)
-    let p = raiz.join("semaforo_mac27.inc");
+    let p = manifesto.join("semaforo_mac27.inc");
     println!("cargo:rerun-if-changed={}", p.display());
     let t = std::fs::read_to_string(&p).unwrap();
     let parte = |nome: &str| -> Vec<u8> {

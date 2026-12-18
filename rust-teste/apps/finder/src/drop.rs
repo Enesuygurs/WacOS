@@ -422,6 +422,14 @@ pub fn paste_into(h: HWND, folder: &str) -> HRESULT {
             }
             return S_OK;
         }
+        if s().async_file_ops && !paths.is_empty() {
+            let mover = eff == DROPEFFECT_MOVE;
+            crate::fileops::enqueue_batch(h, paths, folder.to_string(), if mover { crate::fileops::OpKind::Move } else { crate::fileops::OpKind::Copy }, crate::conflito::Escolha::ManterAmbos);
+            if mover {
+                let _ = OleSetClipboard(None);
+            }
+            return S_OK;
+        }
         let t: IDropTarget = match shellmenu::get_ui_object(h, &[folder.to_string()]) {
             Ok(t) => t,
             Err(e) => return e.code(),

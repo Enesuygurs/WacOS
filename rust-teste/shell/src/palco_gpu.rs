@@ -79,6 +79,17 @@ impl SmSpring {
         if dt <= 0.0 {
             return self.value;
         }
+        if comum::liquido::ligado() {
+            // "Animações líquidas": a mola do rust-glass com o mesmo período e o amortecimento SMOOTH (0,86): a faixa
+            // do Palco e o destaque passam um pouco do ponto e assentam como as superfícies do rust-glass
+            let mut m = comum::liquido::Spring::new(self.value);
+            m.velocity = self.velocity;
+            let t = comum::liquido::Tuning::new(std::f32::consts::TAU / self.omega.max(1.0), comum::liquido::Tuning::SMOOTH.damping);
+            m.step_within(self.target, t, dt, 0.002);
+            self.value = m.value;
+            self.velocity = m.velocity;
+            return self.value;
+        }
         let w = self.omega.max(1.0);
         let x = self.value - self.target;
         let e = (-w * dt).exp();

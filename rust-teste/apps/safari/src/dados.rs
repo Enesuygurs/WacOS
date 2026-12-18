@@ -12,7 +12,7 @@ pub fn pasta() -> PathBuf {
 /// o perfil em uso: favoritos, histórico, Lista de Leitura, abas fixadas, sessão, privacidade e o vínculo com o
 /// Chrome são de cada perfil (o "Personal" fica na raiz, como antes; os outros em perfis\<nome>)
 static PERFIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-const DO_PERFIL: &[&str] = &["ext_verificado.txt", "grupos.txt", "abas_sem_grupo.txt", "permissoes.txt", "zoom_sites.txt", "leitor_sites.txt", "favoritos.txt", "leitura.txt", "historico.txt", "fixadas.txt", "sessao.txt", "privacidade.txt", "chrome.txt", "extensoes.txt", "extensoes_pendentes.txt", "extensoes_ocultas.txt"];
+const DO_PERFIL: &[&str] = &["ext_verificado.txt", "grupos.txt", "abas_sem_grupo.txt", "permissoes.txt", "zoom_sites.txt", "leitor_sites.txt", "favoritos.txt", "leitura.txt", "historico.txt", "fixadas.txt", "sessao.txt", "privacidade.txt", "chrome.txt", "extensoes.txt", "extensoes_pendentes.txt", "extensoes_ocultas.txt", "senhas_nunca.txt", "senhas_apagadas.txt", "bloqueador_excecoes.txt"];
 
 pub fn usar_perfil(p: &str) {
     *PERFIL.lock().unwrap() = p.to_string();
@@ -174,22 +174,32 @@ pub fn importar_html(s: &str) -> Vec<Link> {
     let mut v = Vec::new();
     let mut pilha: Vec<String> = Vec::new();
     let mut pendente: Option<String> = None;
-    let baixo = s.to_lowercase();
+    // só ASCII: as posições achadas em `baixo` valem em `s` (to_lowercase muda o tamanho de "İ", "K"... e
+    // cortava o texto fora do lugar, até no meio de um caractere)
+    let baixo = s.to_ascii_lowercase();
     let mut i = 0;
     while i < s.len() {
         let resto = &baixo[i..];
         if resto.starts_with("<h3") {
+            // a < b: um <h3 sem ">" antes do </h3> cortava o texto ao contrário (pânico)
             if let (Some(a), Some(b)) = (resto.find('>'), resto.find("</h3>")) {
-                pendente = Some(des(s[i + a + 1..i + b].trim()));
-                i += b + 5;
-                continue;
+                if a < b {
+                    pendente = Some(des(s[i + a + 1..i + b].trim()));
+                    i += b + 5;
+                    continue;
+                }
             }
         } else if resto.starts_with("<dl") {
             pilha.push(pendente.take().unwrap_or_default());
         } else if resto.starts_with("</dl") {
             pilha.pop();
         } else if resto.starts_with("<a ") {
-            if let (Some(h), Some(a), Some(b)) = (resto.find("href=\""), resto.find('>'), resto.find("</a>")) {
+            // o href dentro da própria tag e o ">" antes do </a> (senão o corte ia ao contrário e dava pânico)
+            let achou = match (resto.find("href=\""), resto.find('>'), resto.find("</a>")) {
+                (Some(h), Some(a), Some(b)) if h < a && a < b => Some((h, a, b)),
+                _ => None,
+            };
+            if let Some((h, a, b)) = achou {
                 let u0 = i + h + 6;
                 let u1 = s[u0..].find('"').map(|k| u0 + k).unwrap_or(u0);
                 let url = des(&s[u0..u1]);
@@ -370,6 +380,11 @@ pub fn limpar_historico() {
     let _ = std::fs::remove_file(arq("historico.txt"));
     let _ = std::fs::remove_file(arq("privacidade.txt"));
 }
+/// History > Clear History… com um período: tira as visitas a partir de `desde` (segundos desde 1970)
+pub fn limpar_historico_desde(desde: i64) {
+    let ficam: Vec<String> = ler("historico.txt").into_iter().filter(|x| x.split('\t').next().and_then(|q| q.parse::<i64>().ok()).is_some_and(|q| q < desde)).collect();
+    gravar("historico.txt", &ficam);
+}
 /// os sites mais visitados (por domínio), para a Página Inicial
 pub fn frequentes(h: &[Link], n: usize) -> Vec<Link> {
     let mut cont: HashMap<String, (usize, Link)> = HashMap::new();
@@ -411,6 +426,16 @@ pub struct Ajustes {
     pub inicial_privacidade: bool,
     pub inicial_leitura: bool,
     pub bloquear_rastreadores: bool,
+    /// bloqueador de anúncios (EasyList e EasyPrivacy, bloqueador.rs)
+    pub bloquear_anuncios: bool,
+    /// Tradução (traducao.rs): oferecer quando a página está em outro idioma; serviço "" | deepl | microsoft; região
+    /// do Microsoft Translator (a chave fica cifrada em traducao.dat)
+    pub traduzir_oferecer: bool,
+    /// Sincronizar entre computadores (sincronia.rs): a pasta da nuvem ("" = desligado) e as senhas junto
+    pub sync_pasta: String,
+    pub sync_senhas: bool,
+    pub traducao_servico: String,
+    pub traducao_regiao: String,
     pub zoom: f64,
     /// nova | sessao (o Safari abre com uma janela nova ou com as janelas da última sessão)
     pub abrir_com: String,
@@ -457,6 +482,12 @@ impl Default for Ajustes {
             inicial_privacidade: true,
             inicial_leitura: true,
             bloquear_rastreadores: true,
+            bloquear_anuncios: true,
+            traduzir_oferecer: true,
+            sync_pasta: String::new(),
+            sync_senhas: false,
+            traducao_servico: String::new(),
+            traducao_regiao: String::new(),
             zoom: 1.0,
             abrir_com: "nova".into(),
             endereco_completo: false,
@@ -499,6 +530,12 @@ pub fn ajustes() -> Ajustes {
             "inicial_privacidade" => a.inicial_privacidade = b,
             "inicial_leitura" => a.inicial_leitura = b,
             "bloquear_rastreadores" => a.bloquear_rastreadores = b,
+            "bloquear_anuncios" => a.bloquear_anuncios = b,
+            "traduzir_oferecer" => a.traduzir_oferecer = b,
+            "sync_pasta" => a.sync_pasta = v.trim().into(),
+            "sync_senhas" => a.sync_senhas = b,
+            "traducao_servico" => a.traducao_servico = v.trim().into(),
+            "traducao_regiao" => a.traducao_regiao = v.trim().into(),
             "zoom" => a.zoom = v.trim().parse().unwrap_or(1.0),
             "abrir_com" => a.abrir_com = v.trim().into(),
             "endereco_completo" => a.endereco_completo = b,
@@ -542,6 +579,12 @@ pub fn salvar_ajustes(a: &Ajustes) {
             format!("inicial_privacidade={}", b(a.inicial_privacidade)),
             format!("inicial_leitura={}", b(a.inicial_leitura)),
             format!("bloquear_rastreadores={}", b(a.bloquear_rastreadores)),
+            format!("bloquear_anuncios={}", b(a.bloquear_anuncios)),
+            format!("traduzir_oferecer={}", b(a.traduzir_oferecer)),
+            format!("sync_pasta={}", limpa(&a.sync_pasta)),
+            format!("sync_senhas={}", b(a.sync_senhas)),
+            format!("traducao_servico={}", a.traducao_servico),
+            format!("traducao_regiao={}", limpa(&a.traducao_regiao)),
             format!("zoom={}", a.zoom),
             format!("abrir_com={}", a.abrir_com),
             format!("endereco_completo={}", b(a.endereco_completo)),
@@ -777,6 +820,26 @@ pub fn salvar_sessao_janela(id: u32, v: &[String]) {
 pub fn apagar_sessao_janela(id: u32) {
     let _ = std::fs::remove_file(pasta_sessao().join(format!("{id}.txt")));
 }
+/// a 1ª janela do perfil abriu: os arquivos das janelas da última vez viram "a sessão anterior" (sessao.txt,
+/// substituindo a de antes). Sem isso as sessões de várias aberturas se somavam no "Reabrir todas as janelas"
+pub fn virar_sessao_anterior() {
+    let Ok(rd) = std::fs::read_dir(pasta_sessao()) else { return };
+    let mut arqs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect();
+    if arqs.is_empty() {
+        return;
+    }
+    arqs.sort();
+    let mut v: Vec<String> = Vec::new();
+    for a in &arqs {
+        if let Ok(s) = std::fs::read_to_string(a) {
+            v.extend(s.lines().filter(|l| !l.trim().is_empty()).map(str::to_string));
+        }
+    }
+    gravar("sessao.txt", &v);
+    for a in &arqs {
+        let _ = std::fs::remove_file(a);
+    }
+}
 /// a sessão foi reaberta: começa uma nova
 pub fn limpar_sessao() {
     let _ = std::fs::remove_file(arq("sessao.txt"));
@@ -850,8 +913,18 @@ pub fn permissoes() -> Vec<(String, String, bool)> {
 pub fn salvar_permissoes(v: &[(String, String, bool)]) {
     gravar("permissoes.txt", &v.iter().map(|(d, k, s)| format!("{d}\t{k}\t{}", if *s { 1 } else { 0 })).collect::<Vec<_>>());
 }
+/// as respostas dadas numa janela privada: só na memória (cada janela é um processo, somem ao fechar)
+static PERMISSOES_SESSAO: std::sync::Mutex<Vec<(String, String, bool)>> = std::sync::Mutex::new(Vec::new());
 pub fn permissao(dom: &str, tipo: &str) -> Option<bool> {
-    permissoes().into_iter().find(|x| x.0 == dom && x.1 == tipo).map(|x| x.2)
+    let da_sessao = PERMISSOES_SESSAO.lock().ok().and_then(|v| v.iter().find(|x| x.0 == dom && x.1 == tipo).map(|x| x.2));
+    da_sessao.or_else(|| permissoes().into_iter().find(|x| x.0 == dom && x.1 == tipo).map(|x| x.2))
+}
+/// a janela privada lembra a resposta até fechar, sem gravar nada no perfil
+pub fn guardar_permissao_sessao(dom: &str, tipo: &str, sim: bool) {
+    if let Ok(mut v) = PERMISSOES_SESSAO.lock() {
+        v.retain(|x| !(x.0 == dom && x.1 == tipo));
+        v.push((dom.to_string(), tipo.to_string(), sim));
+    }
 }
 pub fn guardar_permissao(dom: &str, tipo: &str, sim: bool) {
     let mut v = permissoes();
@@ -903,12 +976,42 @@ pub fn grupos() -> Vec<(String, Vec<String>)> {
 pub fn salvar_grupos(v: &[(String, Vec<String>)]) {
     gravar("grupos.txt", &v.iter().map(|(n, us)| std::iter::once(limpa(n)).chain(us.iter().map(|u| limpa(u))).collect::<Vec<_>>().join("\t")).collect::<Vec<_>>());
 }
-/// as abas da janela fora de qualquer grupo (voltam ao sair do grupo)
-pub fn abas_sem_grupo() -> Vec<String> {
-    ler("abas_sem_grupo.txt").into_iter().filter(|x| !x.is_empty()).collect()
+
+/// Bloqueador de conteúdo: os sites em que ele fica desligado (Visualizar > Bloqueadores de Conteúdo Neste Site)
+pub fn bloqueador_excecoes() -> Vec<String> {
+    ler("bloqueador_excecoes.txt").into_iter().filter(|x| !x.trim().is_empty()).collect()
 }
-pub fn salvar_abas_sem_grupo(v: &[String]) {
-    gravar("abas_sem_grupo.txt", v);
+pub fn alternar_bloqueador_excecao(site: &str) {
+    let mut v = bloqueador_excecoes();
+    if let Some(i) = v.iter().position(|x| x == site) {
+        v.remove(i);
+    } else {
+        v.push(limpa(site));
+    }
+    gravar("bloqueador_excecoes.txt", &v);
+}
+
+/// Senhas: os sites em que o usuário pediu para nunca salvar
+pub fn senha_nunca(site: &str) -> bool {
+    ler("senhas_nunca.txt").iter().any(|x| x == site)
+}
+pub fn marcar_senha_nunca(site: &str) {
+    let mut v = ler("senhas_nunca.txt");
+    if !v.iter().any(|x| x == site) {
+        v.push(limpa(site));
+        gravar("senhas_nunca.txt", &v);
+    }
+}
+/// as senhas apagadas neste PC (ids): a sincronização não as traz de volta de outro PC
+pub fn senhas_apagadas() -> Vec<String> {
+    ler("senhas_apagadas.txt").into_iter().filter(|x| !x.trim().is_empty()).collect()
+}
+pub fn anotar_senha_apagada(id: &str) {
+    let mut v = senhas_apagadas();
+    if !v.iter().any(|x| x == id) {
+        v.push(limpa(id));
+        gravar("senhas_apagadas.txt", &v);
+    }
 }
 
 /// quando as extensões foram conferidas na loja pela última vez

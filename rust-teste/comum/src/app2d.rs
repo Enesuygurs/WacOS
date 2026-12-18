@@ -115,6 +115,9 @@ pub fn family() -> String {
 }
 
 pub fn has_font(nome: &str) -> bool {
+    if nome == crate::tema::FONTE_SYSTEM1 {
+        return true; // a coleção própria do System 1 (o cjk::format cai na reserva se o arquivo faltar)
+    }
     unsafe {
         let mut c: Option<IDWriteFontCollection> = None;
         if dw().GetSystemFontCollection(&mut c, false).is_err() {
@@ -137,10 +140,10 @@ pub fn init() -> bool {
         if s().d2d.is_none() || s().dw.is_none() {
             return false;
         }
-        // teste: --estilo=sequoia|tahoe|golden|leopard fixa o tema do WacOS sem mexer no ajustes.txt (com --foto)
+        // teste: --estilo=sequoia|tahoe|golden|leopard|system1 fixa o tema do WacOS sem mexer no ajustes.txt (com --foto)
         if let Some(e) = arg_valor("--estilo") {
             let (liquid, aqua) = (e == "tahoe" || e == "golden", e == "golden");
-            crate::semaforo::forcar(crate::semaforo::Estado { liquid, aqua, leopard: e == "leopard", ..Default::default() });
+            crate::semaforo::forcar(crate::semaforo::Estado { liquid, aqua, leopard: e == "leopard", system1: e == "system1", ..Default::default() });
         }
         update_family();
         true
@@ -378,20 +381,7 @@ pub fn glass_button_radius(r: RectF, dark: bool, hot: bool, radius: f32) {
             }
             return;
         }
-        for k in (1..=3).rev() {
-            let k = k as f32;
-            br().SetColor(&col(0.0, 0.0, 0.0, if dark { 0.10 } else { 0.035 }));
-            rt().FillRoundedRectangle(&rr(rf(r.left - k * 0.5, r.top + k * 0.6, r.right + k * 0.5, r.bottom + k * 1.1), rad + k, rad + k), br());
-        }
-        let v = if hot { 0.95 } else { 0.985 };
-        let mut c = if dark { col(0.24, 0.24, 0.245, 1.0) } else { col(v, v, v, 1.0) };
-        if dark && hot {
-            c = col(0.29, 0.29, 0.295, 1.0);
-        }
-        br().SetColor(&c);
-        rt().FillRoundedRectangle(&rr(r, rad, rad), br());
-        br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.13) } else { col(0.0, 0.0, 0.0, 0.09) });
-        rt().DrawRoundedRectangle(&rr(rf(r.left + 0.25, r.top + 0.25, r.right - 0.25, r.bottom - 0.25), rad - 0.25, rad - 0.25), br(), 0.5, None);
+        crate::kit::vidro_botao(rt(), br(), r, dark, hot, rad);
     }
 }
 pub fn glass_field(r: RectF, dark: bool) {
@@ -403,6 +393,10 @@ pub fn glass_field(r: RectF, dark: bool) {
             return;
         }
         let rad = (r.bottom - r.top) / 2.0;
+        // "Animações líquidas": o campo é vidro do rust-glass (sem o toque: o campo recebe o texto)
+        if crate::liquido::ligado() && crate::kit::vidro_liquido(rt(), r, rad, dark, crate::liquido::Material::REGULAR, false) {
+            return;
+        }
         br().SetColor(&col(0.0, 0.0, 0.0, if dark { 0.12 } else { 0.03 }));
         rt().FillRoundedRectangle(&rr(rf(r.left, r.top + 1.0, r.right, r.bottom + 1.5), rad, rad), br());
         br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.975, 0.98, 0.985, 1.0) });
@@ -568,6 +562,16 @@ pub fn salvar_png(bmp: &IWICBitmap, caminho: &str) -> windows::core::Result<()> 
         let w_ = wic().ok_or_else(|| Error::from(E_FAIL))?;
         let (mut wd, mut ht) = (0u32, 0u32);
         bmp.GetSize(&mut wd, &mut ht)?;
+        if crate::semaforo::system1() {
+            // System 1: a foto em 1 bit, como a tela
+            let r = WICRect { X: 0, Y: 0, Width: wd as i32, Height: ht as i32 };
+            if let Ok(lk) = bmp.Lock(&r, WICBitmapLockWrite.0 as u32) {
+                let (mut n, mut ptr) = (0u32, std::ptr::null_mut());
+                if lk.GetDataPointer(&mut n, &mut ptr).is_ok() && !ptr.is_null() {
+                    crate::tema::limiar_1bit(std::slice::from_raw_parts_mut(ptr, n as usize), wd as usize);
+                }
+            }
+        }
         let st = w_.CreateStream()?;
         let p = wz(caminho);
         st.InitializeFromFilename(pc(&p), GENERIC_WRITE.0)?;
@@ -757,6 +761,91 @@ pub fn colorref(r: u8, g: u8, b: u8) -> COLORREF {
 }
 
 // ---- dados em %APPDATA%\Shell
+/// Read an editable data file before replacing the in-memory model. Only a
+/// first launch may treat an absent file as a new document.
+pub fn read_store(path: &std::path::Path, allow_missing: bool) -> std::io::Result<Vec<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).lines().map(str::to_owned).collect())
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::read_store;
+
+    #[test]
+    fn absent_store_is_only_valid_at_startup() {
+        let file = std::env::temp_dir().join(format!("wacos-store-absent-{}", std::process::id()));
+        assert!(read_store(&file, true).unwrap().is_empty());
+        assert!(read_store(&file, false).is_err());
+        assert!(read_store(&std::env::temp_dir(), true).is_err());
+    }
+
+    #[test]
+    fn locked_store_is_never_treated_as_empty() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("wacos-store-locked-{}", std::process::id()));
+        let lock = std::fs::OpenOptions::new().create_new(true).write(true).share_mode(0).open(&path).unwrap();
+        assert!(read_store(&path, true).is_err());
+        drop(lock);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn lines(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn merge_keeps_external_additions_and_honors_local_deletes() {
+        let known: std::collections::HashSet<String> = ["E\t1".to_string(), "E\t2".to_string()].into();
+        // We deleted 2 and added 3; another program added 4 and also took id 3.
+        let ours = lines(&["# c", "E\t1\ta", "E\t3\tmine"]);
+        let disk = lines(&["# c", "E\t1\ta", "E\t2\tb", "E\t3\tshell", "E\t4\tshell2"]);
+        let (out, merged) = super::merge_store(&ours, &disk, &known, &["E"]);
+        assert!(merged);
+        assert_eq!(out, lines(&["# c", "E\t1\ta", "E\t3\tmine", "E\t5\tshell", "E\t4\tshell2"]));
+        // Without renumbering a colliding addition loses to ours; nothing else changes.
+        let (out, _) = super::merge_store(&ours, &disk, &known, &[]);
+        assert_eq!(out, lines(&["# c", "E\t1\ta", "E\t3\tmine", "E\t4\tshell2"]));
+        let (out, merged) = super::merge_store(&ours, &ours, &known, &["E"]);
+        assert!(!merged);
+        assert_eq!(out, ours);
+    }
+
+    #[test]
+    fn write_store_preserves_concurrent_addition_and_failed_write_keeps_file() {
+        let file = std::env::temp_dir().join(format!("wacos-store-merge-{}", std::process::id()));
+        let start = lines(&["E\t1\ta"]);
+        assert!(super::write_lines(&file, &start));
+        super::store_loaded(&file, &start);
+        assert!(super::write_lines(&file, &lines(&["E\t1\ta", "E\t2\tshell"])));
+        assert_eq!(super::write_store(&file, &lines(&["E\t1\tedited"]), &["E"]), super::StoreWrite::Merged);
+        assert_eq!(read_store(&file, false).unwrap(), lines(&["E\t1\tedited", "E\t2\tshell"]));
+        // The kept record is still not ours: a second save keeps it again.
+        assert_eq!(super::write_store(&file, &lines(&["E\t1\tagain"]), &["E"]), super::StoreWrite::Merged);
+        std::fs::remove_file(&file).unwrap();
+        let missing = std::env::temp_dir().join("wacos-no-such-dir").join(format!("s-{}", std::process::id()));
+        assert_eq!(super::write_store(&missing, &start, &["E"]), super::StoreWrite::Failed);
+    }
+
+    #[test]
+    fn store_round_trip_and_corrupt_encoding() {
+        let file = std::env::temp_dir().join(format!("wacos-store-test-{}", std::process::id()));
+        let lines = vec!["# lista".to_string(), "L\t1\tCafé\t0".to_string()];
+        assert!(super::write_lines(&file, &lines));
+        assert_eq!(read_store(&file, false).unwrap(), lines);
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(read_store(&file, true).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0xfe]);
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 pub fn read_lines(path: &std::path::Path) -> Vec<String> {
     match std::fs::read(path) {
         Ok(b) => {
@@ -775,6 +864,121 @@ pub fn write_lines(path: &std::path::Path, lines: &[String]) -> bool {
     }
     crate::ajustes::gravar_texto_atomico_sem_trava(path, s_.as_bytes()).is_ok()
 }
+/// Record key `type\tid` of a store line, or None for comments and unkeyed lines.
+fn store_key(line: &str) -> Option<String> {
+    let mut f = line.split('\t');
+    let kind = f.next()?;
+    let id = f.next()?;
+    (!kind.is_empty() && !kind.starts_with('#')).then(|| format!("{kind}\t{id}"))
+}
+
+fn store_keys<S: AsRef<str>>(lines: &[S]) -> std::collections::HashSet<String> {
+    lines.iter().filter_map(|l| store_key(l.as_ref())).collect()
+}
+
+struct StoreState {
+    keys: std::collections::HashSet<String>,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// Record keys and file time of each store as this process last loaded or saved it.
+static STORE_KNOWN: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, StoreState>>> = std::sync::Mutex::new(None);
+
+/// Posted by an app to itself after `write_store` kept another program's records.
+pub const WM_STORE_RELOAD: u32 = WM_APP + 78;
+
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// True when another program replaced the store since this one last loaded or saved it.
+pub fn store_changed(path: &std::path::Path) -> bool {
+    let Some(now) = modified(path) else { return false };
+    STORE_KNOWN.lock().unwrap().as_ref().and_then(|m| m.get(path)).is_some_and(|s| s.modified != Some(now))
+}
+
+fn store_lock_name(path: &std::path::Path) -> String {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    format!("Local\\WacOS_Store_{}", name.replace('\\', "_"))
+}
+
+/// Record which records a successful load accepted, so a later `write_store` can tell
+/// records this program deleted from records another program added since.
+pub fn store_loaded<S: AsRef<str>>(path: &std::path::Path, lines: &[S]) {
+    let state = StoreState { keys: store_keys(lines), modified: modified(path) };
+    STORE_KNOWN.lock().unwrap().get_or_insert_with(Default::default).insert(path.to_path_buf(), state);
+}
+
+/// Runs `f` under the store's cross-process lock. Other writers of the same store use it
+/// for their read-modify-write, so neither side replaces the other's new records.
+pub fn with_store_lock<T>(path: &std::path::Path, f: impl FnOnce() -> T) -> std::io::Result<T> {
+    crate::ajustes::com_trava_nomeada(&store_lock_name(path), 500, f)
+}
+
+/// Lines to write: ours, then records another program added that this one never saw.
+/// An added record whose id collides with one of ours gets a new id when its type is in
+/// `renumber` (types no other record refers to); otherwise ours wins.
+fn merge_store(ours: &[String], disk: &[String], known: &std::collections::HashSet<String>, renumber: &[&str]) -> (Vec<String>, bool) {
+    let mut out = ours.to_vec();
+    let mut taken = store_keys(ours);
+    let mut next = ours.iter().chain(disk).filter_map(|l| l.split('\t').nth(1)?.parse::<i64>().ok()).max().unwrap_or(0);
+    let mut merged = false;
+    let same: std::collections::HashSet<&str> = ours.iter().map(String::as_str).collect();
+    for line in disk {
+        let Some(key) = store_key(line) else { continue };
+        if known.contains(&key) || same.contains(line.as_str()) {
+            continue;
+        }
+        let kind = key.split('\t').next().unwrap_or("");
+        let line = if !taken.contains(&key) {
+            line.clone()
+        } else if renumber.contains(&kind) && next < i32::MAX as i64 {
+            next += 1;
+            let mut f: Vec<&str> = line.split('\t').collect();
+            let id = next.to_string();
+            f[1] = &id;
+            f.join("\t")
+        } else {
+            continue;
+        };
+        if let Some(k) = store_key(&line) {
+            taken.insert(k);
+        }
+        out.push(line);
+        merged = true;
+    }
+    (out, merged)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreWrite {
+    Failed,
+    Saved,
+    /// Saved, and records another program added were kept; reload to show them.
+    Merged,
+}
+
+/// Saves a whole store without discarding records another program added since this one
+/// loaded it. Read, merge and replace happen under the store lock; the replace is atomic,
+/// so a failed write (disk full, access denied) leaves the previous file intact.
+pub fn write_store(path: &std::path::Path, lines: &[String], renumber: &[&str]) -> StoreWrite {
+    let result = with_store_lock(path, || {
+        let known = STORE_KNOWN.lock().unwrap().as_ref().and_then(|m| m.get(path).map(|s| s.keys.clone()));
+        // Unknown store state (never loaded here) or an unreadable file: ours replaces it, as before.
+        let (out, merged) = match (known, read_store(path, true)) {
+            (Some(known), Ok(disk)) => merge_store(lines, &disk, &known, renumber),
+            _ => (lines.to_vec(), false),
+        };
+        if !write_lines(path, &out) {
+            return StoreWrite::Failed;
+        }
+        // Only our records count as known: kept external ones stay preserved until a reload.
+        store_loaded(path, lines);
+        if merged { StoreWrite::Merged } else { StoreWrite::Saved }
+    });
+    result.unwrap_or(StoreWrite::Failed)
+}
+
 pub fn esc(s_: &str) -> String {
     let mut o = String::with_capacity(s_.len());
     for c in s_.chars() {

@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Shell::Common::*;
 use comum::windows::Win32::UI::Shell::PropertiesSystem::*;
@@ -227,10 +228,15 @@ pub fn light_center(k: i32) -> Ponto {
     if !s().tahoe_lay && crate::leopard_theme() {
         return pt(semaforo::luz_x(k, w, 14.5, 21.0), 12.0); // Leopard: na linha do título (22 px), 21 entre centros
     }
+    if !s().tahoe_lay && crate::system1_theme() {
+        return pt(semaforo::luz_x(k, w, 14.5, 21.0), 10.0); // System 1: a caixa de fechar na faixa do título
+    }
     pt(semaforo::luz_x(k, w, x0_luzes(), 23.0), s().lay.tool_cy)
 }
 pub fn hit_light(p: Ponto) -> i32 {
-    (0..3).find(|&k| {
+    // System 1: só a caixa de fechar existe
+    let n = if !s().tahoe_lay && crate::system1_theme() { 1 } else { 3 };
+    (0..n).find(|&k| {
         let c = light_center(k);
         (p.x - c.x).abs() <= 8.0 && (p.y - c.y).abs() <= 8.0
     }).unwrap_or(-1)
@@ -382,21 +388,19 @@ pub fn pedir_etiquetas(list: &[Entry]) {
     }
     let paths: Vec<String> = list.iter().map(|e| e.path.clone()).collect();
     let h = s().hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let out: Vec<(String, u32)> = paths.into_iter().filter_map(|p| {
-            let m = tags::read(&p);
-            if m != 0 {
-                Some((p, m))
-            } else {
-                None
+    let generation = crate::listing::current_gen();
+    let _ = std::thread::Builder::new().name("finder-tags".into()).spawn(move || {
+        let mut out = Vec::new();
+        for p in paths {
+            if generation != crate::listing::current_gen() {
+                return;
             }
-        }).collect();
-        if out.is_empty() {
-            return;
+            let mask = tags::read(&p);
+            out.push((p, mask));
         }
         let raw = Box::into_raw(Box::new(out));
         unsafe {
-            if PostMessageW(HWND(h as *mut c_void), crate::WM_APP_TAGS, WPARAM(0), LPARAM(raw as isize)).is_err() {
+            if PostMessageW(HWND(h as *mut c_void), crate::WM_APP_TAGS, WPARAM(generation as usize), LPARAM(raw as isize)).is_err() {
                 drop(Box::from_raw(raw));
             }
         }
@@ -423,7 +427,7 @@ pub fn is_protected_system(at: u32) -> bool {
 pub fn toggle_show_hidden(show_flash: bool) {
     s().show_hidden = !s().show_hidden;
     crate::opcoes::save_options();
-    s().child_path.clear();
+    crate::vistas::clear_child();
     let trails: Vec<String> = s().col_trail.iter().map(|c| c.folder.clone()).collect();
     for (idx, f) in trails.into_iter().enumerate() {
         if !f.is_empty() {
@@ -443,73 +447,9 @@ pub fn toggle_show_hidden(show_flash: bool) {
     }
 }
 pub fn read_entries(folder: &str) -> Vec<Entry> {
-    use comum::windows::Win32::Storage::FileSystem::*;
-    if !folder.is_empty() && same_path(folder, &s().recent_folder) {
-        return ler_recentes();
-    }
-    let mut out = Vec::new();
-    let show_hidden = s().show_hidden;
-    unsafe {
-        let pat = wz(&join(folder, "*"));
-        let mut fd = WIN32_FIND_DATAW::default();
-        if let Ok(f) = FindFirstFileExW(pc(&pat), FindExInfoBasic, &mut fd as *mut _ as *mut c_void, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) {
-            loop {
-                let name = from_w(&fd.cFileName);
-                let at = fd.dwFileAttributes;
-                let hidden = is_hidden_entry(at, &name);
-                let skip = name == "." || name == ".." || if !show_hidden { hidden } else { is_protected_system(at) };
-                if !skip {
-                    let mut e = Entry {
-                        path: join(folder, &name),
-                        dir: at & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
-                        hidden,
-                        mtime: ft(&fd.ftLastWriteTime),
-                        size: (fd.nFileSizeHigh as u64) << 32 | fd.nFileSizeLow as u64,
-                        ctime: ft(&fd.ftCreationTime),
-                        label: name.clone(),
-                        name,
-                        ..Default::default()
-                    };
-                    strip_lnk(&mut e);
-                    if e.dir {
-                        e.emblem = emblem_for(&e.path);
-                        // pastas com nome traduzido pelo Windows (desktop.ini: Downloads, Documents...): o nome que o Explorador
-                        // mostra ("İndirilenler"), não o do disco. Só o rótulo; o nome de verdade continua para renomear e abrir
-                        if at & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0 && std::path::Path::new(&join(&e.path, "desktop.ini")).exists() {
-                            let nome = crate::base::sh_display_name(&e.path);
-                            if !nome.is_empty() && nome != e.path {
-                                e.label = nome;
-                            }
-                        }
-                    }
-                    out.push(e);
-                }
-                if FindNextFileW(f, &mut fd).is_err() {
-                    break;
-                }
-            }
-            let _ = FindClose(f);
-        }
-    }
-    out.sort_by(|a_, b| {
-        if a_.dir != b.dir {
-            return b.dir.cmp(&a_.dir);
-        }
-        cmp_logical(&a_.name, &b.name)
-    });
+    let favs: Vec<String> = s().favs.iter().map(|f| f.path.clone()).collect();
+    let out = crate::listing::read_entries_sync(folder, s().show_hidden, &s().recent_folder, &favs, &s().emblems);
     pedir_etiquetas(&out);
-    out
-}
-/// Recentes: os arquivos mexidos nos últimos 30 dias (search::recentes), não o conteúdo da pasta Recent do Windows
-/// (vazia com o histórico desligado; ligada, só atalhos e as pastas AutomaticDestinations/CustomDestinations)
-fn ler_recentes() -> Vec<Entry> {
-    let prof = std::env::var("USERPROFILE").unwrap_or_default().to_lowercase();
-    let fora: Vec<String> = s().favs.iter().map(|f| f.path.clone()).filter(|p| {
-        let l = p.to_lowercase();
-        !p.is_empty() && !same_path(p, &s().recent_folder) && !(l.starts_with(&prof) && !prof.is_empty()) && std::path::Path::new(p).is_dir() && l.len() > 3
-    }).collect();
-    let mut out: Vec<Entry> = crate::search::recentes(&fora, 300).iter().filter_map(|p| entry_from_path(p)).filter(|e| !e.dir).collect();
-    out.sort_by(|a_, b| b.mtime.cmp(&a_.mtime));
     out
 }
 pub fn read_folder() {
@@ -525,24 +465,146 @@ pub fn read_folder() {
         }
     }
 }
-pub fn watch_folder() {
+pub(crate) fn reset_item_transient() {
+    s().press_item = -1;
+    s().slow_rename_idx = -1;
+    s().drop_hi = -1;
+    s().cf_hits.clear();
+}
+static WATCH_PIDL_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub struct WatchPidlResult {
+    pub gen: u32,
+    pub folder: String,
+    pub pidl: usize,
+}
+
+struct WatchComGuard;
+impl Drop for WatchComGuard {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+pub fn stop_watching() {
+    crate::kill_timer(crate::T_REWATCH);
+    s().watch_gen = 0;
+    WATCH_PIDL_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     unsafe {
         if s().notify_id != 0 {
             let _ = SHChangeNotifyDeregister(s().notify_id);
             s().notify_id = 0;
         }
-        if s().hwnd.0.is_null() {
+    }
+    crate::watch::stop();
+}
+
+pub fn watch_folder() {
+    stop_watching();
+    if s().hwnd.0.is_null() || crate::modo_foto() || s().folder.is_empty() || same_path(&s().folder, &s().recent_folder) {
+        return;
+    }
+    if !crate::listing::is_network_path(&s().folder) {
+        if let Some(wg) = crate::watch::start(s().hwnd, &s().folder, s().show_hidden, s().emblems.clone()) {
+            s().watch_gen = wg;
             return;
         }
-        let f = wz(&s().folder);
-        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        if SHParseDisplayName(pc(&f), None, &mut pidl, 0, None).is_err() {
-            return;
+    }
+    let gen = WATCH_PIDL_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let folder = s().folder.clone();
+    let hwnd = s().hwnd.0 as isize;
+    let _ = std::thread::Builder::new()
+        .name("finder-watch-pidl".into())
+        .spawn(move || {
+            let _com = unsafe {
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                hr.is_ok().then_some(WatchComGuard)
+            };
+            if WATCH_PIDL_GEN.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                return;
+            }
+            if let Some(unc) = crate::listing::network_unc_for(&folder) {
+                if !crate::listing::smb_reachable(&unc) {
+                    return;
+                }
+            }
+            if WATCH_PIDL_GEN.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                return;
+            }
+            unsafe {
+                let f = wz(&folder);
+                let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                if SHParseDisplayName(pc(&f), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                    if WATCH_PIDL_GEN.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                        CoTaskMemFree(Some(pidl as *const c_void));
+                        return;
+                    }
+                    let raw = Box::into_raw(Box::new(WatchPidlResult { gen, folder, pidl: pidl as usize }));
+                    if PostMessageW(HWND(hwnd as *mut c_void), crate::WM_APP_WATCH_PIDL, WPARAM(gen as usize), LPARAM(raw as isize)).is_err() {
+                        let r = Box::from_raw(raw);
+                        CoTaskMemFree(Some(r.pidl as *const c_void));
+                    }
+                }
+            }
+        });
+}
+
+pub fn on_watch_pidl(res: WatchPidlResult) {
+    let pidl = res.pidl as *mut ITEMIDLIST;
+    if pidl.is_null() {
+        return;
+    }
+    unsafe {
+        if res.gen == WATCH_PIDL_GEN.load(std::sync::atomic::Ordering::Relaxed)
+            && !s().hwnd.0.is_null()
+            && !crate::modo_foto()
+            && s().tag_view < 0
+            && !s().searching
+            && same_path(&res.folder, &s().folder)
+        {
+            if s().notify_id != 0 {
+                let _ = SHChangeNotifyDeregister(s().notify_id);
+                s().notify_id = 0;
+            }
+            let e = SHChangeNotifyEntry { pidl, fRecursive: FALSE };
+            s().notify_id = SHChangeNotifyRegister(s().hwnd, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS.0 as i32, crate::WM_APP_CHANGE, 1, &e);
         }
-        let e = SHChangeNotifyEntry { pidl, fRecursive: FALSE };
-        s().notify_id = SHChangeNotifyRegister(s().hwnd, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, SHCNE_ALLEVENTS.0 as i32, crate::WM_APP_CHANGE, 1, &e);
         CoTaskMemFree(Some(pidl as *const c_void));
     }
+}
+fn start_async_list(is_reload: bool, silent: bool) {
+    let favs: Vec<String> = s().favs.iter().map(|f| f.path.clone()).collect();
+    let job = crate::listing::ListJob {
+        gen: 0,
+        hwnd: s().hwnd.0 as isize,
+        folder: s().folder.clone(),
+        show_hidden: s().show_hidden,
+        recent_folder: s().recent_folder.clone(),
+        favs,
+        emblems: s().emblems.clone(),
+        is_reload,
+        silent,
+        sort_col: s().sort_col,
+        sort_asc: s().sort_asc,
+        group_by: group_by(),
+    };
+    match crate::listing::start_list(job) {
+        Ok(gen) => s().list_gen = gen,
+        Err(_) => {
+            s().list_gen = crate::listing::current_gen();
+            s().loading = false;
+            s().pending_prev_tags.clear();
+            flash(&tr("Não foi possível abrir a pasta. Tente novamente."));
+            crate::invalidate();
+        }
+    }
+}
+pub fn reload_silent() {
+    if s().rename_idx >= 0 || s().searching || s().tag_view >= 0 || s().hwnd.0.is_null() || crate::modo_foto() || s().folder.is_empty() {
+        return;
+    }
+    s().pending_prev_tags = s().all.iter().filter(|e| e.tags != 0).map(|e| (e.path.clone(), e.tags)).collect();
+    start_async_list(true, true);
 }
 /// Relê a pasta mantendo seleção, rolagem e miniaturas (sem piscar).
 pub fn reload() {
@@ -553,16 +615,30 @@ pub fn reload() {
         refresh_tag_view();
         return;
     }
+    if !s().hwnd.0.is_null() && !crate::modo_foto() {
+        s().pending_prev_tags = s().all.iter().filter(|e| e.tags != 0).map(|e| (e.path.clone(), e.tags)).collect();
+        start_async_list(true, false);
+        return;
+    }
     let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
     let item_path = |i: i32| if i >= 0 && (i as usize) < s().items.len() { Some(s().items[i as usize].path.clone()) } else { None };
     let (foco, ancora) = (item_path(s().focus), item_path(s().anchor));
     read_folder();
     let keys: HashSet<String> = s().all.iter().map(|e| e.key()).collect();
-    let gone: Vec<String> = s().images.keys().filter(|k| !keys.contains(*k)).cloned().collect();
+    let current = |key: &str| {
+        let base = match key.rsplit_once('|') {
+            Some((base, "G" | "Q" | "I")) => base,
+            _ => key,
+        };
+        keys.contains(base)
+    };
+    let gone: Vec<String> = s().images.keys().filter(|k| !current(k)).cloned().collect();
     for k in gone {
         s().images.remove(&k); // descarta miniaturas de arquivos que mudaram
-        s().requested.remove(&k);
+        s().img_born.remove(&k);
     }
+    s().requested.retain(|k| current(k));
+    s().kinds.retain(|k, _| current(k));
     s().items.clear();
     apply_filter();
     for e in s().items.iter_mut() {
@@ -588,6 +664,7 @@ pub fn reload() {
         s().select_after_reload.clear();
         s().rename_after_reload = false;
     }
+    crate::power::on_folder_loaded();
     crate::invalidate();
 }
 pub fn known_folder(id: &GUID) -> String {
@@ -662,6 +739,76 @@ pub fn is_dir(p: &str) -> bool {
 }
 /// keep_columns: navegação feita pelas próprias colunas (não recomeça a fileira de colunas).
 pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
+    if s().hwnd.0.is_null() || crate::modo_foto() {
+        navigate_sync(path, push, select_name, keep_columns);
+        return;
+    }
+    let mut p = path.to_string();
+    while p.chars().count() > 3 && p.ends_with('\\') {
+        p.pop();
+    }
+    if p.chars().count() == 2 {
+        p.push('\\');
+    }
+    let prev = crate::vistas::onde();
+    s().prev_folder = if !prev.is_empty() && !same_path(&p, &prev) {
+        prev.clone()
+    } else {
+        String::new()
+    };
+    if push && !prev.is_empty() && !same_path(&p, &prev) {
+        s().back.push(prev);
+        s().fwd.clear();
+    }
+    if !keep_columns {
+        s().col_trail.clear();
+    }
+    crate::listing::cancel_tag_view();
+    if !same_path(&p, &s().folder) {
+        s().folder_free = None;
+    }
+    s().tag_view = -1;
+    s().searching = false;
+    s().search_busy = false;
+    crate::busca::bump_search_gen();
+    crate::vistas::clear_child();
+    s().gallery_x = 0.0;
+    s().rename_idx = -1;
+    s().folder = p;
+    apply_folder_group();
+    s().search.set_text("", false);
+    s().search_focus = false;
+    s().gen += 1;
+    thumbs::set_generation(s().gen);
+    release_images();
+    s().all.clear();
+    s().items.clear();
+    s().rows.clear();
+    s().row_of_item.clear();
+    s().rows_dirty = true;
+    set_scroll(0.0);
+    s().focus = -1;
+    s().anchor = -1;
+    s().drag = Drag::None;
+    reset_item_transient();
+    if !keep_columns {
+        crate::opcoes::apply_folder_view();
+    }
+    s().loading = true;
+    s().pending_select = select_name.into();
+    s().pending_select_first = false;
+    s().pending_scroll = None;
+    s().pending_sel.clear();
+    s().pending_prev_tags.clear();
+    start_async_list(false, false);
+    stop_watching();
+    crate::set_title();
+    crate::invalidate();
+}
+pub fn navigate_sync(path: &str, push: bool, select_name: &str, keep_columns: bool) {
+    crate::listing::cancel();
+    crate::listing::cancel_tag_view();
+    s().loading = false;
     let mut a_ = attrs(path);
     // raiz de unidade recém-conectada: o Windows ainda está montando o volume; tenta de novo por até ~1,5 s
     if a_.is_none() && path.len() <= 3 && path.len() >= 2 && path.as_bytes()[1] == b':' {
@@ -691,14 +838,18 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
             s().fwd.clear();
         }
     }
+    s().col_offset = None;
     if !keep_columns {
         s().col_trail.clear();
+    }
+    if !same_path(&p, &s().folder) {
+        s().folder_free = None;
     }
     s().tag_view = -1;
     s().searching = false;
     s().search_busy = false;
     crate::busca::bump_search_gen();
-    s().child_path.clear();
+    crate::vistas::clear_child();
     s().gallery_x = 0.0;
     s().rename_idx = -1;
     s().folder = p;
@@ -716,6 +867,8 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
     set_scroll(0.0);
     s().focus = -1;
     s().anchor = -1;
+    s().drag = Drag::None;
+    reset_item_transient();
     if !keep_columns {
         crate::opcoes::apply_folder_view(); // finder_vista_por_pasta: a visão guardada desta pasta
     }
@@ -728,8 +881,273 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
         select_only(0); // a galeria sempre mostra um item
     }
     watch_folder();
+    crate::power::on_folder_loaded();
     crate::set_title();
     crate::invalidate();
+}
+pub fn on_list_result(res: crate::listing::ListResult) {
+    match res {
+        crate::listing::ListResult::Error { gen, folder, is_reload, silent } => {
+            if gen != s().list_gen {
+                return;
+            }
+            s().loading = false;
+            s().pending_prev_tags.clear();
+            if !is_reload && !silent {
+                stop_watching();
+                let msg = format!("{}{folder}", tr("Não foi possível abrir "));
+                let prev = std::mem::take(&mut s().prev_folder);
+                if !prev.is_empty() && !same_path(&prev, &folder) {
+                    if s().back.last().is_some_and(|b| same_path(b, &prev)) {
+                        s().back.pop();
+                    }
+                    let tv = crate::vistas::visao_do_hist(&prev);
+                    if tv >= 0 {
+                        crate::vistas::navigate_tag_ex(tv, false);
+                    } else {
+                        navigate(&prev, false, "", false);
+                        // The failed destination must never become the fallback for this retry.
+                        s().prev_folder.clear();
+                    }
+                    flash(&msg);
+                    return;
+                }
+                crate::vistas::navigate_tag_ex(VIEW_COMPUTER, false);
+                flash(&msg);
+            } else if !silent {
+                flash(&tr("Não foi possível atualizar a pasta."));
+            }
+            crate::invalidate();
+        }
+        crate::listing::ListResult::Batch { gen, folder, mut entries, first, done, replace, is_reload, silent: _, elapsed_ms, already_sorted, free_bytes } => {
+            if gen != s().list_gen || !same_path(&folder, &s().folder) || s().tag_view >= 0 || s().searching {
+                return;
+            }
+            if first && !is_reload {
+                watch_folder();
+            }
+            if let Some(fb) = free_bytes {
+                s().folder_free = Some((folder.clone(), fb));
+            }
+            s().prev_folder.clear();
+            let preserve = (first && is_reload) || !first;
+            let sel: HashSet<String> = if preserve {
+                s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect()
+            } else {
+                HashSet::new()
+            };
+            let item_path = |i: i32| (i >= 0 && (i as usize) < s().items.len()).then(|| s().items[i as usize].path.clone());
+            let (prev_focus, prev_anchor) = if preserve {
+                (item_path(s().focus), item_path(s().anchor))
+            } else {
+                (None, None)
+            };
+            if first || replace {
+                if first && is_reload {
+                    if !s().pending_prev_tags.is_empty() {
+                        for e in entries.iter_mut() {
+                            if let Some(t) = s().pending_prev_tags.get(&e.path) {
+                                e.tags = *t;
+                            }
+                        }
+                    }
+                    let keys: HashSet<String> = entries.iter().map(|e| e.key()).collect();
+                    let gone: Vec<String> = s().images.keys().filter(|k| !keys.contains(*k)).cloned().collect();
+                    for k in gone {
+                        s().images.remove(&k);
+                        s().requested.remove(&k);
+                    }
+                }
+                s().all = entries;
+            } else {
+                s().all.extend(entries);
+            }
+            if done {
+                s().loading = false;
+                s().nav_ms = elapsed_ms;
+                s().pending_prev_tags.clear();
+                pedir_etiquetas(&s().all);
+            }
+            let sc_keep = if is_reload { Some(s().scroll) } else { None };
+            reset_item_transient();
+            if already_sorted && (first || replace) && s().search.is_empty() && !s().pick.on {
+                s().items = s().all.clone();
+                s().rows_dirty = true;
+                crate::vistas::clear_child();
+                if preserve {
+                    for e in s().items.iter_mut() {
+                        e.sel = sel.contains(&e.path);
+                    }
+                }
+                let (focus, anchor) = restore_focus_anchor(&s().items, prev_focus.as_deref(), prev_anchor.as_deref());
+                s().focus = focus;
+                s().anchor = anchor;
+            } else {
+                apply_filter();
+                if !sel.is_empty() {
+                    for e in s().items.iter_mut() {
+                        e.sel = sel.contains(&e.path);
+                    }
+                }
+                if preserve {
+                    let (focus, anchor) = restore_focus_anchor(&s().items, prev_focus.as_deref(), prev_anchor.as_deref());
+                    s().focus = focus;
+                    s().anchor = anchor;
+                }
+            }
+            if is_reload {
+                if let Some(sc) = sc_keep {
+                    let m = sc.min(max_scroll());
+                    s().scroll = m;
+                    s().scroll_target = m;
+                }
+                if done && !s().select_after_reload.is_empty() {
+                    let n = s().select_after_reload.clone();
+                    if let Some(i) = s().items.iter().position(|e| same_path(&e.name, &n)) {
+                        select_only(i as i32);
+                        if s().rename_after_reload {
+                            crate::vistas::start_rename(i as i32);
+                        }
+                    }
+                    s().select_after_reload.clear();
+                    s().rename_after_reload = false;
+                }
+            } else {
+                if !s().pending_sel.is_empty() {
+                    for e in s().items.iter_mut() {
+                        e.sel = s().pending_sel.iter().any(|p| same_path(p, &e.path));
+                    }
+                    if let Some(k) = s().items.iter().position(|e| e.sel) {
+                        s().focus = k as i32;
+                        s().anchor = k as i32;
+                    }
+                    if done {
+                        s().pending_sel.clear();
+                    }
+                } else if !s().pending_select.is_empty() {
+                    let target = s().pending_select.clone();
+                    if let Some(i) = s().items.iter().position(|e| same_path(&e.name, &target)) {
+                        select_only(i as i32);
+                        s().pending_select.clear();
+                    } else if done {
+                        s().pending_select.clear();
+                    }
+                } else if s().pending_select_first && !s().items.is_empty() {
+                    select_only(0);
+                    s().pending_select_first = false;
+                }
+                if done && s().view == View::Gallery && s().focus < 0 && !s().items.is_empty() {
+                    select_only(0);
+                }
+                if done {
+                    if let Some(sc) = s().pending_scroll.take() {
+                        let m = sc.min(max_scroll());
+                        s().scroll = m;
+                        s().scroll_target = m;
+                    }
+                }
+            }
+            crate::invalidate();
+        }
+    }
+}
+pub fn on_watch_msg(msg: crate::watch::WatchMsg) {
+    match msg {
+        crate::watch::WatchMsg::Failed { gen, folder } => {
+            if gen == s().watch_gen && !s().searching && s().tag_view < 0 && same_path(&folder, &s().folder) {
+                flash(&tr("Pasta desatualizada. Tentando reconectar…"));
+                crate::set_timer(crate::T_REWATCH, 3000);
+            }
+        }
+        crate::watch::WatchMsg::Rescan { gen, folder } => {
+            if gen != s().watch_gen || s().searching || s().tag_view >= 0 || !same_path(&folder, &s().folder) {
+                return;
+            }
+            if s().rename_idx >= 0 {
+                crate::set_timer(crate::T_RELOAD, 150);
+                return;
+            }
+            reload();
+        }
+        crate::watch::WatchMsg::Patch { gen, folder, updates } => {
+            if gen != s().watch_gen || s().searching || s().tag_view >= 0 || !same_path(&folder, &s().folder) {
+                return;
+            }
+            if s().rename_idx >= 0 {
+                crate::set_timer(crate::T_RELOAD, 150);
+                return;
+            }
+            let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
+            let item_path = |i: i32| (i >= 0 && (i as usize) < s().items.len()).then(|| s().items[i as usize].path.clone());
+            let (prev_focus, prev_anchor) = (item_path(s().focus), item_path(s().anchor));
+            let mut need_tags = Vec::new();
+            let names: HashSet<_> = updates.iter().map(|(name, _)| name.to_lowercase()).collect();
+            let mut removed = Vec::new();
+            s().all.retain(|e| {
+                if !names.contains(&e.name.to_lowercase()) {
+                    return true;
+                }
+                removed.push(e.key());
+                false
+            });
+            for key in removed {
+                s().images.remove(&key);
+                s().requested.remove(&key);
+            }
+            let mut added = Vec::new();
+            for (_, entry) in updates {
+                if let Some(mut e) = entry {
+                    need_tags.push(e.clone());
+                    s().all.push(e.clone());
+                    e.sel = sel.contains(&e.path);
+                    added.push(e);
+                }
+            }
+            let sc = s().scroll;
+            reset_item_transient();
+            if s().search.is_empty() && !s().pick.on {
+                s().items.retain(|e| !names.contains(&e.name.to_lowercase()));
+                if !added.is_empty() {
+                    s().items = merge_sorted_entries(std::mem::take(&mut s().items), added, group_by());
+                }
+                s().rows_dirty = true;
+                crate::vistas::clear_child();
+            } else {
+                apply_filter();
+                for e in s().items.iter_mut() {
+                    e.sel = sel.contains(&e.path);
+                }
+            }
+            let (focus, anchor) = restore_focus_anchor(&s().items, prev_focus.as_deref(), prev_anchor.as_deref());
+            s().focus = focus;
+            s().anchor = anchor;
+            let m = sc.min(max_scroll());
+            s().scroll = m;
+            s().scroll_target = m;
+            if !s().select_after_reload.is_empty() {
+                let n = s().select_after_reload.clone();
+                if let Some(i) = s().items.iter().position(|e| same_path(&e.name, &n)) {
+                    select_only(i as i32);
+                    if s().rename_after_reload {
+                        crate::vistas::start_rename(i as i32);
+                    }
+                    s().select_after_reload.clear();
+                    s().rename_after_reload = false;
+                }
+            }
+            if !need_tags.is_empty() {
+                pedir_etiquetas(&need_tags);
+            }
+            crate::invalidate();
+        }
+    }
+}
+pub(crate) fn restore_focus_anchor(items: &[Entry], prev_focus: Option<&str>, prev_anchor: Option<&str>) -> (i32, i32) {
+    let find = |p: Option<&str>| p.and_then(|p| items.iter().position(|e| e.path == p)).map(|k| k as i32);
+    let first_sel = items.iter().position(|e| e.sel).map(|k| k as i32).unwrap_or(-1);
+    let focus = find(prev_focus).unwrap_or(first_sel);
+    let anchor = find(prev_anchor).unwrap_or(focus);
+    (focus, anchor)
 }
 /// item de um caminho (etiquetas, buscas, Lixeira)
 pub fn entry_from_path(p: &str) -> Option<Entry> {
@@ -781,16 +1199,19 @@ fn item_name(it: &IShellItem, k: SIGDN) -> Option<String> {
         Some(s_)
     }
 }
-/// A Lixeira do Windows: cada item é o arquivo de verdade em $Recycle.Bin ($Rxxxx), mostrado com o nome original; a
-/// data é a de quando foi para a Lixeira (mais recente primeiro, como no Mac).
-pub fn load_trash() {
+/// A Lixeira do Windows: coleta itens fora da thread da UI.
+pub fn load_trash_entries(emblems: &[(String, u16)], cancelled: &dyn Fn() -> bool) -> Vec<Entry> {
+    let mut out = Vec::new();
     unsafe {
         let (mut k_from, mut k_date) = (PROPERTYKEY::default(), PROPERTYKEY::default());
         let _ = PSGetPropertyKeyFromName(w!("System.Recycle.DeletedFrom"), &mut k_from);
         let _ = PSGetPropertyKeyFromName(w!("System.Recycle.DateDeleted"), &mut k_date);
         for it in recycle_items() {
+            if cancelled() {
+                return out;
+            }
             let (Some(fs), Some(name)) = (item_name(&it, SIGDN_FILESYSPATH), item_name(&it, SIGDN_PARENTRELATIVEEDITING)) else { continue };
-            let Some(mut e) = entry_from_path(&fs) else { continue };
+            let Some(mut e) = crate::listing::entry_from_path_with(&fs, emblems) else { continue };
             e.name = name.clone();
             e.label = name;
             strip_lnk(&mut e);
@@ -803,10 +1224,17 @@ pub fn load_trash() {
                     CoTaskMemFree(Some(fr.0 as *const c_void));
                 }
             }
-            s().all.push(e);
+            out.push(e);
         }
     }
-    s().all.sort_by(|a_, b| b.mtime.cmp(&a_.mtime));
+    out.sort_by(|a_, b| b.mtime.cmp(&a_.mtime));
+    out
+}
+/// A Lixeira do Windows: cada item é o arquivo de verdade em $Recycle.Bin ($Rxxxx), mostrado com o nome original; a
+/// data é a de quando foi para a Lixeira (mais recente primeiro, como no Mac).
+pub fn load_trash() {
+    let emblems = s().emblems.clone();
+    s().all = load_trash_entries(&emblems, &|| false);
 }
 /// os itens da Lixeira (como o Windows os vê, não os arquivos $Rxxxx soltos) que correspondem a `paths`
 fn trash_ids(paths: &[String]) -> Vec<*mut ITEMIDLIST> {
@@ -887,7 +1315,16 @@ pub fn empty_trash() {
         if SHQueryRecycleBinW(PCWSTR::null(), &mut q).is_ok() && q.i64NumItems == 0 {
             return;
         }
-        let _ = SHEmptyRecycleBinW(s().hwnd, PCWSTR::null(), 0); // a confirmação do Windows vira o alerta do Mac (Shell)
+        // o Shell mostra o alerta do Mac (o mesmo do menu da Lixeira no Dock) e esvazia; a confirmação do Windows
+        // ("Birden Çok Öğe Sil") aparecia aqui. Sem o Shell, a do Windows
+        if let Some(sh) = find_window("ShellMensagens") {
+            let cd = COPYDATASTRUCT { dwData: 0x4F58_494C, cbData: 0, lpData: std::ptr::null_mut() };
+            let mut r = 0usize;
+            if SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(s().hwnd.0 as usize), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 1000, Some(&mut r)).0 != 0 && r == 1 {
+                return;
+            }
+        }
+        let _ = SHEmptyRecycleBinW(s().hwnd, PCWSTR::null(), 0);
     }
 }
 pub fn refresh_tag_view() {
@@ -896,4 +1333,27 @@ pub fn refresh_tag_view() {
 #[allow(unused)]
 fn _uso() {
     let _ = unsafe { GetTickCount() };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, sel: bool) -> Entry {
+        Entry { path: path.into(), sel, ..Default::default() }
+    }
+
+    #[test]
+    fn restore_focus_anchor_preserves_distinct_paths_across_reorder() {
+        let items = vec![entry("c", true), entry("a", true), entry("b", false)];
+        assert_eq!(restore_focus_anchor(&items, Some("a"), Some("c")), (1, 0));
+    }
+
+    #[test]
+    fn restore_focus_anchor_falls_back_independently_on_missing_items() {
+        let items = vec![entry("x", false), entry("y", true), entry("z", true)];
+        assert_eq!(restore_focus_anchor(&items, Some("gone"), Some("z")), (1, 2));
+        assert_eq!(restore_focus_anchor(&items, Some("z"), Some("gone")), (2, 2));
+        assert_eq!(restore_focus_anchor(&[entry("x", false)], None, None), (-1, -1));
+    }
 }

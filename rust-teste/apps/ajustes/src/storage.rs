@@ -357,7 +357,34 @@ fn free_color(c: &Ctx) -> Cor {
     }
 }
 
+pub fn linha() -> Row {
+    Row {
+        subpagina: Some(Subpagina { titulo: STORAGE.into(), montar: page, abrir: Some(open) }),
+        ..link(STORAGE, open, 0xEDA2, C_GRAY)
+    }
+}
+
+fn linha_sensor() -> Row {
+    toggle(
+        "Sensor de Armazenamento",
+        || {
+            let enabled = scan::storage_sense();
+            STATE.with_borrow_mut(|state| state.sense = Some(enabled));
+            enabled
+        },
+        |enabled| {
+            if !crate::modo_foto() && !scan::set_storage_sense(enabled) {
+                error();
+            }
+        },
+        "",
+    )
+}
+
 fn page() -> Page {
+    if crate::indexando_busca() {
+        return Page { groups: vec![g0(vec![linha_sensor()])], ..Default::default() };
+    }
     let (drives, root, busy) = STATE.with_borrow_mut(|state| {
         let drives = state
             .drives
@@ -478,20 +505,7 @@ fn page() -> Page {
             .push(status("Os tamanhos por categoria são estimados."));
     }
     page.groups.push(g0(vec![
-        toggle(
-            "Sensor de Armazenamento",
-            || {
-                let enabled = scan::storage_sense();
-                STATE.with_borrow_mut(|state| state.sense = Some(enabled));
-                enabled
-            },
-            |enabled| {
-                if !crate::modo_foto() && !scan::set_storage_sense(enabled) {
-                    error();
-                }
-            },
-            "",
-        ),
+        linha_sensor(),
         nav(
             "Recomendações…",
             &root,
