@@ -389,7 +389,7 @@ pub fn tela_bloqueada() -> Page {
         rebuild();
     }));
     p.groups.push(g0(topo));
-    p.groups.push(g(visual_wacos(), "Visual da Tela Bloqueada do WacOS", "Vale na prévia e na tela bloqueada do WacOS. A prévia abre ao vivo, sem bloquear nem sair da sessão (Esc fecha)."));
+    p.groups.push(g(visual_wacos(), "Visual da Tela Bloqueada do WacOS", "Estas opções só mudam a prévia do WacOS (Esc para fechar). O bloqueio do Windows com Win+L não usa estas opções."));
     let msg = mensagem();
     let tem_msg = !msg.is_empty();
     let mut m = button("Mostrar mensagem quando bloqueado", "Definir…", move || {
@@ -559,21 +559,22 @@ pub fn janelas_windows_mac() -> Group {
         flag_ajuste("Copiar e mover arquivos", "progresso_mac", "1", "A janela de progresso do Windows na do Finder"),
         flag_ajuste("Substituir ou pular arquivos", "conflito_mac", "0", "A pergunta de arquivo repetido no alerta do Mac"),
         flag_ajuste("Desligar (Alt+F4 na mesa)", "desligar_mac", "0", ""),
-        flag_ajuste("Executar (Win+R)", "executar_mac", "0", ""),
-        flag_ajuste("Win+X", "winx_mac", "0", "O menu de links rápidos no menu do Mac"),
+        flag_ajuste("Executar (Win+R)", "executar_mac", "1", ""),
+        flag_ajuste("Win+X", "winx_mac", "1", "O menu de links rápidos no menu do Mac"),
         flag_ajuste("Projetar (Win+P)", "projetar_mac", "0", ""),
-        flag_ajuste("Propriedades dos arquivos", "propriedades_mac", "0", "Abre o Obter Informações do Finder"),
-        flag_ajuste("Cores", "cores_mac", "0", "O Painel de Cores do Mac no lugar da janela Cor"),
-        flag_ajuste("Fontes", "fontes_mac", "0", "O Painel de Fontes do Mac no lugar da janela Fonte"),
+        flag_ajuste("Propriedades dos arquivos", "propriedades_mac", "1", "Abre o Obter Informações do Finder"),
+        flag_ajuste("Cores", "cores_mac", "1", "O Painel de Cores do Mac no lugar da janela Cor"),
+        flag_ajuste("Fontes", "fontes_mac", "1", "O Painel de Fontes do Mac no lugar da janela Fonte"),
+        flag_ajuste("Apps que fecham inesperadamente", "crash_mac", "1", "O alerta do Mac no lugar do \"parou de funcionar\" do Windows"),
     ], "Janelas do Windows no visual do Mac", "Ficam de fora no tema Leopard.")
 }
 
 // ================= Geral: as linhas novas
 pub fn linhas_geral() -> Vec<Row> {
     vec![
-        link("AirDrop e Continuidade", || push_page("AirDrop e Continuidade", airdrop), 0xE72D, C_BLUE),
-        link("Preenchimento Automático e Senhas", || push_page("Preenchimento Automático e Senhas", senhas), 0xE8D7, C_GRAY),
-        link("Compartilhamento", || push_page("Compartilhamento", compartilhamento), 0xE72D, C_GRAY),
+        link_subpagina("AirDrop e Continuidade", "AirDrop e Continuidade", airdrop, 0xE72D, C_BLUE),
+        link_subpagina("Preenchimento Automático e Senhas", "Preenchimento Automático e Senhas", senhas, 0xE8D7, C_GRAY),
+        link_subpagina("Compartilhamento", "Compartilhamento", compartilhamento, 0xE72D, C_GRAY),
         link("Time Machine", || {
             let exe = format!("{}\\{}", bin_dir(), comum::nomes::EXE_TIMEMACHINE);
             shell_open(&exe, None);

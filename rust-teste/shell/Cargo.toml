@@ -14,3 +14,4 @@ path = "src/main.rs"
 comum = { package = "wacos-comum", path = "../comum" }
 windows-core = "0.58"
 serde_json = "1"
+webview2-com = "0.33" # papel de parede dinâmico do tipo página web (papel_din.rs)

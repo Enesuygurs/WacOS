@@ -1,6 +1,6 @@
 //! Folha "Propriedades" do Windows (de um arquivo ou pasta) trocada pelo "Obter Informações" do Finder, por fora:
 //! qualquer programa que peça as propriedades de um arquivo (SHObjectProperties, o verbo "properties", Alt+Enter)
-//! recebe a janela do Mac. `propriedades_mac=1` liga; desligada por padrão; fica de fora no Leopard.
+//! recebe a janela do Mac. `propriedades_mac=0` desliga; ligada por padrão; fica de fora no Leopard.
 //!  1. O gancho da Executar (executar.rs) vê uma #32770 de primeiro nível aparecer; se tem abas (SysTabControl32) e
 //!     título de propriedades ("x Properties", "Propriedades de x"), ela sai da tela na hora. O título pode chegar um
 //!     instante depois: uma thread olha de novo por meio segundo.
@@ -23,7 +23,7 @@ use crate::{liquid, log, shell};
 static VISTAS: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 
 pub fn ligado() -> bool {
-    shell::setting("propriedades_mac", "0") == "1" && !liquid::leopard()
+    shell::setting("propriedades_mac", "1") == "1" && !liquid::leopard()
 }
 /// o texto de uma janela de outro processo: GetWindowText só lê o título; campos precisam do WM_GETTEXT (com prazo)
 fn texto(h: HWND) -> String {
@@ -43,7 +43,14 @@ fn texto(h: HWND) -> String {
 }
 pub fn titulo_de_propriedades(t: &str) -> bool {
     let l = t.to_lowercase();
-    (l.ends_with(" properties") && t.len() > 11) || (l.ends_with(" propriedades") && t.len() > 13) || l.starts_with("propriedades de ")
+    if (l.ends_with(" properties") && t.len() > 11) || (l.ends_with(" propriedades") && t.len() > 13) || l.starts_with("propriedades de ") {
+        return true;
+    }
+    // ligada por padrão agora: o título da folha nos outros idiomas do Windows (antes só inglês e português, e a
+    // folha do Windows ficava na tela nos outros)
+    const ANTES: [&str; 6] = ["propiedades de ", "propriétés de ", "eigenschaften von ", "proprietà - ", "właściwości: ", "свойства: "];
+    const DEPOIS: [&str; 3] = [" eigenschaften", " özellikleri", " のプロパティ"];
+    ANTES.iter().any(|p| l.starts_with(p) && l.len() > p.len()) || DEPOIS.iter().any(|s| l.ends_with(s) && l.len() > s.len())
 }
 fn tem_abas(h: HWND) -> bool {
     unsafe { FindWindowExW(h, None, w!("SysTabControl32"), PCWSTR::null()).map(|c| !c.0.is_null()).unwrap_or(false) }
@@ -258,6 +265,10 @@ mod testes {
         assert!(titulo_de_propriedades("notas.txt Propriedades"));
         assert!(!titulo_de_propriedades("Properties"));
         assert!(!titulo_de_propriedades("Run"));
+        assert!(titulo_de_propriedades("Propiedades de notas.txt"));
+        assert!(titulo_de_propriedades("Propriétés de notas.txt"));
+        assert!(titulo_de_propriedades("Eigenschaften von notas.txt"));
+        assert!(!titulo_de_propriedades("Eigenschaften von "));
     }
     #[test]
     fn caminho_com_extensao_escondida() {

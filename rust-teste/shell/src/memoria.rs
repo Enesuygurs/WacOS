@@ -589,12 +589,17 @@ fn nap_tick(now: u32) {
         }
     }
 }
-fn trim_helpers() {
+/// `reserva`: também o Finder reserva. Só na falta de memória: esvaziado a cada 5 min, o Abrir/Salvar seguinte
+/// encontrava a reserva fria (as páginas do Direct2D e da janela voltando do disco) e o diálogo do Mac demorava
+fn trim_helpers(reserva: bool) {
     unsafe {
         let mut pid = 0u32;
         if let Ok(w_) = FindWindowW(w!("SequoiaCapturaMsg"), None) {
             GetWindowThreadProcessId(w_, Some(&mut pid));
             trim(pid);
+        }
+        if !reserva {
+            return;
         }
         if let Ok(w_) = FindWindowW(w!("ArquivosJanela"), w!("\u{200B}ArquivosReserva")) {
             GetWindowThreadProcessId(w_, Some(&mut pid));
@@ -640,6 +645,15 @@ fn protege_shell() {
         let _ = SetProcessInformation(me, ProcessMemoryPriority, &mp as *const _ as *const _, std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32);
         if !crate::jogo::ativo() {
             let _ = SetPriorityClass(me, ABOVE_NORMAL_PRIORITY_CLASS);
+            // issue #463: na bateria o Windows 11 passa o Shell para o EcoQoS (núcleos lentos) e ignora o timer de 1 ms;
+            // a lupa do Dock e as rolagens ficavam lentas e engasgadas só fora da tomada. O Shell desenha a interface:
+            // fica fora do estrangulamento (o modo jogo ainda liga o EcoQoS de propósito, jogo::eco)
+            let t = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                StateMask: 0,
+            };
+            let _ = SetProcessInformation(me, ProcessPowerThrottling, &t as *const _ as *const _, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
         }
     }
 }
@@ -655,7 +669,7 @@ fn purge(why: &str) {
     // com 15 GB), cada subida de pressão mandava as páginas do Shell para o disco e a interface parava ~2 s no BitBlt do
     // papel de parede da mesa (27/11/2026). Apps em soneca usam prioridade de memória baixa; o Windows recupera páginas
     // sob pressão sem esvaziar à força o working set inteiro e provocar uma retomada fria.
-    trim_helpers(); // ajudantes do Shell escondidos
+    trim_helpers(true); // ajudantes do Shell escondidos
     log!("memoria: liberada ({why}; ajudantes ocultos do Shell compactados)");
 }
 fn helpers_tick(now: u32) {
@@ -664,7 +678,7 @@ fn helpers_tick(now: u32) {
         return;
     }
     st.last_helpers = now;
-    trim_helpers();
+    trim_helpers(false);
 }
 fn nome_nivel(n: i32) -> &'static str {
     match n {

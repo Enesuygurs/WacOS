@@ -288,7 +288,7 @@ Para desfazer: `Remove-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVers
 
 ### Tela de bloqueio do Windows com cara de Sequoia (mod do Windhawk)
 
-- Pasta `docs/windhawk/bloqueio-sequoia/`: mod local `sequoia-lockscreen` do Windhawk para o `LockApp.exe` (a
+- Pasta `docs/windhawk/bloqueio-sequoia/` (removida em 18/12/2026 junto com o C++; está na tag `cpp-final`): mod local `sequoia-lockscreen` do Windhawk para o `LockApp.exe` (a
   tela do relógio do Windows, que roda na conta do usuário). É o Windows 11 Settings Styler (m417z, GPLv3) com o
   alvo trocado para o LockApp e sem o contador de estatísticas (nenhum acesso à rede). O campo de senha/PIN
   (`LogonUI.exe`, do sistema) continua o do Windows.

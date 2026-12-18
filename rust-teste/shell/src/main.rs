@@ -3,8 +3,10 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod bolha; // a dica e o aviso rápido do rust-glass em vidro (Animações líquidas)
 mod previa; // prévia das janelas no Dock (issue #467)
 mod ampliar;
+mod alerta_bateria; // avisos de bateria nos níveis escolhidos (bateria_aviso1, bateria_aviso2, bateria_cheia)
 mod bateria_barra; // o painel da Bateria na barra de menus
 mod clima_barra; // o painel do Tempo na barra de menus (barra_clima=1)
 mod foco_barra; // o menu do Foco na barra de menus (barra_foco)
@@ -19,6 +21,9 @@ mod paineis; // Cor e Fonte do Windows -> Painel de Cores e de Fontes do Mac (co
 mod projetar; // Win+P -> projetar no menu do Mac (projetar_mac=1)
 mod winx; // Win+X -> o menu do Mac com os mesmos itens (winx_mac=1)
 mod executar; // a Executar (Win+R) do Windows no visual do Mac (executar_mac=1)
+mod sem_windows; // valores do registro do usuário que escondem telas do Windows (esconder_telas_windows, crash_mac)
+mod falhas; // "X fechou inesperadamente." no lugar do "X parou de funcionar" (crash_mac)
+mod emoji_ponte; // Win+. / Win+; para o nosso painel de emojis (por enquanto o do Windows)
 mod apps;
 mod atalhos;
 mod bloqueio;
@@ -39,6 +44,7 @@ mod espacos;
 mod foto;
 mod fotojanela;
 mod genio;
+mod genio_gpu;
 mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
 mod iconpicker;
@@ -65,8 +71,12 @@ mod missioncontrol;
 mod mydockfinder;
 mod mouse_atalhos;
 mod notarapida;
+mod prateleira;
 mod notificacoes;
 mod palco;
+mod papel_din; // papel de parede dinâmico próprio: vídeo, GIF/WebP/APNG, HEIC do macOS, Wallpaper Engine e Lively
+mod papel_din_formatos;
+mod papel_din_motor;
 mod palco_gpu;
 mod pastas;
 mod pilhas;
@@ -104,6 +114,7 @@ mod som;
 mod sombras;
 mod spot_cursor;
 mod spotlight;
+mod substituir; // Substituições de Texto do macOS (text_replacement=1)
 mod tempo;
 mod tempo_tela; // Tempo de Tela: mede o uso dos apps em segundo plano
 mod ui;
@@ -163,6 +174,19 @@ fn main() {
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-configuracoes=")) {
         std::process::exit(configuracoes::teste(out)); // só lê a página do Configurações aberto (não fecha nada)
+    }
+    if args.iter().any(|a| a == "--papel-motor") {
+        std::process::exit(papel_din::motor_processo(&args)); // o tocador do papel dinâmico, à parte do Shell
+    }
+    if args.iter().any(|a| a == "--papel-heic") {
+        std::process::exit(papel_din::heic_processo(&args));
+    }
+    if let Some(arq) = args.iter().find_map(|a| a.strip_prefix("--teste-papel=")) {
+        // toca um papel dinâmico numa janela fora da tela e confere animação, captura do vidro, pausa e memória
+        let saida = args.iter().find_map(|a| a.strip_prefix("--saida=")).map(|s| s.to_string()).unwrap_or_else(|| format!("{}\\wacos-teste-papel", std::env::var("TEMP").unwrap_or_else(|_| ".".into())));
+        let _ = std::fs::create_dir_all(&saida);
+        shell::log_abrir(&format!("{saida}\\teste.log"));
+        std::process::exit(papel_din::teste(arq, &saida));
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--foto=")) {
         std::process::exit(match foto::rodar(out, &args) {

@@ -646,7 +646,14 @@ pub fn permissoes(pasta: &str) -> Vec<String> {
 }
 
 fn versao_maior(a: &str, b: &str) -> bool {
-    let n = |s: &str| s.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    // sem os zeros do fim: "1.2.0" e "1.2" são a mesma versão
+    let n = |s: &str| {
+        let mut v = s.split('.').map(|x| x.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+        while v.last() == Some(&0) {
+            v.pop();
+        }
+        v
+    };
     n(a) > n(b)
 }
 
@@ -669,6 +676,7 @@ pub fn verificar_atualizacoes() {
         return;
     }
     let motor = versao_motor();
+    let h = a().hwnd.0 as isize;
     std::thread::spawn(move || {
         for (id_motor, pasta, ver) in lista {
             let loja = nome_da_pasta(&pasta);
@@ -678,7 +686,10 @@ pub fn verificar_atualizacoes() {
             if !r.contains("status=\"ok\"") {
                 continue;
             }
-            let attr = |nome: &str| r.split(&format!("{nome}=\"")).nth(1).and_then(|x| x.split('"').next()).map(|x| x.replace("&amp;", "&"));
+            // os atributos da tag <updatecheck ...> (o 1º version=" da resposta é o da declaração <?xml version="1.0"?>,
+            // e com ele nenhuma extensão 1.0+ atualizava)
+            let uc = r.split("<updatecheck").nth(1).and_then(|x| x.split('>').next()).unwrap_or("");
+            let attr = |nome: &str| uc.split(&format!(" {nome}=\"")).nth(1).and_then(|x| x.split('"').next()).map(|x| x.replace("&amp;", "&"));
             let (Some(nova), Some(url)) = (attr("version"), attr("codebase")) else { continue };
             if !versao_maior(&nova, &ver) {
                 continue;
@@ -688,7 +699,9 @@ pub fn verificar_atualizacoes() {
             let destino = Path::new(&pasta).with_extension("novo");
             let ok = comum::rede::get(&host, &caminho, "Mozilla/5.0", 200 * 1024 * 1024).and_then(|b| zip_do_crx(&b).map(|z| desempacotar(z, &destino))).unwrap_or(false);
             if ok {
-                crate::web::postar(crate::web::Ev::ExtAtualizada(id_motor, pasta, destino.to_string_lossy().into_owned()));
+                crate::web::postar_em(HWND(h as *mut _), crate::web::Ev::ExtAtualizada(id_motor, pasta, destino.to_string_lossy().into_owned()));
+            } else {
+                let _ = std::fs::remove_dir_all(&destino);
             }
         }
     });
@@ -699,10 +712,21 @@ pub fn trocar_versao(id_motor: &str, pasta: &str, nova: &str) {
     let (pasta, nova) = (pasta.to_string(), nova.to_string());
     achar(id_motor, move |x| unsafe {
         let _ = x.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
-            let _ = std::fs::remove_dir_all(&pasta);
-            if std::fs::rename(&nova, &pasta).is_ok() {
-                adicionar_pasta(&pasta);
+            // troca pela pasta .velha: se algo falhar (arquivo preso), a versão de antes volta no lugar e a
+            // extensão nunca some
+            let velha = Path::new(&pasta).with_extension("velha");
+            let _ = std::fs::remove_dir_all(&velha);
+            if std::fs::rename(&pasta, &velha).is_ok() {
+                if std::fs::rename(&nova, &pasta).is_ok() {
+                    let _ = std::fs::remove_dir_all(&velha);
+                } else {
+                    let _ = std::fs::rename(&velha, &pasta);
+                    let _ = std::fs::remove_dir_all(&nova);
+                }
+            } else {
+                let _ = std::fs::remove_dir_all(&nova);
             }
+            adicionar_pasta(&pasta);
             Ok(())
         })));
     });

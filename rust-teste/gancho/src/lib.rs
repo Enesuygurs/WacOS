@@ -1,14 +1,19 @@
-//! Porte de src\janelas\gancho.cpp (WacOSGancho.dll): a DLL que o Windows põe nos apps pelo SetWindowsHookEx.
-//! Lê no mapa compartilhado do Shell (Local\WacOSGanchoMapa1, src\comum\gancho_mapa.h) qual WacOSWindow.dll usar,
-//! carrega com LoadLibraryW e repassa o GetMsgProc para ela.
+//! WacOSGancho.dll / WacOSGancho32.dll: a DLL que o Windows põe nos apps pelo gancho (SetWindowsHookEx). Só carrega
+//! a WacOSWindow.dll da versão atual (caminho no mapa compartilhado do Shell, Local\WacOSGanchoMapa1, o GanchoMapa de
+//! shell/src/janelas.rs) e passa as mensagens para ela (GetMsgProc). Porte do antigo src\janelas\gancho.cpp (o C++
+//! saiu do repositório; a história fica na tag cpp-final).
 //!
-//! ESTE TESTE NÃO É INSTALADO NEM REGISTRADO COMO GANCHO. Ele só mostra que a carregadora sem CRT cabe em Rust:
-//! - `#![no_std]`, sem alocação, só kernel32/user32 (windows-sys);
-//! - `panic = "abort"` no perfil e nenhum caminho de pânico no código (sem índices com checagem);
-//! - sem memcpy/memset: com /NODEFAULTLIB não há CRT para fornecê-los. Este código não gera chamadas a eles; se
-//!   um dia gerar, a ligação falha com "unresolved external memcpy" (erro de compilação, não de execução). Definir
-//!   os dois aqui funciona, mas o Rust os exporta da DLL (todo #[no_mangle] vira exportação numa cdylib).
-//! - o mesmo vale para a DllMain: fica exportada (aviso LNK4216 do ligador). Inofensivo; a de C++ não exporta.
+//! NÃO MUDE ESTE ARQUIVO À TOA: o Windows guarda no máximo ~32 DLLs de gancho diferentes por login, e cada binário
+//! diferente da carregadora ocupa outro lugar até sair e entrar no Windows. Por isso ela é determinística (/Brepro,
+//! sem PDB, sem símbolos: build.rs) e trocar a WacOSWindow.dll não gasta lugar nenhum (LoadLibrary).
+//! - `#![no_std]`, sem alocação e SEM a CRT (/NODEFAULTLIB): só kernel32/user32 (windows-sys). Com a CRT estática e
+//!   sem informação de versão, antivírus marcavam a carregadora como cavalo de Troia (falso positivo, 24/11/2026);
+//! - `panic = "abort"` (perfil release) e nenhum caminho de pânico no código (sem índices com checagem);
+//! - sem memcpy/memset: sem CRT não há quem os forneça. Se um dia o código gerar uma chamada, a ligação falha com
+//!   "unresolved external memcpy" (erro de compilação, não de execução). Definir os dois aqui funciona, mas o Rust os
+//!   exporta da DLL (todo #[no_mangle] vira exportação numa cdylib);
+//! - pelo mesmo motivo a entrada (DllMain) não é #[no_mangle]: o rótulo WacOSEntrada do global_asm! abaixo pula para
+//!   ela, e o Rust só exporta o que conhece. A única exportação é GetMsgProc (sem decoração também no x86).
 
 #![no_std]
 #![allow(non_snake_case)]
@@ -132,13 +137,22 @@ pub unsafe extern "system" fn GetMsgProc(code: i32, w: WPARAM, l: LPARAM) -> LRE
     CallNextHookEx(null_mut(), code, w, l)
 }
 
-#[no_mangle]
-unsafe extern "system" fn DllMain(h: HINSTANCE, motivo: u32, _r: *mut c_void) -> BOOL {
+/// a DllMain: o ponto de entrada da DLL (/ENTRY:WacOSEntrada no build.rs), sem a CRT no meio
+unsafe extern "system" fn dll_main(h: HINSTANCE, motivo: u32, _r: *mut c_void) -> BOOL {
     if motivo == DLL_PROCESS_ATTACH {
         DisableThreadLibraryCalls(h);
     }
     TRUE
 }
+
+// WacOSEntrada só pula para a dll_main (os argumentos e o retorno do __stdcall ficam intactos). Um rótulo de assembly
+// não entra na lista de exportações que o Rust passa ao ligador, então a entrada não fica exportada, como na do C++.
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(".text", ".globl WacOSEntrada", "WacOSEntrada:", "jmp {f}", f = sym dll_main);
+#[cfg(target_arch = "x86")]
+core::arch::global_asm!(".text", ".globl \"_WacOSEntrada@12\"", "\"_WacOSEntrada@12\":", "jmp {f}", f = sym dll_main);
+#[cfg(target_arch = "aarch64")]
+core::arch::global_asm!(".text", ".globl WacOSEntrada", "WacOSEntrada:", "b {f}", f = sym dll_main);
 
 #[panic_handler]
 fn panico(_: &core::panic::PanicInfo) -> ! {

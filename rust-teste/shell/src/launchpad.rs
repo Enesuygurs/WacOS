@@ -17,7 +17,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, ScreenToClient, PAINTSTRUCT};
 use comum::windows::Win32::Graphics::DirectComposition::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount64;
@@ -64,7 +64,15 @@ const ROWS: usize = 5;
 const PER_PAGE: usize = COLS * ROWS;
 const ANIM_MS: f64 = 220.0;
 const SPRING_MS: f64 = 650.0;
-const PAGE_ANIM_MS: f64 = 450.0;
+const PAGE_ANIM_MS_BASE: f64 = 450.0;
+/// a troca de página dura até a mola assentar (com as animações líquidas, a SMOOTH do rust-glass leva ~0,7 s)
+fn page_anim_ms() -> f64 {
+    if comum::liquido::ligado() {
+        750.0
+    } else {
+        PAGE_ANIM_MS_BASE
+    }
+}
 const T_LP_CLOSE: usize = 9;
 // ---- compositor
 struct Cp {
@@ -279,20 +287,50 @@ fn pulsando_novo(now: f64) -> bool {
     let st = s();
     !st.novos.is_empty() && st.novos_at > 0.0 && now - st.novos_at < 5000.0
 }
+thread_local! {
+    /// "Animações líquidas": a posição da página numa mola do rust-glass (com a velocidade do dedo ao soltar), o relógio
+    /// e quando o dedo desceu (para a velocidade)
+    static PAGINA: std::cell::RefCell<(comum::liquido::Spring, comum::liquido::Relogio, f64, bool)> = std::cell::RefCell::new(Default::default());
+}
 fn page_now() -> f32 {
     let st = s();
+    if comum::liquido::ligado() && !anim::reduce_motion() {
+        let alvo = st.page as f32;
+        return PAGINA.with(|p| {
+            let mut p = p.borrow_mut();
+            if !p.3 {
+                p.0 = comum::liquido::Spring::new(alvo);
+                p.3 = true;
+            }
+            let dt = p.1.dt();
+            let mexe = p.0.step_within(alvo, comum::liquido::Tuning::SMOOTH, dt, 0.0005);
+            if !mexe {
+                p.1.parar();
+                st.page_at = 0.0;
+            } else if st.page_at <= 0.0 {
+                st.page_at = anim::now();
+            }
+            p.0.value
+        });
+    }
     if st.page_at <= 0.0 {
         return st.page as f32;
     }
     let t = ((anim::now() - st.page_at) / 1000.0) as f32;
-    if t > (PAGE_ANIM_MS / 1000.0) as f32 {
+    if t > (page_anim_ms() / 1000.0) as f32 {
         st.page_at = 0.0;
         return st.page as f32;
     }
-    st.page_from + (st.page as f32 - st.page_from) * anim::spring(t, 0.32, 0.9)
+    // "Animações líquidas": a página assenta na mola SMOOTH do rust-glass (0,38 s, 0,86)
+    let (r, z) = if comum::liquido::ligado() { (comum::liquido::Tuning::SMOOTH.response, comum::liquido::Tuning::SMOOTH.damping) } else { (0.32, 0.9) };
+    st.page_from + (st.page as f32 - st.page_from) * anim::spring(t, r, z)
 }
 fn sliding() -> bool {
-    s().page_at > 0.0 && anim::now() - s().page_at < PAGE_ANIM_MS
+    if comum::liquido::ligado() && !anim::reduce_motion() {
+        let _ = page_now(); // a mola anda e zera page_at quando assenta
+        return s().page_at > 0.0;
+    }
+    s().page_at > 0.0 && anim::now() - s().page_at < page_anim_ms()
 }
 /// troca sem animação (busca, categoria, abrir)
 fn settle() {
@@ -996,7 +1034,8 @@ fn fechar_pasta() {
         if !anim::reduce_motion() && st.open && !st.closing {
             let nome = dados().pastas.get(k).map(|x| x.nome.clone()).unwrap_or_default();
             let membros = dados().membros.get(k).cloned().unwrap_or_default();
-            let de_e = anim::ease(((now - p.at) / 200.0).clamp(0.0, 1.0) as f32);
+            // "Animações líquidas": fecha de onde a mola de abrir está agora (pode ter passado de 1)
+            let de_e = if comum::liquido::ligado() { anim::spring(((now - p.at) / 1000.0) as f32, 0.36, 0.80) } else { anim::ease(((now - p.at) / 200.0).clamp(0.0, 1.0) as f32) };
             if de_e > 0.05 {
                 p.fechando = Some(FechandoPasta { nome, membros, at: now, de_e });
                 ui::frame_clock(st.wnd, WM_LP_FRAME, true);
@@ -1044,12 +1083,28 @@ fn editando() -> bool {
 fn pn_animando() -> bool {
     let now = anim::now();
     let p = pn();
-    (p.aberta.is_some() && now - p.at < 260.0)
-        || p.fechando.as_ref().is_some_and(|f| now - f.at < 200.0)
+    let liq = comum::liquido::ligado() && !anim::reduce_motion();
+    (p.aberta.is_some() && now - p.at < if liq { 900.0 } else { 260.0 })
+        || p.fechando.as_ref().is_some_and(|f| now - f.at < if liq { 520.0 } else { 200.0 })
         || VOANDO.get().as_ref().is_some_and(|v| now - v.at < VOO_MS + 30.0)
 }
 fn painel_e(now: f64) -> f32 {
     let p = pn();
+    if comum::liquido::ligado() && !anim::reduce_motion() {
+        // "Animações líquidas": a pasta abre e fecha nas molas do popup do rust-glass (0,36 / 0,80 e 0,30 / 0,95)
+        if p.aberta.is_some() {
+            return anim::spring(((now - p.at) / 1000.0) as f32, 0.36, 0.80);
+        } else if let Some(f) = &p.fechando {
+            let t = ((now - f.at) / 1000.0) as f32;
+            let e = f.de_e * (1.0 - anim::spring(t, 0.30, 0.95));
+            if t > 0.5 {
+                p.fechando = None;
+                return 0.0;
+            }
+            return e.max(0.0);
+        }
+        return 0.0;
+    }
     if p.aberta.is_some() {
         if anim::reduce_motion() { 1.0 } else { anim::ease(((now - p.at) / 200.0).clamp(0.0, 1.0) as f32) }
     } else if let Some(f) = &p.fechando {
@@ -1526,6 +1581,8 @@ fn layout() -> Geo {
 fn cell_center(g: &Geo, k: usize) -> Ponto {
     pt(g.left + (k % COLS) as f32 * g.step, g.top + (k / COLS) as f32 * g.row_step)
 }
+/// o cursor da busca (x, cima, baixo em DIP), anotado ao desenhar o campo (issue #277)
+static IME_CURSOR: Global<(f32, f32, f32)> = Global::new((0.0, 0.0, 0.0));
 fn search_rect(g: &Geo) -> RectF {
     if liquid::on() {
         return rf(g.w / 2.0 - 240.0 * g.k, 24.0 * g.k, g.w / 2.0 + 240.0 * g.k, 64.0 * g.k);
@@ -1691,7 +1748,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
     make_formats(g.k);
     let (tf_label, tf_search, tf_icon) = st.tf.clone().unwrap();
     let now = anim::now();
-    let pagina_deslizando = st.page_at > 0.0 && now - st.page_at < PAGE_ANIM_MS;
+    let pagina_deslizando = st.page_at > 0.0 && now - st.page_at < page_anim_ms();
     // abrir: aparece com a curva do Mac e os ícones assentam numa mola leve; fechar: some suave
     let (mut ease, mut zoom_k);
     if st.closing {
@@ -1754,15 +1811,33 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
     let tahoe = liquid::on();
     let leo_vazio = liquid::leopard() && st.query.is_empty();
     let rad = if tahoe { (sr.bottom - sr.top) / 2.0 } else { 7.0 * g.k };
+    // "Animações líquidas": o campo de busca e as categorias são vidro do rust-glass (as categorias com o toque)
+    let liq = tahoe && comum::liquido::ligado();
     if tahoe {
-        liquid::tile(&rt, sr, rad, true, 1.2);
+        // o fundo de verdade (o papel de parede desfocado do Launchpad, sem o zoom da entrada): o campo pode estar dentro
+        // da camada do fade, onde o shader não enxerga o alvo
+        let fundo_bmp = st.backdrop.clone();
+        let (zw, zh, zz) = (g.w, g.h, z);
+        let mut fundo = |d: &ID2D1DeviceContext| {
+            if let Some(b) = &fundo_bmp {
+                let mut t = mat::ident();
+                d.GetTransform(&mut t);
+                d.SetTransform(&mat::mul(&mat::scale(1.0 / zz, 1.0 / zz, zw / 2.0, zh / 2.0), &t));
+                d.DrawBitmap(b, Some(&rf(0.0, 0.0, zw, zh)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                d.SetTransform(&t);
+            }
+        };
+        let f_: Option<&mut dyn FnMut(&ID2D1DeviceContext)> = if fundo_bmp.is_some() { Some(&mut fundo) } else { None };
+        if !(liq && comum::kit::vidro_liquido_fundo(&rt, sr, rad, true, comum::liquido::Material::REGULAR, false, f_)) {
+            liquid::tile(&rt, sr, rad, true, 1.2);
+        }
         for (i, cr) in cat_rects(g).iter().enumerate() {
             let pr = (cr.bottom - cr.top) / 2.0;
             if i as i32 == st.cat {
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
                 dc.FillRoundedRectangle(&comum::rr(*cr, pr, pr), &br);
                 liquid::rim(&rt, *cr, pr, true, 0.9, 1.0, -1.0, -1.0);
-            } else {
+            } else if !(liq && comum::kit::vidro_liquido(&rt, *cr, pr, true, comum::liquido::Material::REGULAR, true)) {
                 liquid::tile(&rt, *cr, pr, true, 0.6);
             }
             let n = tr(CATS[i]);
@@ -1798,6 +1873,8 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         // Discord ("Overtyped"): busca longa passava da caixa. Fica recortada nela, rolada para mostrar o fim (onde se digita).
         let (x0, x1) = (tx + gw, sr.right - 10.0 * g.k);
         let sobra = (tw - (x1 - x0)).max(0.0);
+        // o cursor da busca, para a lista do teclado chinês/japonês aparecer embaixo dele (issue #277)
+        *IME_CURSOR.get() = (if st.query.is_empty() { x0 } else { (x0 + tw).min(x1) }, sr.top, sr.bottom);
         dc.PushAxisAlignedClip(&rf(x0, sr.top, x1, sr.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
         txt(&shown, &tf_search, rf(x0 - sobra, sr.top, x1 + 2.0, sr.bottom), c);
         dc.PopAxisAlignedClip();
@@ -1922,8 +1999,24 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     // balança uns 2 graus, cada um no seu ritmo (no novo, desacelera no fim até parar)
                     let tt = ((now - if st.jiggle { st.jiggle_at } else { st.novos_at }) / 1000.0) as f32;
                     let amp = if st.jiggle { 2.0 } else { 2.0 * ((5.0 - tt) / 0.5).clamp(0.0, 1.0) };
+                    // "Animações líquidas": o tremor entra numa mola BOUNCY do rust-glass (0,48 / 0,68), passando um pouco
+                    let amp = if st.jiggle && comum::liquido::ligado() { amp * anim::spring(tt, 0.48, 0.68) } else { amp };
                     let ang = amp * (tt * 6.2832 * 3.4 + k as f32 * 1.7).sin();
                     dc.SetTransform(&mat::mul(&mat::rot(ang, c.x, c.y), &zb));
+                }
+                // "Animações líquidas": o ícone apertado incha e estica para o dedo (PressEffect do rust-glass)
+                let mut volta_t = None;
+                if comum::liquido::ligado() && !st.jiggle && pg == st.page {
+                    if let Some((gl, _)) = comum::kit::aperto_em_vidro(&rt, dr) {
+                        if (gl.right - gl.left - art).abs() > 0.05 || (gl.left - dr.left).abs() > 0.05 {
+                            let mut zz = mat::ident();
+                            dc.GetTransform(&mut zz);
+                            let (sx, sy) = ((gl.right - gl.left) / art.max(1.0), (gl.bottom - gl.top) / art.max(1.0));
+                            let m = mat::mul(&mat::scale(sx, sy, c.x, c.y), &mat::trans((gl.left + gl.right) / 2.0 - c.x, (gl.top + gl.bottom) / 2.0 - c.y));
+                            dc.SetTransform(&mat::mul(&m, &zz));
+                            volta_t = Some(zz);
+                        }
+                    }
                 }
                 if let Some(b) = bmp(&rt, ai) {
                     // PR #518 (Enesuygurs): tremendo, a tela inteira é redesenhada a cada quadro e o cúbico de alta
@@ -1947,6 +2040,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                 if idx as i32 == st.press {
                     br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
                     dc.FillRoundedRectangle(&comum::rr(dr, art * 0.2, art * 0.2), &br);
+                }
+                if let Some(zz) = volta_t {
+                    dc.SetTransform(&zz);
                 }
                 let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
                 let nome = nome_de(&st.all[ai]);
@@ -2247,10 +2343,22 @@ mod wheel_tests {
 /// onde o botão (ou o dedo) desceu e se já virou arrasto de página (issue #505; a mesma ideia do PR #501 de Cstan0824)
 static ARRASTE: Global<Option<(Ponto, bool)>> = Global::new(None);
 fn go_page(p: i32) {
+    go_page_vel(p, 0.0);
+}
+/// a página `p`, herdando a velocidade do dedo (páginas por segundo) na mola do rust-glass
+fn go_page_vel(p: i32, vel: f32) {
     let st = s();
     let p = p.clamp(0, pages() as i32 - 1) as usize;
     if p == st.page {
         return;
+    }
+    if vel != 0.0 {
+        PAGINA.with(|g| {
+            let mut g = g.borrow_mut();
+            if g.3 && g.0.velocity.abs() < vel.abs() {
+                g.0.velocity = vel;
+            }
+        });
     }
     st.page_from = page_now();
     st.page_at = anim::now();
@@ -2667,6 +2775,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
         WM_LBUTTONDOWN => {
             DESCEU.store(true, std::sync::atomic::Ordering::Relaxed);
             *ARRASTE.get() = Some((lp_pt(l), false));
+            PAGINA.with(|g| g.borrow_mut().2 = anim::now());
             let g = layout();
             let p = lp_pt(l);
             *ARR.get() = None;
@@ -2753,7 +2862,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                         *ARRASTE.get() = Some((p0, true));
                         let _ = KillTimer(h, T_LP_HOLD);
                         st.press = -1;
-                        go_page(st.page as i32 + if dx < 0.0 { 1 } else { -1 });
+                        // a velocidade do arrasto vai para a mola da página (rust-glass)
+                        let seg = ((anim::now() - PAGINA.with(|g| g.borrow().2)) / 1000.0).max(0.03) as f32;
+                        let largura = {
+                            let mut rc = RECT::default();
+                            let _ = GetClientRect(h, &mut rc);
+                            ((rc.right - rc.left) as f32 / ui::scale(h)).max(1.0)
+                        };
+                        go_page_vel(st.page as i32 + if dx < 0.0 { 1 } else { -1 }, (-dx / largura / seg).clamp(-8.0, 8.0));
                         paint();
                     }
                 }
@@ -2974,6 +3090,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             if d == 0 || pn().aberta.is_some() {
                 return LRESULT(0);
             }
+            comum::liquido::rolar_em(h, -d as f32 / 120.0 * 40.0); // a luz do vidro gira um pouco (rust-glass)
             let r = RODA.get();
             let agora = GetTickCount64();
             if agora.saturating_sub(r.at) >= 250 {
@@ -3056,6 +3173,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
         WM_IME_SETCONTEXT => l = LPARAM(l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize)),
         // editando o nome da pasta, o IME segue o caminho do Windows (o resultado chega como WM_CHAR)
         WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION if !editando() => {
+            if m != WM_IME_ENDCOMPOSITION {
+                let (x, t, b) = *IME_CURSOR.get();
+                let sc = ui::scale(h);
+                crate::composicao::posiciona(h, (x * sc) as i32, (t * sc) as i32, (b * sc) as i32);
+            }
             let mut mudou = false;
             let mut q = std::mem::take(&mut st.query);
             let tratou = st.ime.trata(h, m, l, &mut q, &mut mudou);
@@ -3160,14 +3282,13 @@ pub fn warm() {
     if usa_spotlight() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
         return;
     }
-    let r = unsafe {
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
-        mi.rcMonitor
-    };
+    let r = ui::cursor_monitor_rect();
     comp_backdrop(r.right - r.left, r.bottom - r.top);
 }
 pub fn toggle() {
+    if crate::liquid::system1() {
+        return; // System 1: o Mac de 1984 não tinha este painel (nada moderno no tema)
+    }
     let _m = crate::desempenho::Abrir::new("launchpad");
     let st = s();
     // Tahoe: o Launchpad virou "Apps", o Spotlight no modo Aplicativos (exceto com o estilo Clássico, launchpad_estilo)
@@ -3180,11 +3301,7 @@ pub fn toggle() {
         close();
         return;
     }
-    let r = unsafe {
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
-        mi.rcMonitor
-    };
+    let r = ui::cursor_monitor_rect();
     unsafe {
         let _ = KillTimer(st.wnd, T_LP_CLOSE); // abrindo de novo no meio do fechar
     }

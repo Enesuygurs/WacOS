@@ -78,6 +78,7 @@ struct S {
     /// thread -> quando nasceu (o Windows reaproveita os números de thread)
     nasc: HashMap<u32, u64>,
     proc_ok: HashMap<u32, Permissao>,
+    ultima_limpeza_proc: Option<std::time::Instant>,
     extra: Vec<String>,
     cheio: bool,
     cheio32: bool,
@@ -318,6 +319,58 @@ fn class_of(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut c) };
     String::from_utf16_lossy(&c[..n.max(0) as usize])
 }
+
+// Uma lista de PIDs evita abrir cada processo na thread da interface. Um buffer
+// cheio pode estar truncado. Nesse caso nunca descarte decisões com base nele.
+fn limpar_permissoes(cache: &mut HashMap<u32, Permissao>) {
+    use comum::windows::Win32::System::ProcessStatus::EnumProcesses;
+    let mut pids = vec![0u32; 1024];
+    loop {
+        let mut usados = 0;
+        let bytes = std::mem::size_of_val(pids.as_slice()) as u32;
+        if unsafe { EnumProcesses(pids.as_mut_ptr(), bytes, &mut usados) }.is_err() || usados == 0 {
+            return;
+        }
+        if usados < bytes {
+            pids.truncate(usados as usize / std::mem::size_of::<u32>());
+            break;
+        }
+        if pids.len() >= 65536 {
+            return;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+    pids.sort_unstable();
+    // Se o Windows reusou um PID, allowed ainda confere a hora de criação.
+    cache.retain(|pid, _| pids.binary_search(pid).is_ok());
+    if cache.capacity() > 4 * cache.len().max(32) {
+        cache.shrink_to_fit();
+    }
+}
+
+pub fn recolher_processos() {
+    let st = s();
+    if st.proc_ok.is_empty() || st.ultima_limpeza_proc.is_some_and(|t| t.elapsed().as_secs() < 60) {
+        return;
+    }
+    st.ultima_limpeza_proc = Some(std::time::Instant::now());
+    limpar_permissoes(&mut st.proc_ok);
+}
+
+#[test]
+fn descarta_pids_encerrados_e_conserva_decisao_do_processo_vivo() {
+    let atual = unsafe { GetCurrentProcessId() };
+    let mut cache = HashMap::new();
+    cache.insert(atual, Permissao { nasc: 42, ok: false, ..Default::default() });
+    for i in 0..1024 {
+        cache.insert(u32::MAX - i * 4, Permissao::default());
+    }
+    limpar_permissoes(&mut cache);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache[&atual].nasc, 42);
+    assert!(!cache[&atual].ok);
+}
+
 /// pode pôr o gancho na janela h (processo pid)? O resultado fica guardado (pelo pid + hora de criação, para um jogo
 /// aberto depois com o mesmo número não herdar a permissão de outro programa)
 fn allowed(h: HWND, pid: u32, is32: &mut bool) -> Permissao {
@@ -659,8 +712,8 @@ fn copias_dir() -> String {
     }
     d
 }
-/// a carregadora (WacOSGancho.dll) entra no gancho com o nome fixo de bin\, sem cópia: ela é a do C++ (determinística,
-/// muda quase nunca) e só lê no mapa qual WacOSWindow usar, então o caminho no gancho é sempre o mesmo e não gasta
+/// a carregadora (WacOSGancho.dll) entra no gancho com o nome fixo de bin\, sem cópia: ela é a de rust-teste\gancho
+/// (determinística, muda quase nunca) e só lê no mapa qual WacOSWindow usar, então o caminho no gancho é sempre o mesmo e não gasta
 /// outro lugar da tabela de ganchos. Presa em algum programa, o WacOSSetup a renomeia para a pasta de antigos e copia a
 /// nova (copy_one), e os programas que já têm a velha continuam com ela, que lê o mesmo mapa.
 fn carregadora(file: &str) -> String {
@@ -947,6 +1000,7 @@ pub fn lista_mudou() {
 }
 pub fn foreground(h: HWND) {
     consider(h);
+    recolher_processos(); // também no WacOSTitleBars, que não tem o timer do Shell
 }
 pub fn manter_ao_reiniciar() {
     s().manter = true;
@@ -959,6 +1013,8 @@ fn soltar() {
         }
     }
     st.hooks32.clear();
+    st.proc_ok.clear();
+    st.ultima_limpeza_proc = None;
     if let Some(host) = host32() {
         unsafe {
             let _ = PostMessageW(host, HOST_QUIT, WPARAM(0), LPARAM(0));

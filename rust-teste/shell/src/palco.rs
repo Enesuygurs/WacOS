@@ -1483,34 +1483,88 @@ fn clear_thumbs() {
         }
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripZTarget {
+    AlreadyPlaced,
+    After(isize),
+    TopOfNormal,
+    Bottom,
+}
+
+/// Dada a pilha Z de topo para baixo `(hwnd, is_strip, is_sequoia_mesa, is_explorer_desk, visible, covers_work)`,
+/// escolhe onde posicionar a faixa logo acima da janela da área de trabalho.
+fn pick_strip_z_target(wins: &[(isize, bool, bool, bool, bool, bool)]) -> StripZTarget {
+    let desk_idx = wins
+        .iter()
+        .position(|&(_, _, seq, _, vis, cov)| vis && seq && cov)
+        .or_else(|| wins.iter().position(|&(_, _, _, exp, vis, cov)| vis && exp && cov))
+        .or_else(|| wins.iter().position(|&(_, _, seq, exp, _, _)| seq || exp));
+    let Some(di) = desk_idx else {
+        return StripZTarget::Bottom;
+    };
+    if di > 0 && wins[di - 1].1 {
+        return StripZTarget::AlreadyPlaced;
+    }
+    if let Some(prev) = (0..di).rev().find(|&i| !wins[i].1) {
+        StripZTarget::After(wins[prev].0)
+    } else {
+        StripZTarget::TopOfNormal
+    }
+}
+
+fn classic_strip_hidden(show_recent: bool, zone_covered: bool, raised: bool, dragging: bool) -> bool {
+    (!show_recent || zone_covered) && !raised && !dragging
+}
+
 /// logo acima da mesa: abaixo de todas as janelas dos apps (esquerda ou direita conforme Dock)
 fn place_strip() {
     let st = s();
     let wa = area_principal();
     let w_ = (STRIP_W * sc()).round() as i32;
     let x_pos = if strip_on_right() { wa.right - w_ } else { wa.left };
+    let wa_w = (wa.right - wa.left).max(1) as i64;
+    let wa_h = (wa.bottom - wa.top).max(1) as i64;
     unsafe {
-        let mut desk = HWND::default();
+        let mut wins: Vec<(isize, bool, bool, bool, bool, bool)> = Vec::new();
         let mut x = GetWindow(GetDesktopWindow(), GW_CHILD).unwrap_or_default();
         while !x.0.is_null() {
-            if mesa::is_desk_window(x) {
-                desk = x;
-            }
+            let is_strip = x == st.strip;
+            let cls = if is_strip { String::new() } else { shell::class_name(x) };
+            let is_seq = cls == "SequoiaMesa";
+            let is_exp = cls == "Progman" || cls == "WorkerW";
+            let (vis, cov) = if is_seq || is_exp {
+                let v = IsWindowVisible(x).as_bool();
+                let mut xr = RECT::default();
+                let c = GetWindowRect(x, &mut xr).is_ok()
+                    && intersect(&xr, &wa).is_some_and(|ir| {
+                        (ir.right - ir.left) as i64 * 2 >= wa_w && (ir.bottom - ir.top) as i64 * 2 >= wa_h
+                    });
+                (v, c)
+            } else {
+                (false, false)
+            };
+            wins.push((hk(x), is_strip, is_seq, is_exp, vis, cov));
             x = GetWindow(x, GW_HWNDNEXT).unwrap_or_default();
-        }
-        let mut after = if desk.0.is_null() { HWND_BOTTOM } else { GetWindow(desk, GW_HWNDPREV).unwrap_or_default() };
-        if after == st.strip {
-            after = HWND::default();
         }
         let mut cur = RECT::default();
         let _ = GetWindowRect(st.strip, &mut cur);
         let mesmo_ret = cur.left == x_pos && cur.top == wa.top && cur.right - cur.left == w_ && cur.bottom - cur.top == wa.bottom - wa.top;
-        let ordem_ok = after.0.is_null() || GetWindow(st.strip, GW_HWNDPREV).unwrap_or_default() == after;
-        if mesmo_ret && ordem_ok && IsWindowVisible(st.strip).as_bool() {
+        let is_topmost = (GetWindowLongW(st.strip, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+        let target = pick_strip_z_target(&wins);
+        if mesmo_ret && !is_topmost && target == StripZTarget::AlreadyPlaced && IsWindowVisible(st.strip).as_bool() {
             return;
         }
-        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | if after.0.is_null() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
-        let _ = SetWindowPos(st.strip, if after.0.is_null() { HWND_BOTTOM } else { after }, x_pos, wa.top, w_, wa.bottom - wa.top, flags);
+        if is_topmost {
+            let _ = SetWindowPos(st.strip, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        let after = match target {
+            StripZTarget::AlreadyPlaced => None,
+            StripZTarget::After(h) => Some(hw(h)),
+            StripZTarget::TopOfNormal => Some(HWND_TOP),
+            StripZTarget::Bottom => Some(HWND_BOTTOM),
+        };
+        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | if after.is_none() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
+        let _ = SetWindowPos(st.strip, after.unwrap_or_default(), x_pos, wa.top, w_, wa.bottom - wa.top, flags);
     }
 }
 
@@ -1540,6 +1594,18 @@ fn pinta_classic() {
         let _ = GetWindowRect(st.strip, &mut wr);
     }
     let (wpx, hpx) = (wr.right - wr.left, wr.bottom - wr.top);
+    if classic_strip_hidden(show_recent_apps(), strip_zone_covered(), st.raised, st.dragging) {
+        clear_thumbs();
+        if st.animando {
+            st.animando = false;
+            ui::frame_clock(st.strip, WM_PALCO_FRAME, false);
+        }
+        if let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) {
+            unsafe { dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0))) };
+            ui::gpu_end(&mut st.s);
+        }
+        return;
+    }
     let agora_ms = anim::now();
     let reduz = anim::reduce_motion();
     let mut mov: HashMap<isize, (f32, f32, f64, bool)> = HashMap::new();
@@ -1882,22 +1948,32 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                             st.raised = true;
                             if !gpu_mode() {
                                 st.sobe_t0 = anim::now();
+                                st.slide.snap(1.0);
                                 pinta();
+                            } else {
+                                st.slide.set_target(1.0);
+                                ensure_strip_clock();
                             }
                             let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                            st.slide.set_target(1.0);
-                            ensure_strip_clock();
                         } else if st.raised && !dentro && btn_up {
-                            st.slide.set_target(0.0);
-                            ensure_strip_clock();
                             if !gpu_mode() || anim::reduce_motion() {
                                 st.raised = false;
+                                st.slide.snap(0.0);
                                 let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                                 place_strip();
+                                pinta();
+                            } else {
+                                st.slide.set_target(0.0);
+                                ensure_strip_clock();
                             }
                         } else if !st.raised {
-                            st.slide.set_target(0.0);
-                            ensure_strip_clock();
+                            if gpu_mode() {
+                                st.slide.set_target(0.0);
+                                ensure_strip_clock();
+                            } else if st.slide.value > 0.01 {
+                                st.slide.snap(0.0);
+                                pinta();
+                            }
                         }
                     } else {
                         if st.raised && !dentro && btn_up {
@@ -1905,9 +1981,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                             let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                             place_strip();
                         }
-                        if (st.slide.target - 1.0).abs() > 0.01 {
-                            st.slide.set_target(1.0);
-                            ensure_strip_clock();
+                        if gpu_mode() {
+                            if (st.slide.target - 1.0).abs() > 0.01 {
+                                st.slide.set_target(1.0);
+                                ensure_strip_clock();
+                            }
+                        } else if st.slide.value < 0.99 {
+                            st.slide.snap(1.0);
+                            pinta();
                         }
                     }
                 }
@@ -2205,8 +2286,12 @@ pub fn sync() {
         }
         if rec != st.last_recentes {
             st.last_recentes = rec;
-            st.slide.set_target(if rec { 1.0 } else { 0.0 });
-            ensure_strip_clock();
+            if gpu_mode() {
+                st.slide.set_target(if rec { 1.0 } else { 0.0 });
+                ensure_strip_clock();
+            } else {
+                st.slide.snap(if rec { 1.0 } else { 0.0 });
+            }
         }
         if vis != st.last_visual {
             st.last_visual = vis;
@@ -2306,5 +2391,65 @@ mod palco_tests {
         assert!(parse_gpu_mode("macos"));
         assert_eq!(classic_slide_dir(false), 1.0);
         assert_eq!(classic_slide_dir(true), -1.0);
+    }
+
+    #[test]
+    fn strip_z_order_places_above_sequoia_mesa_and_skips_workerw_helpers() {
+        // [App1, App2, SequoiaMesa(vis,cov), WorkerW(vis,cov), Progman(vis,cov)] -> must place After(App2), NOT behind SequoiaMesa
+        let wins = vec![
+            (1, false, false, false, true, true),
+            (2, false, false, false, true, true),
+            (3, false, true, false, true, true),
+            (4, false, false, true, true, true),
+            (5, false, false, true, true, true),
+        ];
+        assert_eq!(pick_strip_z_target(&wins), StripZTarget::After(2));
+
+        // Strip already right above SequoiaMesa -> AlreadyPlaced
+        let placed = vec![
+            (1, false, false, false, true, true),
+            (99, true, false, false, true, false),
+            (3, false, true, false, true, true),
+            (4, false, false, true, true, true),
+        ];
+        assert_eq!(pick_strip_z_target(&placed), StripZTarget::AlreadyPlaced);
+
+        // Hidden/tiny WorkerW helper above apps + real SequoiaMesa below apps -> still targets After(App)
+        let helper_worker = vec![
+            (10, false, false, true, false, false),
+            (11, false, false, true, true, false),
+            (1, false, false, false, true, true),
+            (3, false, true, false, true, true),
+        ];
+        assert_eq!(pick_strip_z_target(&helper_worker), StripZTarget::After(1));
+
+        // Explorer-only mode (no SequoiaMesa)
+        let explorer_only = vec![
+            (1, false, false, false, true, true),
+            (4, false, false, true, true, true),
+            (5, false, false, true, true, true),
+        ];
+        assert_eq!(pick_strip_z_target(&explorer_only), StripZTarget::After(1));
+
+        // No app windows above SequoiaMesa -> TopOfNormal
+        let no_apps = vec![
+            (99, true, false, false, true, false),
+            (2, false, false, false, false, false),
+        ];
+        let _ = no_apps;
+        let mesa_on_top = vec![
+            (3, false, true, false, true, true),
+            (99, true, false, false, true, false),
+        ];
+        assert_eq!(pick_strip_z_target(&mesa_on_top), StripZTarget::TopOfNormal);
+    }
+
+    #[test]
+    fn classic_strip_hidden_matrix() {
+        assert!(!classic_strip_hidden(true, false, false, false));
+        assert!(classic_strip_hidden(false, false, false, false));
+        assert!(classic_strip_hidden(true, true, false, false));
+        assert!(!classic_strip_hidden(false, true, true, false));
+        assert!(!classic_strip_hidden(false, false, false, true));
     }
 }

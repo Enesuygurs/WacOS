@@ -98,6 +98,8 @@ fn bar_extra() -> f32 {
 pub fn bar_pt() -> f32 {
     (if liquid::on() {
         30.0
+    } else if liquid::system1() {
+        20.0 // System 1: a barra de 20 pixels do Mac de 1984
     } else if liquid::leopard() {
         22.0
     } else {
@@ -730,8 +732,48 @@ fn taxa(bytes_s: f64) -> String {
 }
 /// o que a barra mostra do uso do sistema (bits: 1 CPU, 2 GPU, 4 memória, 8 disco, 16 rede)
 static USO_QUER: AtomicI32 = AtomicI32::new(0);
+// O relogio da barra pede o status a cada segundo. Nao deixe as teclas de volume encurtarem esse intervalo.
+fn usage_sample_due(last: &mut Option<(u32, i32)>, now: u32, mask: i32) -> bool {
+    if last.is_some_and(|(at, old_mask)| old_mask == mask && now.wrapping_sub(at) < 900) {
+        return false;
+    }
+    *last = Some((now, mask));
+    true
+}
+
+#[cfg(test)]
+mod usage_sample_tests {
+    use super::usage_sample_due;
+
+    #[test]
+    fn repeated_volume_refreshes_do_not_advance_the_sample() {
+        let mut last = None;
+        assert!(usage_sample_due(&mut last, 1_000, 19));
+        for now in (1_015..1_900).step_by(15) {
+            assert!(!usage_sample_due(&mut last, now, 19));
+        }
+        assert!(usage_sample_due(&mut last, 1_985, 19));
+    }
+
+    #[test]
+    fn configuration_changes_sample_immediately() {
+        let mut last = None;
+        assert!(usage_sample_due(&mut last, 0, 0));
+        assert!(usage_sample_due(&mut last, 1, 19));
+        assert!(!usage_sample_due(&mut last, 2, 19));
+    }
+
+    #[test]
+    fn timing_survives_tick_count_wraparound() {
+        let mut last = Some((u32::MAX - 499, 19));
+        assert!(!usage_sample_due(&mut last, 399, 19));
+        assert!(usage_sample_due(&mut last, 400, 19));
+    }
+}
+
 #[derive(Default)]
 struct Uso {
+    last_sample: Option<(u32, i32)>,
     ocioso0: u64,
     total0: u64,
     pdh: Option<(isize, isize)>,
@@ -745,6 +787,9 @@ struct Uso {
 fn ler_uso(st: &mut Status, u: &mut Uso) {
     let q = USO_QUER.load(Ordering::Relaxed);
     unsafe {
+        if !usage_sample_due(&mut u.last_sample, GetTickCount(), q) {
+            return;
+        }
         if q & 1 != 0 {
             // CPU: tempo ocupado entre duas leituras
             let (mut fi, mut fk, mut fu) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
@@ -1284,8 +1329,8 @@ unsafe fn draw_cc(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy
 }
 /// Ajustes > Transparência > "Mostrar fundo da barra de menus" (no Tahoe não tem fundo)
 fn bar_background() -> bool {
-    if backdrop::current().reduce || liquid::leopard() {
-        return true; // Leopard: a barra translúcida clara sempre tem fundo
+    if backdrop::current().reduce || liquid::leopard() || liquid::system1() {
+        return true; // Leopard: a barra translúcida clara sempre tem fundo; System 1: branco chapado
     }
     if embaixo() || backdrop::liquid() {
         return false;
@@ -1294,6 +1339,10 @@ fn bar_background() -> bool {
 }
 fn bar_glass(bar: HWND) {
     if bar.0.is_null() {
+        return;
+    }
+    if liquid::system1() {
+        ui::acrylic(bar, 0xFFFF_FFFF); // System 1: branco opaco, sem desfoque nenhum aparecendo
         return;
     }
     let leo_clear = liquid::leopard() && shell::setting("barra_translucida", "1") == "1";
@@ -1497,6 +1546,27 @@ unsafe fn gradient(rt: &ID2D1RenderTarget, stops: &[(f32, Cor)], a: Ponto, b: Po
     let sc = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
     rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: a, endPoint: b }, None, &sc).ok()
 }
+/// a largura máxima do nome do app em negrito (issue #651): cabe qualquer nome de app de verdade
+const NOME_APP_MAX_W: f32 = 280.0;
+/// o texto inteiro, ou cortado com "…" para caber em max_w
+fn cortar_largura(tf: &IDWriteTextFormat, t: &str, max_w: f32) -> String {
+    if ui::text_width(tf, t) <= max_w {
+        return t.to_string();
+    }
+    let cs: Vec<char> = t.chars().collect();
+    let com_reticencias = |n: usize| format!("{}…", cs[..n].iter().collect::<String>().trim_end());
+    // busca binária no número de letras que cabem com o "…"
+    let (mut lo, mut hi) = (0usize, cs.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if ui::text_width(tf, &com_reticencias(mid)) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    com_reticencias(lo)
+}
 unsafe fn txt(rt: &ID2D1RenderTarget, t: &str, tf: &IDWriteTextFormat, r: RectF, b: &ID2D1SolidColorBrush) {
     let w_ = w(t);
     // Sequoia: as maiúsculas de 6 a 15 numa barra de 24 (1 acima do centro), como no print do Mac
@@ -1545,7 +1615,8 @@ unsafe fn draw_battery(
         if !accent_outline {
             br.SetColor(&col(fg.r, fg.g, fg.b, 0.55));
         }
-        rt.FillRoundedRectangle(&rr(rf(body.right + 0.5, cy - 2.0, body.right + 3.0, cy + 2.0), 0.8, 0.8), br);
+        // a ponta tem 1,5 x 4 e fica 1 pt depois do contorno, como no print do Mac a 2x
+        rt.FillRoundedRectangle(&rr(rf(body.right + 1.5, cy - 2.0, body.right + 3.0, cy + 2.0), 0.75, 0.75), br);
     } else {
         rt.FillRoundedRectangle(&rr(rf(body.right + 1.4, cy - 2.3, body.right + 3.0, cy + 2.3), 0.8, 0.8), br);
     }
@@ -1760,7 +1831,9 @@ pub fn render() {
     let (rw, rh, sc) = bar_size(bar);
     let Some(rt) = ui::begin(&mut bs().s, rw as i32, rh as i32, sc) else { return };
     unsafe {
+        let aa = rt.GetTextAntialiasMode();
         render_on(&rt, bar, rw / sc, rh / sc, sc);
+        rt.SetTextAntialiasMode(aa); // o System 1 desenha o texto sem suavização
     }
     ui::end(&mut bs().s, false, POINT::default());
 }
@@ -1780,14 +1853,31 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     thread_local! {
         static TF_LEO: (IDWriteTextFormat, IDWriteTextFormat) = (ui::format_face("Lucida Sans Unicode", 14.0, DWRITE_FONT_WEIGHT_NORMAL), ui::format_face("Lucida Sans Unicode", 14.0, DWRITE_FONT_WEIGHT_BOLD));
     }
-    let (tf_n, tf_b) = if leo { TF_LEO.with(|t| (t.0.clone(), t.1.clone())) } else { (s().tf.clone().unwrap(), s().tf_bold.clone().unwrap()) };
-    if leo {
-        dark = false; // Leopard: a barra é sempre clara, com texto preto
+    // System 1: tudo em negrito (o nome do app e os menus iguais), sem suavização: 1 bit
+    let s1 = liquid::system1();
+    thread_local! {
+        static TF_S1: IDWriteTextFormat = ui::format_face(comum::tema::FONTE_SYSTEM1, 12.0, DWRITE_FONT_WEIGHT_BOLD);
+    }
+    let (tf_n, tf_b) = if s1 {
+        TF_S1.with(|t| (t.clone(), t.clone()))
+    } else if leo {
+        TF_LEO.with(|t| (t.0.clone(), t.1.clone()))
+    } else {
+        (s().tf.clone().unwrap(), s().tf_bold.clone().unwrap())
+    };
+    if leo || s1 {
+        dark = false; // Leopard: a barra é sempre clara, com texto preto (System 1 também)
+    }
+    if s1 {
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
     }
     // Menubar Image do macOS 26: branco 90 % no escuro, preto 85 % no claro
     let mut fgc = if dark { col(1.0, 1.0, 1.0, if liquid::on() { 0.90 } else { 0.92 }) } else { col(0.0, 0.0, 0.0, 0.85) };
     if liquid::on() && !bg_on0 {
         fgc = if dark { col(1.0, 1.0, 1.0, 0.96) } else { col(0.0, 0.0, 0.0, 0.90) };
+    }
+    if s1 {
+        fgc = col(0.0, 0.0, 0.0, 1.0);
     }
     *COR_TEXTO.get() = fgc;
     let liq = backdrop::liquid();
@@ -1799,9 +1889,12 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     if !bg_on || leo {
         veil.a = 0.0;
     }
+    if s1 {
+        veil = col(1.0, 1.0, 1.0, 1.0); // System 1: branco chapado
+    }
     let Ok(br) = rt.CreateSolidColorBrush(&veil, None) else { return };
     // na foto, o fundo da barra é o acrílico do DWM: uma faixa do papel de parede desfocado com a tinta
-    if ui::em_foto() && bg_on && !leo {
+    if ui::em_foto() && bg_on && !leo && !s1 {
         if let Ok(dc) = rt.cast::<ID2D1DeviceContext>() {
             crate::backdrop::foto_vidro(&dc, rf(0.0, 0.0, ww, hh), 0.0, if ui::dark() { col(0.08, 0.08, 0.08, 0.25) } else { col(0.96, 0.96, 0.96, 0.33) });
         }
@@ -1820,6 +1913,12 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         br.SetColor(&col(0.0, 0.0, 0.0, 0.62));
         rt.FillRectangle(&rf(0.0, hh - px, ww, hh), &br);
     }
+    if s1 {
+        // System 1: a linha preta de 1 pixel embaixo
+        let px = (1.0 / sc).max(1.0 / sc);
+        br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+        rt.FillRectangle(&rf(0.0, hh - px, ww, hh), &br);
+    }
     if liq && bg_on {
         // Liquid Glass: só um fio fraco embaixo, como no Tahoe
         br.SetColor(&col(1.0, 1.0, 1.0, if dark { 0.08 } else { 0.18 }));
@@ -1834,6 +1933,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     }
     let lit_now = std::cell::Cell::new(false);
     let highlight = |r: RectF| {
+        if s1 {
+            // System 1: o título aberto invertido (preto, texto branco), sem cantos, até a linha de baixo
+            lit_now.set(true);
+            br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+            rt.FillRectangle(&rf(r.left, 0.0, r.right, hh - 1.0 / sc), &br);
+            return;
+        }
         if leo {
             // Leopard: o destaque azul do Aqua de ponta a ponta na altura da barra
             lit_now.set(true);
@@ -1841,6 +1947,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 rt.FillRectangle(&rf(r.left, 0.0, r.right, hh - 1.0 / sc), &lb);
             }
             return;
+        }
+        if liquid::on() && comum::liquido::ligado() {
+            // "Animações líquidas": o item aberto é um botão de vidro do rust-glass (com o toque: incha, estica e acende)
+            let rad = (hh - 4.0) / 2.0;
+            if unsafe { comum::kit::vidro_liquido(rt, rf(r.left + 1.0, 2.0, r.right - 1.0, hh - 2.0), rad, dark, comum::liquido::Material::REGULAR, true) } {
+                return;
+            }
         }
         if liquid::on() {
             // Tahoe: o item aberto ganha uma cápsula de vidro clara
@@ -1851,9 +1964,10 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawRoundedRectangle(&comum::rr(rf(r.left + 1.5, 2.5, r.right - 1.5, hh - 2.5), rad - 0.5, rad - 0.5), &br, 0.8, None);
             return;
         }
-        // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 3
+        // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 4 (medido a 2x no menu da
+        // Bateria aberto)
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
-        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 3.0, 3.0), &br);
+        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 4.0, 4.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
         lit_now.set(false);
@@ -1897,6 +2011,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             let qy = cy - sq - gp / 2.0 + (i / 2) as f32 * (sq + gp);
             rt.FillRectangle(&rf(qx, qy, qx + sq, qy + sq), &br);
         }
+    } else if s1 {
+        // System 1: o logo do WacOS (quatro quadradinhos, desenho próprio) em preto chapado, nunca a maçã
+        draw_logo(rt, &br, x + logo_w / 2.0, hh / 2.0);
     } else if leo && !lit_now.get() {
         // Leopard: a maçã grafite brilhante do 10.5
         let ok = gradient(rt, &[(0.0, col(0.62, 0.62, 0.63, 1.0)), (0.45, col(0.36, 0.36, 0.37, 1.0)), (1.0, col(0.16, 0.16, 0.17, 1.0))], pt(0.0, hh / 2.0 - 7.5), pt(0.0, hh / 2.0 + 6.5)).map(|lb| simbolo::draw(rt, "apple.logo", maca, &lb.cast().unwrap())).unwrap_or(false);
@@ -1908,7 +2025,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         draw_logo(rt, &br, x + 17.0, hh / 2.0);
     }
     x += logo_w;
-    let app_name = s().app_name.clone();
+    // issue #651: o nome vem da descrição do .exe, que em alguns programas é uma frase inteira ("A free,
+    // creator-focused screen recorder with..."); sem limite ele passava por baixo dos ícones da direita
+    let app_name = cortar_largura(&tf_b, &s().app_name, NOME_APP_MAX_W);
     // Sequoia: 11 de cada lado do nome do app e dos menus (23 entre os títulos), o texto no meio do fundo; o nome
     // começa a 54,5 da borda, então o fundo dele começa 3,5 antes do fim do da maçã (só um aparece por vez)
     let menu_pad = if seq { 11.0 } else { 10.0 };
@@ -1955,17 +2074,31 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         }
     }
     {
+        // issue #331: a largura do relógio como se cada algarismo fosse o mais largo (a fonte é proporcional): com os
+        // segundos, o "1" e o "8" mudavam a largura a cada segundo e tudo à esquerda do relógio tremia
+        let reserva = |t: &str| {
+            let com = |d: char| -> String { t.chars().map(|c| if c.is_ascii_digit() { d } else { c }).collect() };
+            ui::text_width(&tf_n, t).max(ui::text_width(&tf_n, &com('0'))).max(ui::text_width(&tf_n, &com('8')))
+        };
         let mut t = clock_text();
-        let mut w_ = ui::text_width(&tf_n, &t) + 2.0 * padd;
+        let mut w_ = reserva(&t) + 2.0 * padd;
         if r - w_ - (18.0 + 2.0 * padd) < lim_d {
             // embaixo com pouco espaço: só a hora, para a Central de Controle caber
             t = shell::hora(&GetLocalTime(), false, true);
-            w_ = ui::text_width(&tf_n, &t) + 2.0 * padd;
+            w_ = reserva(&t) + 2.0 * padd;
         }
         add(rf(r - w_, 0.0, r, hh), Kind::Clock, 0);
         br.SetColor(&fg_or_lit());
-        txt(rt, &t, &tf_n, rf(r - w_ + padd, 0.0, r, hh), &br);
+        // alinhado à direita dentro da reserva (como no Mac): a sobra fica do lado de dentro
+        let tw = ui::text_width(&tf_n, &t);
+        txt(rt, &t, &tf_n, rf(r - padd - tw, 0.0, r, hh), &br);
         r -= w_;
+    }
+    // System 1: à direita só o relógio. Os símbolos modernos (rede, bateria, Central, bandeja...) são medidos como
+    // sempre, mas ficam fora do recorte e saem da lista de cliques logo abaixo, antes dos menus do app
+    let (s1_hits, s1_r) = (bs().hits.len(), r);
+    if s1 {
+        rt.PushAxisAlignedClip(&rf(r, 0.0, ww, hh), D2D1_ANTIALIAS_MODE_ALIASED);
     }
     // #342: a letra da música à esquerda do relógio (a linha que está tocando, cortada se for longa). Sem faixa ou sem
     // letra nada ocupa o lugar; barra_letra=0 tira
@@ -2238,7 +2371,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
                 // Sequoia: 12 de altura com o contorno (print do Mac)
                 let meia = if tema_seq() { 5.5 } else { 6.0 };
-                let body = rf(bx.left, hh / 2.0 - meia, bx.left + body_width, hh / 2.0 + meia);
+                // Sequoia: o contorno começa na borda da caixa (o traço de 1 pt passa 0,5 do corpo)
+                let x0 = bx.left + if tema_seq() && !inside { 0.5 } else { 0.0 };
+                let body = rf(x0, hh / 2.0 - meia, x0 + body_width, hh / 2.0 + meia);
                 draw_battery(rt, &br, body, fg_or_lit(), battery, inside);
                 if let Some(label) = label {
                     txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
@@ -2404,6 +2539,11 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             let (cx, cy) = ((bx.left + bx.right) / 2.0, hh / 2.0);
             draw_polyline(rt, &br, &[pt(cx + 2.0, cy - 5.0), pt(cx - 2.5, cy), pt(cx + 2.0, cy + 5.0)], 1.6, false, None);
         }
+    }
+    if s1 {
+        rt.PopAxisAlignedClip();
+        bs().hits.truncate(s1_hits);
+        r = s1_r; // os menus do app podem ir até o relógio
     }
     // menus do app (entre o nome e os ícones)
     for (i, t) in s().titles.clone().iter().enumerate() {
@@ -2618,7 +2758,7 @@ fn logo_menu() -> Vec<Item> {
         it(&tr("Desligar…"), 106),
         sep(),
         it(&tr("Bloquear Tela"), 107).shortcut("Win+L"),
-        it(&format!("{}{}…", tr("Encerrar Sessão de "), from_w(&user)), 108),
+        it(&format!("{}{}{}", tr("Encerrar Sessão de "), from_w(&user), if idioma::current() == idioma::ZHTW { "⋯" } else { "…" }), 108), // zh-TW: 登出 - User⋯
         sep(),
         // reinicia só o WacOS (barra, Dock, mesa, vidro), não o PC: o mesmo "ShellReiniciar" do Ajustes e da atualização
         it(&tr("Reiniciar o WacOS"), 111),
@@ -2856,8 +2996,10 @@ fn render_principal() {
 /// a largura do ícone da bateria no estilo escolhido (o mesmo no desenho e no vão do arrasto)
 fn largura_bateria(tf: &IDWriteTextFormat) -> f32 {
     let estilo = EstiloBateria::ler(&shell::setting(BARRA_BATERIA_ESTILO, ""), liquid::golden());
-    // Sequoia: a ponta vai até 3 pt depois do corpo (draw_battery); a caixa fica justa, como os símbolos
-    let icon_width = (if estilo == EstiloBateria::Interno { 25.0 } else if (!liquid::on() && !liquid::leopard()) { 21.0 } else { 22.0 }) + if tema_seq() { 3.0 } else { 3.5 };
+    // Sequoia: o contorno passa 0,5 do corpo e a ponta vai até 3 pt depois dele (draw_battery): 24,5 de desenho e mais 0,5
+    // à direita, para o fundo do item aberto ficar a 10 e 10,5 do desenho, como no print do Mac a 2x
+    let icon_width = (if estilo == EstiloBateria::Interno { 25.0 } else if (!liquid::on() && !liquid::leopard()) { 21.0 } else { 22.0 })
+        + if tema_seq() && estilo != EstiloBateria::Interno { 4.0 } else if tema_seq() { 3.0 } else { 3.5 };
     if estilo == EstiloBateria::Separado {
         icon_width + 4.0 + ui::text_width(tf, &format!("{}%", s().st.battery.map_or(0, |battery| battery.percent))).ceil()
     } else {
@@ -3021,6 +3163,7 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = SetForegroundWindow(s().owner); // o menu fecha se a janela dona não estiver na frente
     }
     s().trocando = false; // a troca que abriu este menu terminou
+    ABRIU_MENU.store(true, Ordering::SeqCst);
     let id = ctxmenu::show_items(s().owner, p, items);
     s().closed_hit = hit;
     s().closed_hit_at = unsafe { GetTickCount() };
@@ -3043,6 +3186,10 @@ fn devolve_frente() {
         }
     }
 }
+/// o clique abriu um menu (show_at): quem devolve a frente ao app é o próprio menu ao fechar. Sem isso, passando de um
+/// título para outro, o clique que abriu o menu anterior chamava fim_da_troca depois que ele fechou para a troca e
+/// devolvia a frente ao app por ~40 ms antes do próximo menu: a janela do app piscava ativa/inativa a cada título
+static ABRIU_MENU: AtomicBool = AtomicBool::new(false);
 /// a troca de título não abriu menu nenhum (menu vazio, barra mudou): a dona não pode ficar na frente
 fn fim_da_troca() {
     if s().trocando {
@@ -3675,8 +3822,9 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     return LRESULT(0);
                 }
             }
+            ABRIU_MENU.store(false, Ordering::SeqCst);
             click(p, m == WM_RBUTTONUP);
-            if !LENDO_MENU.load(Ordering::SeqCst) {
+            if !LENDO_MENU.load(Ordering::SeqCst) && !ABRIU_MENU.swap(false, Ordering::SeqCst) {
                 fim_da_troca(); // lendo o menu do app, quem decide é a WM_BARMENU
             }
             s().cur = keep;
@@ -4004,6 +4152,23 @@ pub fn wifi_changed() {
     }
 }
 /// onde está o ícone de som (tela); None se não está na barra
+/// o item da barra sob o ponto `p` (px da tela), em px da tela: de onde um menu aberto por ela cresce
+pub fn item_sob(p: POINT) -> Option<RECT> {
+    if s().bar.0.is_null() || !unsafe { IsWindowVisible(cur()).as_bool() } {
+        return None;
+    }
+    let sc = ui::scale(cur());
+    let mut wr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(cur(), &mut wr);
+    }
+    if p.y < wr.top || p.y >= wr.bottom || p.x < wr.left || p.x >= wr.right {
+        return None;
+    }
+    let (x, y) = ((p.x - wr.left) as f32 / sc, (p.y - wr.top) as f32 / sc);
+    let h = bs().hits.iter().find(|h| x >= h.r.left && x < h.r.right && y >= h.r.top && y < h.r.bottom)?;
+    Some(RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top + (h.r.top * sc).round() as i32, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.top + (h.r.bottom * sc).round() as i32 })
+}
 pub fn sound_icon() -> Option<RECT> {
     if s().bar.0.is_null() || !unsafe { IsWindowVisible(cur()).as_bool() } {
         return None;

@@ -33,7 +33,8 @@ pub fn velocidade() -> f32 {
 /// opt-in (animacao_molas=1): Dock magnification and auto-hide follow an interruptible spring, and wheel scrolling in
 /// the Widgets gallery glides with momentum. Off: the original exponential ease, linear reveal and direct scrolling.
 pub fn springs_on() -> bool {
-    crate::shell::setting("animacao_molas", "0") == "1"
+    // "Animações líquidas" também liga as molas (o Dock ampliando e escondendo, a rolagem das Widgets)
+    crate::shell::setting("animacao_molas", "0") == "1" || comum::liquido::ligado()
 }
 
 /// ms, QueryPerformanceCounter
@@ -190,8 +191,62 @@ pub fn cc_out(ms: f64) -> Panel {
 pub fn de_onde_estava(saida: Panel, de: Panel) -> Panel {
     Panel { fade: saida.fade * de.fade, scale: saida.scale * de.scale, done: saida.done }
 }
+/// "Animações líquidas": o popup do rust-glass para os painéis (Central, Notificações, menus da barra). O painel
+/// cresce do ponto de onde saiu (o centro da escala de quem chama: o ícone da barra) do tamanho do ícone (~10 %) até o
+/// inteiro na mola do tamanho (0,40 s, 0,72: passa um pouco e volta), com a presença na mola 0,30 / 1,0; fecha nas
+/// molas 0,30 / 0,95 e 0,24 / 1,0
+fn liq_painel() -> bool {
+    comum::liquido::ligado() && !reduce_motion() && crate::liquid::on()
+}
+const LIQ_ORIGEM: f32 = 0.10;
+fn liq_in(ms: f64) -> Panel {
+    static FIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let fim = *FIM.get_or_init(|| spring_duration(0.40, 0.72).max(spring_duration(0.30, 1.0)));
+    let t = (ms / 1000.0) as f32;
+    let tam = spring(t, 0.40, 0.72);
+    let pres = spring(t, 0.30, 1.0);
+    Panel { fade: comum::liquido::popup_presence(pres), scale: LIQ_ORIGEM + (1.0 - LIQ_ORIGEM) * tam, done: t >= fim }
+}
+fn liq_out(ms: f64) -> Panel {
+    static FIM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let fim = *FIM.get_or_init(|| spring_duration(0.30, 0.95).min(0.6));
+    let t = (ms / 1000.0) as f32;
+    let tam = 1.0 - spring(t, 0.30, 0.95);
+    let pres = 1.0 - spring(t, 0.24, 1.0);
+    let fade = comum::liquido::popup_presence(pres);
+    Panel { fade, scale: LIQ_ORIGEM + (1.0 - LIQ_ORIGEM) * tam.max(0.0), done: t >= fim || fade < 0.004 }
+}
+/// a saída do rust-glass partindo de onde a entrada estava: a escala e a presença continuam do ponto em que estavam
+fn liq_de_onde(saida: Panel, de: Panel) -> Panel {
+    let k = |s: f32, d: f32| LIQ_ORIGEM + (d - LIQ_ORIGEM) * ((s - LIQ_ORIGEM) / (1.0 - LIQ_ORIGEM));
+    Panel { fade: saida.fade * de.fade, scale: k(saida.scale, de.scale), done: saida.done }
+}
+/// um painel da barra de menus abrindo (Bateria, Clima, Foco, o painel da IA): o popup do rust-glass com as
+/// "Animações líquidas", senão o panel_in de sempre
+pub fn painel_barra(ms: f64) -> Panel {
+    if liq_painel() {
+        liq_in(ms)
+    } else {
+        panel_in(ms)
+    }
+}
+/// o painel sem as animações líquidas (o Spotlight, que tem a própria entrada)
+pub fn painel_classico(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Panel {
+    if aberto {
+        return panel_in(agora - aberto_em);
+    }
+    let de = if fechado_em > aberto_em { panel_in(fechado_em - aberto_em) } else { Panel::default() };
+    de_onde_estava(panel_out(agora - fechado_em), de)
+}
 /// abrir e fechar de um painel com panel_in/panel_out, contínuo quando fecha durante a abertura
 pub fn painel(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Panel {
+    if liq_painel() {
+        if aberto {
+            return liq_in(agora - aberto_em);
+        }
+        let de = if fechado_em > aberto_em { liq_in(fechado_em - aberto_em) } else { Panel::default() };
+        return liq_de_onde(liq_out(agora - fechado_em), de);
+    }
     if aberto {
         return panel_in(agora - aberto_em);
     }
@@ -200,6 +255,9 @@ pub fn painel(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Pane
 }
 /// o mesmo com as curvas da Central do Tahoe
 pub fn painel_cc(aberto: bool, aberto_em: f64, fechado_em: f64, agora: f64) -> Panel {
+    if liq_painel() {
+        return painel(aberto, aberto_em, fechado_em, agora);
+    }
     if aberto {
         return cc_in(agora - aberto_em);
     }

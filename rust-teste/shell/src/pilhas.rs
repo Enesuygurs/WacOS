@@ -88,15 +88,51 @@ fn cache_get(k: &str, p: &str) -> Option<(ui::Img, String)> {
     c.as_ref()?.get(k).filter(|e| e.len == len && e.modi == modi && e.when.elapsed().as_secs() < 60)
         .map(|e| (copia(&e.img), e.app.clone()))
 }
-fn cache_put(k: String, p: &str, img: &ui::Img, app: &str) {
+fn cache_put(k: String, p: &str, img: &ui::Img, app: &str, generation: i32) {
     let (len, modi) = assinatura(p);
     let mut c = CACHE.lock().unwrap();
+    if generation != GEN.load(Ordering::Relaxed) {
+        return;
+    }
     let m = c.get_or_insert_with(Default::default);
     if m.len() > 300 {
         m.clear();
     }
     m.insert(k, Cache { len, modi, img: copia(img), app: app.into(), when: std::time::Instant::now() });
 }
+
+/// Drop closed stack previews on game entry. Keep the current Dock icons warm.
+pub(crate) fn release_hidden_thumbnails() {
+    if s().open {
+        return;
+    }
+    GEN.fetch_add(1, Ordering::Relaxed);
+    FILES.lock().unwrap().clear();
+    COUNT.store(0, Ordering::Relaxed);
+    CACHE.lock().unwrap().take();
+}
+
+#[cfg(test)]
+#[test]
+fn game_mode_only_releases_closed_stacks_and_rejects_late_thumbnails() {
+    let image = ui::Img { w: 1, h: 1, px: vec![255; 4] };
+    let generation = GEN.load(Ordering::Relaxed);
+    let path = "missing-test-thumbnail";
+    cache_put("preview".into(), path, &image, "", generation);
+    s().open = true;
+    release_hidden_thumbnails();
+    assert!(cache_get("preview", path).is_some());
+
+    s().open = false;
+    release_hidden_thumbnails();
+    assert!(cache_get("preview", path).is_none());
+    cache_put("late".into(), path, &image, "", generation);
+    assert!(cache_get("late", path).is_none());
+    cache_put("current".into(), path, &image, "", GEN.load(Ordering::Relaxed));
+    assert!(cache_get("current", path).is_some());
+    release_hidden_thumbnails();
+}
+
 #[derive(Default)]
 struct S {
     wnd: HWND,
@@ -261,6 +297,9 @@ fn hide_now() {
         let _ = KillTimer(st.wnd, TIMER_FORA);
         let _ = ShowWindow(st.wnd, SW_HIDE);
         let _ = ShowWindow(st.back, SW_HIDE);
+    }
+    if crate::jogo::vidro_pausado() {
+        release_hidden_thumbnails();
     }
 }
 /// a mola de abrir (crescendo a partir do ícone): só escala e opacidade, sem redesenhar
@@ -760,7 +799,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 let clicou = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
                 // o mesmo com o app que estava na frente antes do clique no Dock (clicar num app e logo na pasta
                 // Downloads): o Windows devolvia o foco a ele e a pilha abria e fechava sozinha
-                if st.open && !st.closing && !clicou && anim::now() - st.open_at < 700.0 {
+                if st.open && !st.closing && !clicou && anim::now() - st.open_at < GRACA_FOCO {
                     log!("pilha: o foco foi para outra janela ({}) logo depois de abrir; pegando de volta", if to.0.is_null() { String::new() } else { shell::class_name(to) });
                     let _ = PostMessageW(h, WM_PL_REFOCO, WPARAM(0), LPARAM(0));
                     return LRESULT(0);
@@ -1046,6 +1085,9 @@ fn load_files(files: &[String], px: i32, manter: bool) {
     }
     let job = move || {
         for (i, p) in falta.iter() {
+            if gen != GEN.load(Ordering::Relaxed) {
+                break;
+            }
             let (i, p) = (*i, p);
             let mut img = None;
             if apps_icons {
@@ -1058,6 +1100,11 @@ fn load_files(files: &[String], px: i32, manter: bool) {
                 }
             }
             let mut app = String::new();
+            if img.is_none() && !leo {
+                // issue #189: pastas da pilha com a pasta do tema, como na mesa (a do Windows tinha borda escura); a
+                // pasta com ícone próprio (desktop.ini) fica com ele. O Leopard tem a pasta azul logo abaixo
+                img = ui::mac_folder_image(p, px);
+            }
             if img.is_none() {
                 if let Some((icon, name)) = ui::file_image_info(p, px) {
                     app = name;
@@ -1072,7 +1119,7 @@ fn load_files(files: &[String], px: i32, manter: bool) {
                 }
             }
             let Some(img) = img else { continue };
-            cache_put(chave(p), p, &img, &app);
+            cache_put(chave(p), p, &img, &app, gen);
             {
                 let mut v = FILES.lock().unwrap();
                 if gen != GEN.load(Ordering::Relaxed) || i >= v.len() || v[i].path != *p {
@@ -1217,10 +1264,17 @@ fn fora_fecha() -> bool {
                 return true;
             }
         }
+        // issue #13: o Windows às vezes devolve o foco ao app de antes um pouco depois do clique no Dock (mais de
+        // 300 ms); sem clique novo, isso não é o usuário saindo da pilha: nos primeiros 1,5 s o WM_ACTIVATE pega de volta
+        if anim::now() - st.open_at < GRACA_FOCO {
+            return false;
+        }
         let fg = GetForegroundWindow();
         !fg.0.is_null() && fg.0 as isize != FRENTE_AO_ABRIR.load(Ordering::Relaxed) && !nossa(fg)
     }
 }
+/// quanto tempo depois de abrir uma troca de foco sem clique novo não fecha a pilha (issue #13)
+const GRACA_FOCO: f64 = 1500.0;
 fn pega_foco() {
     let st = s();
     unsafe {

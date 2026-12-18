@@ -9,6 +9,7 @@ use comum::windows::core::GUID;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Power::*;
 
+use comum::cf;
 use comum::tr;
 use crate::modelo::*;
 use crate::paginas::*;
@@ -67,7 +68,17 @@ fn acao(label: &str, set: &'static GUID, bateria: bool, opts: &[&str]) -> Row {
 const LIMIARES: [u32; 7] = [0, 10, 20, 30, 40, 50, 100];
 const HIB: [u32; 8] = [0, 30, 60, 120, 180, 360, 720, 1440];
 fn hib_labels() -> Vec<String> {
-    HIB.iter().map(|m| if *m == 0 { tr("Nunca") } else if *m < 60 { format!("{}{m} min", tr("Após ")) } else { format!("{}{} h", tr("Após "), m / 60) }).collect()
+    HIB.iter()
+        .map(|m| {
+            if *m == 0 {
+                tr("Nunca")
+            } else if *m < 60 {
+                cf!(tr("%ls%d minuto%ls"), tr("Após "), *m, if *m > 1 { "s" } else { "" })
+            } else {
+                cf!(tr("%ls%d hora%ls"), tr("Após "), *m / 60, if *m >= 120 { "s" } else { "" })
+            }
+        })
+        .collect()
 }
 fn hibernar(label: &str, bateria: bool) -> Row {
     popup_v(label, hib_labels(), move || {

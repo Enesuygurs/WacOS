@@ -472,28 +472,48 @@ fn run_rar<T>(
 }
 
 fn unrar_list(text: &str) -> Result<Vec<(String, Entry)>> {
-    let mut separator = false;
+    let mut columns = None;
     let mut items = Vec::new();
     for line in text.lines() {
         if line.starts_with("----------- ") {
-            if separator {
+            if columns.is_some() {
                 return Ok(items);
             }
-            separator = true;
+            // UnRAR versions use different widths for Size and Packed. Read
+            // the ruler so spaces that belong to a filename remain intact.
+            let mut fields = [(0usize, 0usize); 8];
+            let mut pos = 0;
+            let bytes = line.as_bytes();
+            for field in &mut fields {
+                while bytes.get(pos) == Some(&b' ') {
+                    pos += 1;
+                }
+                let start = pos;
+                while bytes.get(pos) == Some(&b'-') {
+                    pos += 1;
+                }
+                if pos == start {
+                    return Err(invalid().into());
+                }
+                *field = (start, pos);
+            }
+            if !line[pos..].trim().is_empty() {
+                return Err(invalid().into());
+            }
+            columns = Some(fields);
             continue;
         }
-        if !separator {
+        let Some(fields) = columns else {
             continue;
-        }
-        // UnRAR's technical table uses fixed columns independently of the UI language.
+        };
         let row: Vec<_> = line.chars().collect();
         let col = |start, end| {
             row.get(start..end)
                 .map(|s| s.iter().collect::<String>().trim().to_owned())
         };
         let attrs = col(1, 11).ok_or_else(invalid)?;
-        let name: String = row.get(66..).ok_or_else(invalid)?.iter().collect();
-        let size = col(12, 21)
+        let name: String = row.get(fields[7].0..).ok_or_else(invalid)?.iter().collect();
+        let size = col(fields[1].0, fields[1].1)
             .and_then(|v| v.parse().ok())
             .ok_or_else(invalid)?;
         if attrs.starts_with('l') {
@@ -503,9 +523,9 @@ fn unrar_list(text: &str) -> Result<Vec<(String, Entry)>> {
             path: safe_name(&name)?,
             directory: attrs.contains('D') || attrs.starts_with('d'),
             size: Some(size),
-            packed: col(23, 31).and_then(|v| v.parse().ok()),
-            modified: col(38, 48).unwrap_or_default(),
-            modified_time: col(38, 54).and_then(|value| parse_rar_time(&value)),
+            packed: col(fields[2].0, fields[2].1).and_then(|v| v.parse().ok()),
+            modified: col(fields[4].0, fields[4].1).unwrap_or_default(),
+            modified_time: col(fields[4].0, fields[5].1).and_then(|value| parse_rar_time(&value)),
             encrypted: line.starts_with('*'),
         };
         items.push((name, entry));
@@ -1253,6 +1273,30 @@ pub fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrar_table_preserves_names_across_column_widths() -> Result<()> {
+        for (ruler, row) in [
+            ("----------- --------- --------- ----- ---------- -----  --------  ----",
+             "*   ..A....        21        32 152%  2026-12-17 11:59  792422E2  "),
+            ("----------- ---------- ---------- ----- ---------- -----  --------  ----",
+             "*   ..A....         21         32 152%  2026-12-17 11:59  792422E2  "),
+        ] {
+            for name in ["hello.txt", "Документы и фото.txt", " leading space.txt"] {
+                let listing = format!("header\r\n{ruler}\r\n{row}{name}\r\n{ruler}\r\n");
+                let entries = unrar_list(&listing)?;
+                assert_eq!(entries.len(), 1);
+                let (raw, file) = &entries[0];
+                assert_eq!(raw, name);
+                assert_eq!(file.path, name);
+                assert_eq!((file.size, file.packed), (Some(21), Some(32)));
+                assert_eq!(file.modified, "2026-12-17");
+                assert!(file.encrypted && file.modified_time.is_some());
+            }
+        }
+        assert!(unrar_list("----------- ---------\n").is_err());
+        Ok(())
+    }
 
     #[test]
     fn round_trip_and_extract_selected() -> Result<()> {

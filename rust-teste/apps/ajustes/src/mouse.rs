@@ -314,15 +314,11 @@ pub fn page() -> Page {
                 "",
             ),
             g0(vec![
-                link(
-                    "Avançado…",
-                    || push_page("Mouse avançado", advanced),
+                link_subpagina("Avançado…", "Mouse avançado", advanced,
                     0,
                     C_GRAY,
                 ),
-                link(
-                    "Dispositivos conectados",
-                    || push_page("Hardware do mouse", hardware),
+                link_subpagina("Dispositivos conectados", "Hardware do mouse", hardware,
                     0,
                     C_GRAY,
                 ),
@@ -631,6 +627,9 @@ fn scroll_direction() -> Row {
 }
 
 fn hardware() -> Page {
+    if crate::indexando_busca() {
+        return Page::default();
+    }
     let mut groups = Vec::new();
     if let Some(devices) = Devices::present() {
         for device in devices.entries() {

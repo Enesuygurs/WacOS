@@ -57,6 +57,7 @@ fn run(c: usize) {
             }
         },
         "mesa" => mesa::win_key('D' as u16),
+        "estante" => crate::prateleira::alterna(),
         "launchpad" => launchpad::toggle(),
         "notificacoes" => notificacoes::toggle(),
         "central" => central::toggle(),

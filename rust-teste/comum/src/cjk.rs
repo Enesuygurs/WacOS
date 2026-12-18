@@ -111,12 +111,18 @@ pub fn format_ltr(f: &IDWriteFactory, family: &str, weight: DWRITE_FONT_WEIGHT, 
     format_dir(f, family, weight, style, size, locale, false)
 }
 fn format_dir(f: &IDWriteFactory, family: &str, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, size: f32, locale: &str, rtl: bool) -> Option<IDWriteTextFormat> {
+    // System 1: a ChicagoFLF vem da coleção própria (não está instalada); ela só tem o peso normal (que já é o traço
+    // grosso da fonte de 1984): o negrito sintético engrossava demais. Sem o arquivo, a reserva
+    let s1 = family == crate::tema::FONTE_SYSTEM1;
+    let colecao = if s1 { crate::tema::colecao_system1(f) } else { None };
+    let family = if s1 && colecao.is_none() { crate::tema::FONTE_SYSTEM1_RESERVA } else { family };
+    let weight = if s1 && colecao.is_some() { DWRITE_FONT_WEIGHT_NORMAL } else { weight };
     let fam = wz(family);
     // árabe: o locale do formato também, para a escolha de glifos e o fallback (a SF Pro não tem árabe: Segoe UI)
     let locale = if rtl && (locale.is_empty() || locale.eq_ignore_ascii_case("pt-br")) { crate::idioma::locale() } else { locale };
     let loc = wz(locale);
     unsafe {
-        let tf = f.CreateTextFormat(pc(&fam), None, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, pc(&loc)).ok()?;
+        let tf = f.CreateTextFormat(pc(&fam), colecao.as_ref(), weight, style, DWRITE_FONT_STRETCH_NORMAL, size, pc(&loc)).ok()?;
         apply(f, &tf);
         uniforme(&tf, family, weight, style, size);
         if rtl {

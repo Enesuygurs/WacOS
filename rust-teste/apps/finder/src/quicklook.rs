@@ -23,7 +23,10 @@ use crate::desenho::*;
 use crate::estado::*;
 use crate::media;
 use crate::pasta::*;
-use crate::vistas::child_items;
+use crate::vistas::child_item_count;
+
+#[path = "quicklook_rich.rs"]
+mod rich;
 
 const QL_ANIM_MS: f32 = 240.0;
 const QL_CLOSE_MS: f32 = 190.0;
@@ -38,7 +41,8 @@ pub fn ql_title_h() -> f32 {
 }
 pub fn is_text_file(e: &Entry) -> bool {
     const EXTS: [&str; 37] = ["txt", "md", "log", "json", "xml", "csv", "ini", "cfg", "yaml", "yml", "cpp", "c", "h", "hpp", "cs", "py", "js", "ts", "tsx", "jsx", "html", "htm", "css", "cmd", "bat", "ps1", "sh", "toml", "rs", "go", "java", "kt", "lua", "sql", "gitignore", "reg", "srt"];
-    EXTS.contains(&ext_of(e).as_str())
+    let ext = ext_of(e);
+    EXTS.contains(&ext.as_str()) || rich::is_rich_text_ext(&ext) || rich::is_zip_ext(&ext) || rich::is_hex_preview_ext(&ext)
 }
 /// Primeiro 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows).
 // issue #117: a leitura rodava dentro do desenho (caminho do WM_PAINT): 1 MB de leitura + decodificação na thread da
@@ -91,6 +95,9 @@ pub unsafe fn ql_text_chegou(l: LPARAM) {
 }
 /// Primeiros 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows), em linhas
 fn ler_texto(path: &str) -> Vec<String> {
+    if let Some(lines) = rich::format_for_path(path, None) {
+        return lines;
+    }
     let mut out = Vec::new();
     let Ok(mut b) = std::fs::read(path) else { return out };
     b.truncate(1024 * 1024);
@@ -105,6 +112,9 @@ fn ler_texto(path: &str) -> Vec<String> {
             Err(_) => b[off..].iter().map(|&c| c as char).collect(), // a página de código do Windows (Latin-1 aproximado)
         }
     };
+    if let Some(lines) = rich::format_for_path(path, Some(&text)) {
+        return lines;
+    }
     for l in text.split('\n') {
         if out.len() >= 20000 {
             break;
@@ -184,9 +194,8 @@ pub fn ql_image(e: &Entry) -> Option<ID2D1Bitmap> {
     }
     // versão grande só para o Quick Look (~1600 px), pedida na primeira vez; a de 512 px aparece enquanto ela carrega
     let ql = format!("{}|Q", e.key());
-    if !s().requested.contains(&ql) {
-        s().requested.insert(ql.clone());
-        crate::request_thumb(&e.path, &ql, (1600.0 * s().scale).round() as i32);
+    if !s().images.contains_key(&ql) && !s().kinds.contains_key(&ql) {
+        crate::request_thumb(&e.path, &ql, (1600.0 * s().scale).round() as i32, true);
     }
     for key in [ql, format!("{}|G", e.key()), e.key()] {
         if s().kinds.contains_key(&key) { continue; }
@@ -565,8 +574,11 @@ unsafe fn draw_quick_look_leopard(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBru
         let mut info = if audio { s().ql_media_artist.clone() } else { kind_name(e) };
         if !audio {
             if e.dir {
-                let n = child_items(&e.path).len();
-                info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+                if let Some(n) = child_item_count(&e.path) {
+                    info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+                } else {
+                    info += " · …";
+                }
             } else {
                 info += &format!(" · {}", size_text(e));
             }
@@ -779,8 +791,11 @@ pub unsafe fn draw_quick_look(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1So
         text(rt, &e.label, &pn, rf(body.left + 20.0, y, body.right - 20.0, y + 40.0), &bb);
         let mut info = kind_name(&e);
         if e.dir {
-            let n = child_items(&e.path).len();
-            info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+            if let Some(n) = child_item_count(&e.path) {
+                info += &format!(" · {n}{}", tr(if n == 1 { " item" } else { " itens" }));
+            } else {
+                info += " · …";
+            }
         } else {
             info += &format!(" · {}", size_text(&e));
         }

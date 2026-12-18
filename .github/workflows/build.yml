@@ -1,6 +1,7 @@
-# On every commit to main: checks that WacOS builds (build.cmd plus the 32/64-bit title bar DLLs).
-# Releases are published from the author's PC with tools\publicar.ps1: the full package carries the SF fonts,
-# macOS sounds and cursor, which are not in this repository.
+# On every commit to main: checks that WacOS builds (the Rust workspace in rust-teste, the 64-bit and 32-bit
+# WacOSWindow/DialogoMac DLLs and the WacOSGancho hook loader, as rust-teste\build-rust.ps1 builds them).
+# Releases are built on the author's PC with rust-teste\build-rust.ps1 -Unica -Zip: the full package carries the SF
+# fonts, macOS sounds and cursor, which are not in this repository.
 name: build
 
 on:
@@ -11,11 +12,25 @@ on:
 jobs:
   build:
     runs-on: windows-2022
+    env:
+      WACOS_EDICAO_UNICA: '1'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: rust-teste
     steps:
       - uses: actions/checkout@v4
 
+      - name: Rust targets
+        run: rustup target add i686-pc-windows-msvc
+
       - name: Build
-        shell: cmd
         run: |
-          call build.cmd || exit /b 1
-          call build.cmd janelas || exit /b 1
+          cargo build --release --workspace
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --profile dll -p wacos-janelas -p wacos-dialogo
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --profile dll --target i686-pc-windows-msvc -p wacos-janelas -p wacos-dialogo
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --target i686-pc-windows-msvc -p wacos-gancho
+          if ($LASTEXITCODE) { exit 1 }

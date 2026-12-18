@@ -95,6 +95,14 @@ pub fn link(label: &str, click: impl Fn() + 'static, icon: u16, color: u32) -> R
 pub fn link_v(label: &str, click: impl Fn() + 'static, icon: u16, color: u32, v: impl Fn() -> String + 'static) -> Row {
     Row { value: Some(Rc::new(v)), ..link(label, click, icon, color) }
 }
+pub fn link_subpagina(label: &str, titulo: &str, f: fn() -> Page, icon: u16, color: u32) -> Row {
+    let titulo = titulo.to_owned();
+    let subpagina = Subpagina { titulo: titulo.clone(), montar: f, abrir: None };
+    Row { subpagina: Some(subpagina), ..link(label, move || push_page(&titulo, f), icon, color) }
+}
+pub fn link_subpagina_v(label: &str, titulo: &str, f: fn() -> Page, icon: u16, color: u32, v: impl Fn() -> String + 'static) -> Row {
+    Row { value: Some(Rc::new(v)), ..link_subpagina(label, titulo, f, icon, color) }
+}
 pub fn uri(label: &str, u: &str, icon: u16, color: u32) -> Row {
     let u = u.to_string();
     link(label, move || open_uri(&u), icon, color)
@@ -567,11 +575,21 @@ pub fn rede() -> Page {
 fn set_toggle(k: &'static str, def: &'static str) -> (impl Fn() -> bool, impl Fn(bool)) {
     (move || setting(k, def) != "0", move |v: bool| set_setting(k, if v { "1" } else { "0" }))
 }
+/// a porcentagem em que o Shell avisa (0 = nunca)
+fn nivel_bateria(label: &str, k: &'static str, niveis: [i32; 6]) -> Row {
+    let opts = niveis.iter().map(|n| if *n == 0 { "Nunca".to_string() } else { format!("{n}%") }).collect();
+    popup_v(label, opts, move || niveis.iter().position(|n| setting(k, "0") == n.to_string()).unwrap_or(0) as i32, move |i| set_setting(k, &niveis[(i.max(0) as usize).min(5)].to_string()))
+}
 pub fn energia() -> Page {
     let mut p = Page::default();
     if let Some((pct, charging)) = sys::has_battery() {
         p.groups.push(g0(vec![value_s("Nível da Bateria", &cf!(tr("%d%%%ls"), pct, if charging { tr(" (carregando)") } else { String::new() }))]));
         p.groups.push(g0(vec![crate::paginas2::estilo_bateria()]));
+        p.groups.push(g(vec![
+            nivel_bateria("Bateria fraca", "bateria_aviso1", [0, 50, 40, 30, 20, 10]),
+            nivel_bateria("Segundo aviso", "bateria_aviso2", [0, 25, 20, 15, 10, 5]),
+            nivel_bateria("Bateria carregada", "bateria_cheia", [0, 80, 85, 90, 95, 100]),
+        ], "Avisos de Bateria", "Uma notificação quando a bateria chega a cada nível."));
     }
     p.groups.push(g0(vec![popup("Modo de Energia", &["Economia de Energia", "Equilibrado", "Melhor Desempenho"], sys::power_mode, sys::set_power_mode)]));
     p.groups.push(g0(vec![
@@ -785,7 +803,7 @@ pub fn atualizacao() -> Page {
     let i = sys::about();
     let mut p = Page::default();
     let mut u = UPD.lock().unwrap().clone().unwrap_or_default();
-    if u.state == 0 {
+    if u.state == 0 && !crate::indexando_busca() {
         if crate::modo_foto() {
             u = Upd { state: 2, atual: "build-32".into(), novo: "build-32".into(), data: "23/11/2026".into(), ..Default::default() }; // a foto não sai para a rede
         } else {
@@ -818,7 +836,9 @@ pub fn atualizacao() -> Page {
                 return;
             }
             if std::path::Path::new(&setup).exists() {
-                shell_open(&setup, Some("--atualizar"));
+                if !shell_open(&setup, Some("--atualizar")) {
+                    app2d::message_box(&tr("Não foi possível abrir o instalador do WacOS."), "WacOS", MB_OK | MB_ICONERROR);
+                }
                 return;
             }
             let mut c = wz(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"", upd_script()));
@@ -834,12 +854,14 @@ pub fn atualizacao() -> Page {
     } else if u.state == 2 && u.erro.is_empty() {
         rows.push(note(&tr("O WacOS está atualizado.")));
     }
-    rows.push(button("Confere de novo no GitLab.", "Procurar Atualizações", || {
-        if let Some(u) = UPD.lock().unwrap().as_mut() {
-            u.state = 0;
+    let mut check = button("Consultar as fontes de atualização do WacOS", "Procurar Atualizações", || {
+        if !crate::modo_foto() {
+            upd_check();
+            rebuild();
         }
-        rebuild();
-    }, ""));
+    }, "");
+    check.enabled = u.state != 1;
+    rows.push(check);
     p.groups.push(g(rows, "Atualização do WacOS", ""));
     let (a, b) = set_toggle("avisar_atualizacao", "1");
     let (a2, b2) = set_toggle("atualizacao_automatica", "0");
@@ -860,7 +882,7 @@ pub fn atualizacao() -> Page {
 pub fn inicio() -> Page {
     let mut p = Page::default();
     let mut gr = g(vec![], "Abrir ao Iniciar Sessão", "Estes itens abrem automaticamente quando você inicia a sessão.");
-    for s in sys::startup_items() {
+    for s in (!crate::indexando_busca()).then(sys::startup_items).into_iter().flatten() {
         let (n1, n2) = (s.name.clone(), s.name.clone());
         gr.rows.push(toggle(&s.name, move || sys::startup_items().iter().find(|x| x.name == n1).map(|x| x.enabled).unwrap_or(false), move |on| sys::set_startup_enabled(&n2, on), ""));
     }
@@ -912,6 +934,23 @@ fn shell_auto_start_cached() -> bool {
         });
     }
     AUTO_START.load(Ordering::SeqCst) == 1
+}
+/// a tarefa WacOS-Admin existe? Lido uma vez numa thread, como o AUTO_START (o schtasks não roda no desenho)
+static ADMIN_TASK: AtomicI32 = AtomicI32::new(-1); // -1 não lido, -2 lendo, 0/1
+fn admin_task_cached() -> bool {
+    if crate::modo_foto() {
+        return false;
+    }
+    if ADMIN_TASK.compare_exchange(-1, -2, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        std::thread::spawn(|| {
+            let tem = run_hidden("schtasks.exe /Query /TN WacOS-Admin", 5000) == 0;
+            ADMIN_TASK.store(tem as i32, Ordering::SeqCst);
+            if tem {
+                rebuild();
+            }
+        });
+    }
+    ADMIN_TASK.load(Ordering::SeqCst) == 1
 }
 fn set_shell_auto_start_async(on: bool) {
     AUTO_START.store(on as i32, Ordering::SeqCst);
@@ -1101,12 +1140,12 @@ fn general_page(personal: bool) -> Page {
         });
         p.groups.push(g0(vec![hero]));
     }
-    let about = link("Sobre", || push_page("Sobre", sobre), 0xE7F4, C_GRAY);
-    let update = link("Atualização de Software", || push_page("Atualização de Software", atualizacao), 0xE895, C_GRAY);
+    let about = link_subpagina("Sobre", "Sobre", sobre, 0xE7F4, C_GRAY);
+    let update = link_subpagina("Atualização de Software", "Atualização de Software", atualizacao, 0xE895, C_GRAY);
     let news = link("Novidades desta versão", abrir_novidades, 0xE734, C_ORANGE);
-    let storage = link("Armazenamento", crate::storage::open, 0xEDA2, C_GRAY);
-    let apps = link("Aplicativos", || push_page("Aplicativos", crate::w_apps::pagina), 0xE71D, C_BLUE);
-    let login = link("Itens de Início", || push_page("Itens de Início", inicio), 0xE8FD, C_GRAY);
+    let storage = crate::storage::linha();
+    let apps = link_subpagina("Aplicativos", "Aplicativos", crate::w_apps::pagina, 0xE71D, C_BLUE);
+    let login = link_subpagina("Itens de Início", "Itens de Início", inicio, 0xE8FD, C_GRAY);
     let mais = crate::w_mac::linhas_geral();
     let extra = if personal {
         p.groups.push(g0(vec![about, update]));
@@ -1120,6 +1159,24 @@ fn general_page(personal: bool) -> Page {
         p.groups.push(g0(vec![mais[1].clone(), login]));
         None
     };
+    p.groups.push(g0(vec![toggle(
+        &tr_pick("Buscar controles nos Ajustes", "Search individual settings"),
+        || setting("ajustes_busca_controles", "0") == "1",
+        |v| {
+            set_setting("ajustes_busca_controles", if v { "1" } else { "0" });
+            crate::update_side_visible();
+            crate::invalidate();
+        },
+        &tr_pick("Mostra o caminho até cada opção e destaca o controle ao abrir um resultado.",
+                 "Show the path to each setting and highlight the control when you open a result."),
+    )]));
+    // pedido de 18/12/2026 ("chega de ver qualquer coisa do Windows"): o Shell aplica e devolve os valores de antes
+    p.groups.push(g0(vec![toggle(
+        "Esconder as telas do Windows",
+        || setting("esconder_telas_windows", "1") == "1",
+        |v| set_setting("esconder_telas_windows", if v { "1" } else { "0" }),
+        "Tira a sugestão de janelas e a barra do encaixe, a Game Bar, o botão dos Widgets e o Copilot, faz o Print Screen abrir a Captura de Tela e troca o Mixer de Volume pelo menu Som. Desligado, tudo volta como estava antes.",
+    )]));
     // Idioma do WacOS (idioma=<código> no ajustes.txt): o Shell troca na hora; este app também; os outros ao abrir
     let langs: Vec<String> = idioma::MENU_ORDER.iter().map(|&l| idioma::INFO[l].native.to_string()).collect();
     let mut lang = popup_v("Idioma", langs, || {
@@ -1138,7 +1195,7 @@ fn general_page(personal: bool) -> Page {
     lang.icon = 0xE774;
     lang.icon_color = C_BLUE;
     p.groups.push(g(vec![lang, note("O Shell muda na hora. Os apps abertos (Finder, Notas, Terminal…) mudam ao serem reabertos.")], "Idioma do WacOS", ""));
-    p.groups.push(g0(vec![link("Idioma e Região", || push_page("Idioma e Região", crate::w_hora::idioma_regiao), 0xE774, C_BLUE), link("Data e Hora", || push_page("Data e Hora", crate::w_hora::data_hora), 0xE787, C_BLUE)]));
+    p.groups.push(g0(vec![link_subpagina("Idioma e Região", "Idioma e Região", crate::w_hora::idioma_regiao, 0xE774, C_BLUE), link_subpagina("Data e Hora", "Data e Hora", crate::w_hora::data_hora, 0xE787, C_BLUE)]));
     p.groups.push(g0(vec![mais[2].clone(), mais[3].clone(), uri("Histórico de Arquivos", "control.exe /name Microsoft.FileHistory", 0xE81C, C_GREEN), uri("Transferir ou Redefinir", "ms-settings:recovery", 0xE777, C_GRAY)]));
     p.groups.extend(extra);
     // Apps Padrão (GitHub #14): quais apps do WacOS ficam no lugar dos do Windows; desligado, o Windows abre o dele
@@ -1172,6 +1229,17 @@ fn general_page(personal: bool) -> Page {
     padrao.splice(apos..apos, abrir_com);
     p.groups.push(g(padrao, "Apps Padrão", ""));
     p.groups.push(g(vec![
+        toggle(
+            &tr_pick("Busca instantânea", "Instant Search"),
+            || setting(ajustes::FINDER_INSTANT_SEARCH, "0") == "1",
+            |on| set_setting(ajustes::FINDER_INSTANT_SEARCH, if on { "1" } else { "0" }),
+            &tr_pick(
+                "Usa o Everything quando disponível e adiciona filtros de busca. Vale na próxima busca do Finder.",
+                "Uses Everything when available and adds search filters. Applies to the next Finder search.",
+            ),
+        ),
+    ], "Finder", ""));
+    let mut wacos = vec![
         toggle("Abrir ao entrar no Windows", shell_auto_start_cached, set_shell_auto_start_async, ""),
         toggle("Manter o Finder pronto em segundo plano", || setting("finder_reserva", "1") == "1", |on| set_setting("finder_reserva", if on { "1" } else { "0" }), "Desative para liberar a memória da janela de reserva. As pastas podem demorar mais para abrir."),
         // pedido no Discord (04/12): cada pasta abre na visão em que foi deixada (o Finder lê na hora)
@@ -1200,7 +1268,15 @@ fn general_page(personal: bool) -> Page {
         button("Reiniciar o WacOS", "Reiniciar", shell_reiniciar, "Fecha e abre de novo a barra de menus, o Dock, a mesa e o vidro, sem sair do Windows. Os seus apps continuam abertos."),
         button("Alternar entre Windows e WacOS", "Alternar agora", alternar_desktop, "Fecha ou abre o Shell nesta sessão, sem alterar a inicialização."),
         button("Parar de usar o WacOS", "Desligar…", turn_shell_off, "Fecha o Shell e devolve a barra de tarefas e o Explorador do Windows"),
-    ], "WacOS", "Só o Dock e a barra de menus: a área de trabalho, as pastas, o Alt+Tab, a tecla Windows, a captura de tela e as barras de título ficam com o Windows."));
+    ];
+    // só com a tarefa WacOS-Admin instalada (sem ela o Shell não tem como se elevar), ou se já estava ligado (para
+    // poder desligar)
+    if setting("executar_admin", "0") == "1" || admin_task_cached() {
+        wacos.insert(1, toggle("Executar o Shell como administrador", || setting("executar_admin", "0") == "1", |on| {
+            set_setting("executar_admin", if on { "1" } else { "0" });
+        }, "Vale na próxima abertura. Atalhos em apps elevados precisam da tarefa WacOS-Admin. Com a opção desligada, abra o WacOS pelo Menu Iniciar normal."));
+    }
+    p.groups.push(g(wacos, "WacOS", "Só o Dock e a barra de menus: a área de trabalho, as pastas, o Alt+Tab, a tecla Windows, a captura de tela e as barras de título ficam com o Windows."));
     p.groups.push(crate::backup::group());
     let _ = set_shell_do_windows;
     p
@@ -1244,11 +1320,19 @@ pub fn acessibilidade() -> Page {
 }
 
 // ================= Aparência
-/// Tema: Golden Gate (liquid_glass=1 + golden_gate=1), Tahoe (liquid_glass=1), Sequoia, Leopard (leopard=1 sem o liquid_glass)
+/// Tema: Golden Gate (liquid_glass=1 + golden_gate=1), Tahoe (liquid_glass=1), Sequoia, Leopard (leopard=1 sem o
+/// liquid_glass), System 1 (system1=1 sem o liquid_glass: o Mac de 1984 em preto e branco; opcional, nada muda para quem
+/// não escolher)
 pub fn tema_row() -> Row {
-    popup("Tema", &["macOS Golden Gate", "macOS Tahoe", "macOS Sequoia", "Mac OS X Leopard"], || {
+    popup("Tema", &["macOS Golden Gate", "macOS Tahoe", "macOS Sequoia", "Mac OS X Leopard", "System 1"], || {
         if setting("liquid_glass", "0") != "1" {
-            return if setting("leopard", "0") == "1" { 3 } else { 2 };
+            return if setting("system1", "0") == "1" {
+                4
+            } else if setting("leopard", "0") == "1" {
+                3
+            } else {
+                2
+            };
         }
         if setting("golden_gate", "0") == "1" {
             0
@@ -1260,6 +1344,7 @@ pub fn tema_row() -> Row {
             set_setting("liquid_estilo", "nitido"); // o vidro do Golden Gate é o controle deslizante
         }
         set_setting("leopard", if i == 3 { "1" } else { "0" });
+        set_setting("system1", if i == 4 { "1" } else { "0" });
         set_setting("golden_gate", if i == 0 { "1" } else { "0" });
         set_setting("liquid_glass", if i == 0 || i == 1 { "1" } else { "0" });
         comum::tema::avisar(); // todos os apps abertos trocam junto
@@ -1379,6 +1464,10 @@ fn barras_rolagem_row() -> Row {
     })
 }
 pub fn aparencia() -> Page {
+    // System 1: só o que existe no tema (sem as miniaturas, cores e estilos de ícone do macOS moderno)
+    if setting("system1", "0") == "1" && setting("liquid_glass", "0") != "1" {
+        return aparencia_system1();
+    }
     // Mac OS X Leopard: o painel Aparência do 10.5 (pop-ups Aqua em vez das miniaturas do macOS moderno)
     if setting("leopard", "0") == "1" && setting("liquid_glass", "0") != "1" {
         return aparencia_leopard();
@@ -1705,15 +1794,43 @@ pub fn aparencia_golden() -> Page {
 
     // ---- Janelas (barras de rolagem), Transparência e Efeitos e o tema do WacOS
     p.groups.push(g(vec![barras_rolagem_row()], "Janelas", ""));
-    p.groups.push(g0(vec![link("Transparência e Efeitos", || push_page("Transparência e Efeitos", crate::paginas2::transparencia_efeitos), 0xE790, C_BLUE)]));
+    p.groups.push(g0(vec![link_subpagina("Transparência e Efeitos", "Transparência e Efeitos", crate::paginas2::transparencia_efeitos, 0xE790, C_BLUE)]));
     let mut tema = tema_row();
     tema.label = "Estilo do WacOS".into();
-    if setting("leopard", "0") == "1" && setting("liquid_glass", "0") != "1" {
+    if setting("system1", "0") == "1" && setting("liquid_glass", "0") != "1" {
+        // System 1: a mesa pontilhada é só desenho do Shell (o papel de parede do Windows não muda)
+        let pont = toggle("Mesa pontilhada", || setting("system1_pontilhado", "1") != "0", |v| {
+            set_setting("system1_pontilhado", if v { "1" } else { "0" });
+            rebuild();
+        }, "O cinza pontilhado do Macintosh de 1984 no lugar do papel de parede. Desligado, o seu papel de parede volta; ele nunca é trocado.");
+        let dock = toggle("Mostrar o Dock", || setting("system1_dock", "0") == "1", |v| {
+            set_setting("system1_dock", if v { "1" } else { "0" });
+            rebuild();
+        }, "O Mac de 1984 não tinha Dock: os discos ficam na mesa e o Finder abre por eles. Ligado, o Dock volta em preto e branco.");
+        p.groups.push(g0(vec![tema, pont, dock, note("System 1: preto e branco, sem vidro e sem animações.")]));
+    } else if setting("leopard", "0") == "1" && setting("liquid_glass", "0") != "1" {
         let aurora = button("Papel de parede do Leopard", "Usar o Aurora", usar_aurora, "Aurora, o papel de parede original do Mac OS X Leopard. Trocar de tema não muda o seu papel de parede.");
         p.groups.push(g0(vec![tema, aurora]));
     } else {
         p.groups.push(g0(vec![tema]));
     }
+    p
+}
+/// o painel "Aparência" no System 1: o tema, a mesa pontilhada, o Dock e as barras de rolagem
+pub fn aparencia_system1() -> Page {
+    let mut p = Page::default();
+    let mut tema = tema_row();
+    tema.label = "Estilo do WacOS".into();
+    let pont = toggle("Mesa pontilhada", || setting("system1_pontilhado", "1") != "0", |v| {
+        set_setting("system1_pontilhado", if v { "1" } else { "0" });
+        rebuild();
+    }, "O cinza pontilhado do Macintosh de 1984 no lugar do papel de parede. Desligado, o seu papel de parede volta; ele nunca é trocado.");
+    let dock = toggle("Mostrar o Dock", || setting("system1_dock", "0") == "1", |v| {
+        set_setting("system1_dock", if v { "1" } else { "0" });
+        rebuild();
+    }, "O Mac de 1984 não tinha Dock: os discos ficam na mesa e o Finder abre por eles. Ligado, o Dock volta em preto e branco.");
+    p.groups.push(g0(vec![tema, pont, dock, note("System 1: preto e branco, sem vidro e sem animações.")]));
+    p.groups.push(g0(vec![barras_rolagem_row()]));
     p
 }
 /// o painel "Aparência" das Preferências do Sistema do 10.5

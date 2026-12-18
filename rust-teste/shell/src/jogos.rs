@@ -39,12 +39,15 @@ pub fn barra_de_documentos(exe: &str) -> bool {
 /// motores de jogo (classe da janela principal)
 /// janelas com a barra desenhada pelo próprio app que não são Chromium e recebem os botões do Mac experimentais
 /// (barra_mac_propria): WinUI 3 (WhatsApp, Fotos, Paint),
-/// Bloco de Notas novo, Word, Excel, PowerPoint e Firefox/Zen com as abas na barra. O Outlook clássico fica fora (#322)
+/// Word, Excel, PowerPoint e Firefox/Zen com as abas na barra. O Outlook clássico fica fora (#322)
 pub fn classe_barra_propria(cls: &str) -> bool {
     // sem o ApplicationFrameWindow (UWP, 07/12/2026): os botões do Windows do quadro ficam por cima da faixa
     // sem o Windows Terminal (CASCADIA_HOSTING_WINDOW_CLASS, 07/12/2026, o usuário preferiu): fica com a barra e os botões
     // do Windows; as abas na barra brigavam com os semáforos e a ilha XAML não aceita cliques repassados
-    matches!(cls, "WinUIDesktopWin32WindowClass" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
+    // sem o Bloco de Notas novo (Notepad, 15/12/2026, Zeus Live no Discord, reproduzido pela equipe): as abas na barra
+    // brigavam com os semáforos do mesmo jeito e nenhum botão respondia (nem fechar, nem nova aba); o Bloco de Notas
+    // clássico tem barra do Windows de verdade e continua no caminho normal pelo WS_CAPTION
+    matches!(cls, "WinUIDesktopWin32WindowClass" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
 }
 /// Discord novo em Rust ("Phoenix"): a janela é do GPUI (a classe do editor Zed), com a mesma barra do Discord antigo
 /// (setas à esquerda, botões do Windows à direita). Só o Discord: os outros apps do GPUI não foram conferidos

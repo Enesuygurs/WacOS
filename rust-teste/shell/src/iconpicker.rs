@@ -1286,9 +1286,10 @@ pub fn show(name: &str, exe: &str) -> bool {
     p.gen = p.gen.wrapping_add(1);
     p.app_name = name.to_string();
     p.app_exe = exe.to_string();
-    shell::espera_ajustes();
-    p.online_enabled = icones_online::enabled();
-    let cur_url = icones_online::catalog_url();
+    // The shell's settings map already holds its own queued writes and the Settings app's
+    // changes, so this neither waits for the write queue nor reads ajustes.txt (S11).
+    p.online_enabled = shell::setting(icones_online::KEY_ONLINE, "0") == "1";
+    let cur_url = icones_online::catalog_url_from(&shell::setting(icones_online::KEY_CATALOG_URL, ""));
     if p.loaded_url != cur_url {
         p.catalog.clear();
         p.filtered.clear();

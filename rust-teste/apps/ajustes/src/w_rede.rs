@@ -207,7 +207,7 @@ pub fn proxies() -> Page {
 /// o grupo novo da página Rede
 pub fn grupo_rede() -> Group {
     g(vec![
-        link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
+        link_subpagina_v("Proxies", "Proxies", proxies, 0xE774, C_GRAY, || ligado(proxy_on())),
         wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
         wc::so_windows("Compartilhamento de Internet", "ms-settings:network-mobilehotspot", "Hotspot móvel"),
         wc::so_windows("Uso de Dados", "ms-settings:datausage", ""),
@@ -338,7 +338,7 @@ fn esquece_rede(g: GUID, nome: &str) -> bool {
 pub fn redes_conhecidas() -> Page {
     let mut p = Page::default();
     let mut gr = g0(vec![]);
-    if let Some((g, nomes)) = perfis() {
+    if let Some((g, nomes)) = (!crate::indexando_busca()).then(perfis).flatten() {
         let atual = crate::sistema::wifi_current();
         for n in nomes {
             let (n2, atual) = (n.clone(), atual.clone());
@@ -360,5 +360,5 @@ pub fn redes_conhecidas() -> Page {
     p
 }
 pub fn linha_redes_conhecidas() -> Row {
-    link_v("Redes Conhecidas", || crate::paginas::push_page("Redes Conhecidas", redes_conhecidas), 0xE701, C_BLUE, || perfis().map(|x| x.1.len().to_string()).unwrap_or_default())
+    link_subpagina_v("Redes Conhecidas", "Redes Conhecidas", redes_conhecidas, 0xE701, C_BLUE, || perfis().map(|x| x.1.len().to_string()).unwrap_or_default())
 }

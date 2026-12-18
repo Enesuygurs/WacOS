@@ -1,10 +1,10 @@
-# Confere os dicionários src/comum/idioma_<código>.inc contra idioma_en.inc (a lista de chaves de referência):
+# Confere os dicionários rust-teste/comum/idioma/base/idioma_<código>.inc contra idioma_en.inc (a lista de chaves de referência):
 # chaves que faltam (saem em inglês até alguém traduzir) e traduções cujo %d/%ls não bate com o inglês.
 #   python tools/idioma-conferir.py            -> resumo por idioma
 #   python tools/idioma-conferir.py fr         -> lista as chaves que faltam em francês
 import glob, os, re, sys
 
-RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'comum')
+RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'rust-teste', 'comum', 'idioma', 'base')
 PAR = re.compile(r'\{ L"(.*)", L"(.*)" \},?\s*$')
 FMT = re.compile(r'%[-+ #0]*\d*(?:\.\d+)?(ll|l|z|h|)([a-zA-Z%])')
 

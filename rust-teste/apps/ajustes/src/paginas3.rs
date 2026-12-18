@@ -19,6 +19,7 @@ use comum::windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
+use comum::atalhos_proprios as ap;
 
 use crate::modelo::*;
 use crate::paginas::*;
@@ -123,6 +124,22 @@ pub fn personalizar_dock() -> Page {
         flag("Física do Dock como no Mac", "dock_fisica", "0", "Ampliação mais suave e saltos que sempre terminam no chão."),
         // opt-in: mola interrompível na ampliação e no ocultar automático, rolagem com inércia na galeria de widgets
         flag("Animações com mola", "animacao_molas", "0", "A ampliação e o ocultar automático seguem uma mola que pode ser interrompida; a rolagem da galeria de widgets desliza com inércia."),
+        popup_v(
+            &tr_pick("Motor do efeito Gênio", "Genie animation engine"),
+            vec![
+                tr_pick("Compositor (padrão)", "Compositor (default)"),
+                tr_pick("GPU 4x MSAA + Sombra", "GPU 4x MSAA + Shadow"),
+                tr_pick("Clássico (DWM)", "Classic (DWM)"),
+            ],
+            || match setting("genio_motor", "composicao").as_str() {
+                "gpu" => 1,
+                "antigo" => 2,
+                _ => 0,
+            },
+            |i| set_setting("genio_motor", ["composicao", "gpu", "antigo"][i.clamp(0, 2) as usize]),
+        ),
+        flag("Pular como no Mac", "dock_pulo_mac", "0", "O app que pede atenção pula 60 segundos e depois 3 segundos a cada minuto, até você abri-lo."),
+        flag("Ampliação com a curva do Mac", "dock_curva_mac", "0", "Usa o alcance e a curva da ampliação do Dock do macOS 27."),
     ], "Itens e Animações", ""));
     let online_nota = tr_pick(
         "Desligado por padrão. Quando ligado, Alterar Ícone… busca o catálogo do GitHub sob demanda.",
@@ -367,6 +384,8 @@ pub fn mesa_dock() -> Page {
     let meio_fecha = flag("Fechar o app com o botão do meio", "dock_meio_fecha", "0", "Desligado, o botão do meio abre uma janela nova do app.");
     // issue #607: clicar no ícone do app que já está na frente oculta as janelas dele (ligado por padrão, como era)
     let clique_oculta = flag("Ocultar o app ao clicar no ícone dele", "dock_clique_oculta", "1", "Só vale para o app que já está na frente. Desligado, o clique não faz nada, como no Mac.");
+    // pedido: travar os ícones do Dock (desligado por padrão); ligado, nenhum ícone sai do lugar nem do Dock ao ser arrastado
+    let travar = flag("Travar os ícones do Dock", "dock_travar_icones", "0", "Ligado, os ícones não podem ser arrastados para mudar de lugar nem para fora do Dock.");
     // Discord (Mahdi): "Minimizar janelas usando" do Mac: o gênio ou a escala (a janela encolhe sem deformar)
     let mut min_efeito = popup("Minimizar janelas usando", &["Efeito gênio", "Efeito escala"], || if setting("minimizar_efeito", "genio") == "escala" { 1 } else { 0 }, |i| set_setting("minimizar_efeito", if i == 1 { "escala" } else { "genio" }));
     min_efeito.enabled = setting("genio", "1") == "1";
@@ -402,10 +421,12 @@ pub fn mesa_dock() -> Page {
     }, |i| set_setting("dock_previa_atraso", ["80", "250", "600"][i.min(2) as usize]));
     // issue #452: as janelas voltam para dentro ao soltar por cima da barra de menus ou do Dock (como no Mac)
     let limites = flag1("Manter as janelas entre a barra de menus e o Dock", "limitar_janelas", "1");
-    let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
+    // o Dock do Mac também faz isto com arquivos (issue #659)
+    let mola = flag("Trazer o app ao segurar um arquivo em cima", "dock_mola", "0", "As janelas do app aparecem, para soltar o arquivo numa delas.");
+    let pers = link_subpagina("Personalizar o Dock…", "Personalizar o Dock", personalizar_dock, 0, 0);
     let mut linhas = vec![dock];
     if dock_on {
-        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_jogos, titulo_duplo, min_icon, meio_fecha, clique_oculta, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
+        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_jogos, titulo_duplo, min_icon, meio_fecha, clique_oculta, travar, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, mola, pers]);
     }
     p.groups.push(g(linhas, "Dock", ""));
     for (dev, name) in mons.iter().skip(2) {
@@ -426,7 +447,7 @@ pub fn mesa_dock() -> Page {
     }
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
     let icons = toggle("Mostrar ícones na mesa", || setting("mesa_icones", "1") != "0", |v| set_setting("mesa_icones", if v { "1" } else { "0" }), "");
-    let pers_mesa = link("Personalizar a Mesa…", || push_page("Personalizar a Mesa", personalizar_mesa), 0, 0);
+    let pers_mesa = link_subpagina("Personalizar a Mesa…", "Personalizar a Mesa", personalizar_mesa, 0, 0);
     let mut anim_espacos = toggle(
         &tr_pick("Animar transições entre áreas de trabalho", "Animate workspace transitions"),
         || setting("animar_espacos", "1") != "0",
@@ -493,15 +514,15 @@ pub fn mesa_dock() -> Page {
     // Organizador Visual (Stage Manager)
     p.groups.push(g(vec![
         flag1("Organizador Visual", "organizador", "0"),
-        link(&tr_pick("Personalizar Organizador Visual…", "Customize Stage Manager…"), || push_page(&tr_pick("Organizador Visual", "Stage Manager"), personalizar_palco), 0, 0),
+        link_subpagina(&tr_pick("Personalizar Organizador Visual…", "Customize Stage Manager…"), &tr_pick("Organizador Visual", "Stage Manager"), personalizar_palco, 0, 0),
     ], "Organizador Visual", "Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps."));
     // Cantos Ativos (como no Mac): uma ação por canto da tela; o Shell lê canto_se/sd/ie/id
-    const VALS: [&str; 11] = ["nada", "mission", "janelas", "mesa", "launchpad", "notificacoes", "central", "spotlight", "bloquear", "tela", "nota"];
-    const NAMES: [&str; 11] = ["Nada", "Mission Control", "Janelas do Aplicativo", "Mesa", "Launchpad", "Central de Notificações", "Central de Controle", "Spotlight", "Bloquear Tela", "Descansar a Tela", "Nota Rápida"];
+    const VALS: [&str; 12] = ["nada", "mission", "janelas", "mesa", "launchpad", "notificacoes", "central", "spotlight", "bloquear", "tela", "nota", "estante"];
+    const NAMES: [&str; 12] = ["Nada", "Mission Control", "Janelas do Aplicativo", "Mesa", "Launchpad", "Central de Notificações", "Central de Controle", "Spotlight", "Bloquear Tela", "Descansar a Tela", "Nota Rápida", "Estante"];
     let corner = |label: &str, k: &'static str, d: &'static str| popup(label, &NAMES, move || {
         let v = setting(k, d);
         VALS.iter().position(|x| *x == v).unwrap_or(0) as i32
-    }, move |i| set_setting(k, VALS[i.clamp(0, 10) as usize]));
+    }, move |i| set_setting(k, VALS[i.clamp(0, 11) as usize]));
     p.groups.push(g(vec![
         corner("Canto superior esquerdo", "canto_se", "nada"),
         corner("Canto superior direito", "canto_sd", "nada"),
@@ -509,6 +530,11 @@ pub fn mesa_dock() -> Page {
         corner("Canto inferior direito", "canto_id", "nada"), // issue #439
         note("Leve o ponteiro até um canto da tela para fazer a ação. Não funciona arrastando nem com um app em tela cheia."),
     ], "Cantos Ativos", ""));
+    // a Estante na borda (shell/src/prateleira.rs): desligada por padrão; a lista é a mesma da Estante da Ilha
+    p.groups.push(g(vec![
+        flag1("Estante na borda da tela", "estante_borda", "0"),
+        note("Uma aba fina na borda direita da tela principal. Solte arquivos nela para guardar; clique para ver a Estante (Ctrl+V cola, Enter abre, Del tira). Também abre pelo Canto Ativo e pelo atalho Estante."),
+    ], "Estante", ""));
     p
 }
 
@@ -748,17 +774,42 @@ pub fn protetor() -> Page {
 // ================= Spotlight
 pub fn spotlight() -> Page {
     let mut p = Page::default();
-    // issue #50: o atalho que abre o Spotlight
-    let atalho = popup("Atalho do Spotlight", &["Win+Espaço", "Alt+Espaço", "Ctrl+Espaço"], || match setting("atalho_spotlight", "win").as_str() {
-        "alt" => 1,
-        "ctrl" => 2,
-        _ => 0,
-    }, |i| set_setting("atalho_spotlight", match i {
-        1 => "alt",
-        2 => "ctrl",
-        _ => "win",
-    }));
-    p.groups.push(g(vec![atalho], "Teclado", "Com Alt+Espaço ou Ctrl+Espaço, o Win+Espaço volta a trocar o idioma do teclado no Windows."));
+    // issue #50: o atalho que abre o Spotlight. "Só a tecla Windows" usa o mesmo ajuste de Ajustes > Teclado
+    // (tecla_win_sozinha): a tecla Windows abre o Spotlight no lugar do Launchpad.
+    let atalho = popup("Atalho do Spotlight", &["Win+Espaço", "Alt+Espaço", "Ctrl+Espaço", "Só a tecla Windows"], || {
+        if setting("tecla_windows_launchpad", "1") != "0" && setting("tecla_win_sozinha", "launchpad") == "spotlight" {
+            3
+        } else {
+            match setting("atalho_spotlight", "win").as_str() {
+                "alt" => 1,
+                "ctrl" => 2,
+                _ => 0,
+            }
+        }
+    }, |i| {
+        if i == 3 {
+            if setting("tecla_windows_launchpad", "1") == "0" {
+                set_setting("tecla_windows_launchpad", "1");
+            }
+            set_setting("tecla_win_sozinha", "spotlight");
+        } else {
+            if setting("tecla_win_sozinha", "launchpad") == "spotlight" {
+                set_setting("tecla_win_sozinha", "launchpad");
+            }
+            set_setting("atalho_spotlight", match i {
+                1 => "alt",
+                2 => "ctrl",
+                _ => "win",
+            });
+        }
+    });
+    // duas chaves: a frase antiga continua com as traduções que já tem
+    let sub = format!("{} {}", tr("Com Alt+Espaço ou Ctrl+Espaço, o Win+Espaço volta a trocar o idioma do teclado no Windows."), tr("Com Só a tecla Windows, apertar a tecla Windows abre o Spotlight no lugar do Launchpad."));
+    p.groups.push(g(vec![atalho], "Teclado", &sub));
+    p.groups.push(g0(vec![
+        toggle("Converter unidades", || setting("spotlight_conversoes", "0") == "1", |on| set_setting("spotlight_conversoes", if on { "1" } else { "0" }), "\"5 ft in cm\" mostra o resultado, sem internet"),
+        toggle("Iniciar timers", || setting("spotlight_timer", "0") == "1", |on| set_setting("spotlight_timer", if on { "1" } else { "0" }), "\"timer 10 min\" começa um timer"),
+    ]));
     // o Spotlight do Mac tem "Ajudar a melhorar a busca" e as sugestões da web; no WacOS, as do Google (spotlight_google)
     p.groups.push(g0(vec![toggle("Sugestões da web", || setting("spotlight_google", "1") == "1", |on| set_setting("spotlight_google", if on { "1" } else { "0" }), "O que você digita vai para o Google para sugerir pesquisas")]));
     p.groups.push(g(
@@ -931,6 +982,7 @@ fn slide_min_index() -> i32 {
     SLIDE_MINS.iter().position(|&m| m == cur).unwrap_or(3) as i32
 }
 fn start_slideshow(dir: &str) {
+    sem_dinamico();
     let clean = dir.trim().trim_end_matches(['\\', '/']);
     let imgs = list_images(clean);
     if !imgs.is_empty() {
@@ -956,6 +1008,202 @@ fn start_slideshow(dir: &str) {
         set_setting("fundo_slide_rand", "1");
     }
 }
+// ================= papel de parede dinâmico (o Shell toca: rust-teste/shell/src/papel_din.rs)
+/// escolheu um papel de parede parado: o dinâmico sai (senão o Shell continuava mostrando o vídeo por cima)
+fn sem_dinamico() {
+    if !setting("papel_dinamico", "").is_empty() {
+        set_setting("papel_dinamico", "");
+    }
+}
+fn ler_json(p: &str) -> Option<serde_json::Value> {
+    let t = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str(t.trim_start_matches('\u{feff}')).ok()
+}
+/// o nome para mostrar: o título do projeto (Wallpaper Engine / Lively) ou o nome do arquivo
+fn dinamico_nome(p: &str) -> String {
+    if p.is_empty() {
+        return tr("Nenhum");
+    }
+    let dir = if std::path::Path::new(p).is_dir() { p.to_string() } else { String::new() };
+    for (f, k) in [("project.json", "title"), ("LivelyInfo.json", "Title")] {
+        if let Some(t) = ler_json(&format!("{dir}\\{f}")).and_then(|v| v[k].as_str().map(|s| s.to_string())).filter(|t| !dir.is_empty() && !t.is_empty()) {
+            return t;
+        }
+    }
+    std::path::Path::new(p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string())
+}
+/// os projetos do Wallpaper Engine (Steam Workshop e os que vêm com ele) e do Lively achados no PC: (pasta, título, prévia)
+fn projetos_dinamicos() -> Vec<(String, String, String)> {
+    let junta = |d: &str, f: &str| format!("{d}\\{}", f.replace('/', "\\"));
+    let mut pastas: Vec<String> = Vec::new();
+    let mut steams = vec!["C:\\Program Files (x86)\\Steam".to_string(), "C:\\Program Files\\Steam".to_string()];
+    for raiz in steams.clone() {
+        // as outras bibliotecas da Steam (outras unidades)
+        if let Ok(t) = std::fs::read_to_string(format!("{raiz}\\steamapps\\libraryfolders.vdf")) {
+            for l in t.lines() {
+                if let Some(r) = l.trim().strip_prefix("\"path\"") {
+                    let p = r.trim().trim_matches('"').replace("\\\\", "\\");
+                    if !p.is_empty() && !steams.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
+                        steams.push(p);
+                    }
+                }
+            }
+        }
+    }
+    let mut raizes: Vec<String> = steams.iter().flat_map(|s| [format!("{s}\\steamapps\\workshop\\content\\431960"), format!("{s}\\steamapps\\common\\wallpaper_engine\\projects\\myprojects")]).collect();
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    raizes.push(format!("{local}\\Lively Wallpaper\\Library\\wallpapers"));
+    raizes.push(format!("{local}\\Packages\\12030rocksdanister.LivelyWallpaper_97hta09mmv6hy\\LocalCache\\Local\\Lively Wallpaper\\Library\\wallpapers"));
+    for r in raizes {
+        if let Ok(rd) = std::fs::read_dir(&r) {
+            pastas.extend(rd.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().into_owned()));
+        }
+    }
+    let mut out = Vec::new();
+    for p in pastas.into_iter().take(200) {
+        let (titulo, previa) = if let Some(v) = ler_json(&format!("{p}\\project.json")) {
+            (v["title"].as_str().unwrap_or("").to_string(), v["preview"].as_str().map(|f| junta(&p, f)).unwrap_or_default())
+        } else if let Some(v) = ler_json(&format!("{p}\\LivelyInfo.json")) {
+            let c = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            (c("Title"), [c("Thumbnail"), c("Preview")].into_iter().filter(|f| !f.is_empty()).map(|f| if f.contains(':') { f } else { junta(&p, &f) }).find(|f| std::path::Path::new(f).exists()).unwrap_or_default())
+        } else {
+            continue;
+        };
+        let titulo = if titulo.is_empty() { std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { titulo };
+        out.push((p, titulo, previa));
+    }
+    out
+}
+/// as pastas adicionadas (pasta do Wallpaper Engine, do Lively ou de vídeos): uma seção cada na grade
+fn pastas_dinamicas() -> Vec<String> {
+    setting("papel_dinamico_pastas", "").split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && std::path::Path::new(s).is_dir()).collect()
+}
+fn grava_pastas_dinamicas(v: &[String]) {
+    set_setting("papel_dinamico_pastas", &v.join("|"));
+}
+fn e_projeto(dir: &str) -> bool {
+    std::path::Path::new(&format!("{dir}\\project.json")).exists() || std::path::Path::new(&format!("{dir}\\LivelyInfo.json")).exists()
+}
+const EXT_DINAMICO: [&str; 9] = ["mp4", "m4v", "webm", "mov", "mkv", "wmv", "avi", "gif", "heic"];
+/// o que uma pasta adicionada oferece: (caminho para o papel dinâmico, nome, prévia). Os projetos do Wallpaper Engine /
+/// Lively dentro dela (aceita a pasta da Steam, a do Wallpaper Engine, a do Workshop 431960 ou a de um projeto) e os
+/// vídeos e GIFs soltos nela (a miniatura do vídeo vem do Windows)
+fn itens_da_pasta(dir: &str) -> Vec<(String, String, String)> {
+    let junta = |d: &str, f: &str| format!("{d}\\{}", f.replace('/', "\\"));
+    let base = dir.trim_end_matches(['\\', '/']);
+    let mut raizes = vec![base.to_string()];
+    for sub in ["steamapps\\workshop\\content\\431960", "workshop\\content\\431960", "content\\431960", "431960", "projects\\myprojects", "Library\\wallpapers", "wallpapers", "..\\..\\workshop\\content\\431960"] {
+        let p = format!("{base}\\{sub}");
+        if std::path::Path::new(&p).is_dir() {
+            raizes.push(p);
+        }
+    }
+    let mut out = Vec::new();
+    for r in &raizes {
+        let Ok(rd) = std::fs::read_dir(r) else { continue };
+        let mut nomes: Vec<std::path::PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        nomes.sort();
+        for p in nomes {
+            if out.len() >= 300 {
+                break;
+            }
+            let ps = p.to_string_lossy().into_owned();
+            if p.is_dir() {
+                let (titulo, previa) = if let Some(v) = ler_json(&format!("{ps}\\project.json")) {
+                    (v["title"].as_str().unwrap_or("").to_string(), v["preview"].as_str().map(|f| junta(&ps, f)).unwrap_or_default())
+                } else if let Some(v) = ler_json(&format!("{ps}\\LivelyInfo.json")) {
+                    let c = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                    (c("Title"), [c("Thumbnail"), c("Preview")].into_iter().filter(|f| !f.is_empty()).map(|f| if f.contains(':') { f } else { junta(&ps, &f) }).find(|f| std::path::Path::new(f).exists()).unwrap_or_default())
+                } else {
+                    continue;
+                };
+                let titulo = if titulo.is_empty() { p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { titulo };
+                out.push((ps, titulo, previa));
+            } else if r == &raizes[0] {
+                let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if EXT_DINAMICO.contains(&ext.as_str()) {
+                    out.push((ps.clone(), file_stem(&ps), ps));
+                }
+            }
+        }
+    }
+    out
+}
+fn dinamico_arquivo() {
+    unsafe {
+        if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
+            let (n, f) = (wz(&tr("Papéis de parede dinâmicos")), wz("*.mp4;*.m4v;*.webm;*.mov;*.mkv;*.wmv;*.avi;*.gif;*.webp;*.png;*.apng;*.heic;*.heif;*.html;*.htm;project.json;LivelyInfo.json"));
+            let spec = [COMDLG_FILTERSPEC { pszName: pc(&n), pszSpec: pc(&f) }];
+            let _ = d.SetFileTypes(&spec);
+            if d.Show(window()).is_ok() {
+                if let Ok(it) = d.GetResult() {
+                    if let Ok(p) = it.GetDisplayName(SIGDN_FILESYSPATH) {
+                        set_setting("papel_dinamico", &from_w(p.as_wide()));
+                        CoTaskMemFree(Some(p.0 as *const c_void));
+                    }
+                }
+            }
+        }
+    }
+    rebuild();
+}
+fn dinamico_pasta() {
+    unsafe {
+        if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
+            let o = d.GetOptions().unwrap_or_default();
+            let _ = d.SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            let t = wz(&tr("Adicionar Pasta…"));
+            let _ = d.SetTitle(pc(&t));
+            if d.Show(window()).is_ok() {
+                if let Ok(it) = d.GetResult() {
+                    if let Ok(p) = it.GetDisplayName(SIGDN_FILESYSPATH) {
+                        let dir = from_w(p.as_wide());
+                        CoTaskMemFree(Some(p.0 as *const c_void));
+                        if e_projeto(&dir) || itens_da_pasta(&dir).is_empty() {
+                            // um projeto só (ou nada para listar): vira o papel dinâmico na hora
+                            set_setting("papel_dinamico", &dir);
+                        } else {
+                            // a pasta do Wallpaper Engine ou de vídeos: uma seção na grade para escolher
+                            let mut v = pastas_dinamicas();
+                            if !v.iter().any(|x| x.eq_ignore_ascii_case(&dir)) {
+                                v.push(dir.clone());
+                                grava_pastas_dinamicas(&v);
+                            }
+                            *SECS.get() = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rebuild();
+}
+/// a seção Dinâmico da página Papel de Parede: o que toca, escolher arquivo ou pasta, som e pausas
+fn dinamico_grupos() -> Vec<Group> {
+    let atual = setting("papel_dinamico", "");
+    let mut nome = value_s("Papel de parede dinâmico", &dinamico_nome(&atual));
+    nome.literal_value = true;
+    let mut rows = vec![nome];
+    if !atual.is_empty() {
+        rows.push(flag("Tocar o som do papel de parede", "papel_dinamico_som", "0", ""));
+        rows.push(flag("Pausar quando um app cobre a mesa", "papel_dinamico_pausar_cobertura", "1", ""));
+        rows.push(flag("Pausar na economia de energia", "papel_dinamico_pausar_economia", "1", ""));
+        rows.push(flag("Pausar o papel de parede dinâmico", "papel_dinamico_pausado", "0", ""));
+    }
+    rows.push(note("Vídeos (MP4, WebM, MOV, MKV, WMV), GIF, WebP e PNG animados, HEIC dinâmico do macOS, páginas web e pastas do Wallpaper Engine e do Lively (as cenas do Wallpaper Engine mostram só a prévia). Ele pausa sozinho quando um app ou jogo cobre a mesa."));
+    rows.push(note("Escolher Arquivo… usa um vídeo avulso. Adicionar Pasta… aceita a pasta do Wallpaper Engine (a da Steam ou a do Workshop) ou uma pasta de vídeos: os papéis dela aparecem embaixo, cada pasta numa seção, para escolher com um clique."));
+    let mut bs: Vec<(&str, F0)> = vec![("Escolher Arquivo…", f0(dinamico_arquivo)), ("Adicionar Pasta…", f0(dinamico_pasta))];
+    if !atual.is_empty() {
+        bs.push((
+            "Remover",
+            f0(|| {
+                set_setting("papel_dinamico", "");
+                rebuild();
+            }),
+        ));
+    }
+    vec![g(rows, "Papel de Parede Dinâmico", ""), plain(buttons(bs))]
+}
 fn add_photo_file() {
     unsafe {
         if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
@@ -966,6 +1214,7 @@ fn add_photo_file() {
                 if let Ok(it) = d.GetResult() {
                     if let Ok(p) = it.GetDisplayName(SIGDN_FILESYSPATH) {
                         sys::set_wallpaper(&from_w(p.as_wide()));
+                        sem_dinamico();
                         CoTaskMemFree(Some(p.0 as *const c_void));
                     }
                 }
@@ -1312,6 +1561,24 @@ fn build_secs() -> Vec<Sec> {
         }
         secs.push(Sec { title: folder_display_name(&dir), folder: Some(dir), items: Rc::new(items) });
     }
+    // os papéis interativos que vêm com o WacOS (bin\papeis: páginas que reagem ao mouse e ao clique)
+    let papeis = [comum::exe_dir().join("papeis"), comum::install_dir().join("bin").join("papeis")].into_iter().find(|p| p.is_dir());
+    if let Some(dir) = papeis {
+        let it: Vec<Item> = itens_da_pasta(&dir.to_string_lossy()).into_iter().map(|(p, t, pv)| Item { path: format!("*dinamico*{p}"), label: tr(&t), dark: None, collage: if pv.is_empty() { Vec::new() } else { vec![pv] } }).collect();
+        if !it.is_empty() {
+            secs.push(Sec { title: "Interativos do WacOS".into(), folder: None, items: Rc::new(it) });
+        }
+    }
+    // as pastas adicionadas no papel dinâmico (Wallpaper Engine, Lively, vídeos): uma seção cada, com Remover
+    for dir in pastas_dinamicas() {
+        let it: Vec<Item> = itens_da_pasta(&dir).into_iter().map(|(p, t, pv)| Item { path: format!("*dinamico*{p}"), label: t, dark: None, collage: if pv.is_empty() { Vec::new() } else { vec![pv] } }).collect();
+        secs.push(Sec { title: folder_display_name(&dir), folder: Some(format!("*dinamica*{dir}")), items: Rc::new(it) });
+    }
+    // os projetos do Wallpaper Engine e do Lively instalados: um clique vira o papel de parede dinâmico
+    let proj: Vec<Item> = projetos_dinamicos().into_iter().map(|(p, t, pv)| Item { path: format!("*dinamico*{p}"), label: t, dark: None, collage: if pv.is_empty() { Vec::new() } else { vec![pv] } }).collect();
+    if !proj.is_empty() {
+        secs.push(Sec { title: "Wallpaper Engine e Lively".into(), folder: None, items: Rc::new(proj) });
+    }
     secs
 }
 struct FundoHead {
@@ -1447,6 +1714,8 @@ pub fn fundo() -> Page {
         });
         p.groups.push(g(vec![alvo], "", "Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos."));
     }
+    // papel de parede dinâmico próprio: vídeo, GIF, HEIC do macOS, Wallpaper Engine, Lively
+    p.groups.extend(dinamico_grupos());
     // seções como no Ajustes do macOS 26: Papéis de Parede Dinâmicos, Suas Fotos, os Aerials por categoria, Mac e Pastas
     let now = unsafe { GetTickCount() };
     let fresh = matches!(SECS.get(), Some((_, at)) if now.wrapping_sub(*at) <= 30000);
@@ -1461,6 +1730,7 @@ pub fn fundo() -> Page {
         let open = OPEN_SECS.get().contains(&sec_key);
         let count = if open { s.items.len() } else { s.items.len().min(per_row) };
         let (items, title, folder, cur2, sd3) = (s.items.clone(), s.title.clone(), s.folder.clone(), cur.clone(), slide_dir.clone());
+        let dyn_atual = setting("papel_dinamico", "");
         let mut grid = custom(0.0, move |c, rr| unsafe {
             let title_x = if folder.is_some() {
                 c.br.SetColor(&c.text);
@@ -1501,6 +1771,17 @@ pub fn fundo() -> Page {
                 fill_rr(c, t, 6.0, if c.dark { col(1.0, 1.0, 1.0, 0.06) } else { col(0.0, 0.0, 0.0, 0.05) });
                 if it.path == "*adicionar*" {
                     draw_add_photo_tile(c, t, &it.label);
+                    continue;
+                }
+                if let Some(dir) = it.path.strip_prefix("*dinamico*") {
+                    // projeto do Wallpaper Engine / Lively: a prévia dele (o 1º quadro, se for GIF)
+                    if let Some(b) = it.collage.first().and_then(|f| bitmap_from_file(f, 256)) {
+                        draw_cover(c, &b, t, 6.0);
+                    }
+                    if dyn_atual.replace('/', "\\").trim_end_matches('\\').eq_ignore_ascii_case(dir.replace('/', "\\").trim_end_matches('\\')) {
+                        stroke_rr(c, inflate(t, 2.5), 8.0, c.accent, 2.5);
+                    }
+                    crate::text_raw(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
                     continue;
                 }
                 if let Some(sdir) = it.path.strip_prefix("*shuffle*") {
@@ -1548,7 +1829,13 @@ pub fn fundo() -> Page {
                 if let Some(ref dir) = folder {
                     let rem_w = crate::text_width("Remover", &crate::body_font()) + 12.0;
                     if p.x >= right_edge - rem_w && p.x <= right_edge {
-                        remove_slide_folder(dir);
+                        if let Some(d) = dir.strip_prefix("*dinamica*") {
+                            let v: Vec<String> = pastas_dinamicas().into_iter().filter(|x| !x.eq_ignore_ascii_case(d)).collect();
+                            grava_pastas_dinamicas(&v);
+                            *SECS.get() = None;
+                        } else {
+                            remove_slide_folder(dir);
+                        }
                         rebuild();
                         return;
                     }
@@ -1568,6 +1855,12 @@ pub fn fundo() -> Page {
                 rebuild();
                 return;
             }
+            if let Some(dir) = items[i].path.strip_prefix("*dinamico*") {
+                set_setting("papel_dinamico", dir);
+                rebuild();
+                return;
+            }
+            sem_dinamico();
             let it = &items[i];
             if let Some(d) = &it.dark {
                 let claro = sys::theme_is_light();
@@ -1619,6 +1912,33 @@ static SOUND_TAB: Global<i32> = Global::new(0);
 pub fn som() -> Page {
     let mut p = Page::default();
     p.groups.push(crate::w_mac::efeitos_sonoros()); // som de alerta, volume, som ao ligar, sons da interface
+    const PASSO_PADRAO: f32 = 100.0 / 16.0;
+    let mut passo = slider(
+        &tr_pick("Passo das teclas de volume", "Volume key step"),
+        1.0,
+        f32::from(ajustes::VOLUME_PASSO_MAX),
+        || ajustes::volume_passo(&setting(ajustes::VOLUME_PASSO, "")).map_or(PASSO_PADRAO, f32::from),
+        set_num(ajustes::VOLUME_PASSO),
+        "",
+        "",
+    );
+    passo.height = 65.0;
+    passo.slider_readout = Some(Rc::new(|valor| {
+        if valor == PASSO_PADRAO { tr("Padrão") } else { format!("{}%", valor.round()) }
+    }));
+    let restaurar = button(
+        &tr_pick("Passo padrão (6,25%)", "Default step (6.25%)"),
+        "Usar o Padrão",
+        || {
+            set_setting(ajustes::VOLUME_PASSO, "0");
+            rebuild();
+        },
+        "",
+    );
+    p.groups.push(g(vec![passo, restaurar], "", &tr_pick(
+        "O passo personalizado vale para as teclas de volume e para a rolagem sobre o ícone Som.",
+        "A custom step applies to the volume keys and scrolling over the Sound icon.",
+    )));
     let tabs = custom(44.0, |c, rr| unsafe {
         let (w_, cx) = (160.0, (rr.left + rr.right) / 2.0);
         let seg = rf(cx - w_ / 2.0, rr.top + 10.0, cx + w_ / 2.0, rr.top + 34.0);
@@ -1792,6 +2112,7 @@ pub fn teclado() -> Page {
         slider("Atraso até repetir", 0.0, 3.0, || (3 - sys::key_delay()) as f32, |v| sys::set_key_delay(3 - v.round() as i32), "Longo", "Curto"),
     ]));
     p.groups.extend(crate::w_hora::grupo_teclado()); // fontes de entrada e digitação
+    p.groups.push(crate::w_subst::grupo());
     p.groups.push(g0(vec![uri("Ditado", "ms-settings:speech", 0xE720, C_GRAY)]));
     p.groups.push(g(vec![
         flag1("Atalhos do Mac para apps", "atalhos_mac", "1"),
@@ -1806,7 +2127,7 @@ pub fn teclado() -> Page {
     ], "Atalhos", ""));
     // pedido do Discord (JovanPlayzz): o histórico da área de transferência no Win+V, no visual do Spotlight
     p.groups.push(g(vec![
-        flag1("Win+V abre o histórico do WacOS", "historico_copiar", "0"),
+        flag1("Win+V abre o histórico do WacOS", "historico_copiar", "1"),
         note("Guarda os textos e as imagens que você copia (até 100) e mostra no Win+V, no visual do Spotlight. Enter cola no app da frente, Ctrl+Enter só copia e Del apaga. Desligar apaga o histórico."),
     ], "Histórico da Área de Transferência", ""));
     // issue #568: qualquer tecla para o Launchpad, o Spotlight e os outros recursos (pedido de 02/12/2026)
@@ -1848,6 +2169,8 @@ pub fn teclado() -> Page {
         rows.push(note("Clique num atalho e aperte as teclas novas (Esc cancela). O atalho escolhido vale antes dos atalhos fixos do WacOS e dos apps."));
         p.groups.push(g(rows, "Atalhos de Teclado", ""));
     }
+    // atalhos próprios (opcional): abrir, comando, trazer app, encaixar janela, modo escuro e mídia
+    p.groups.push(g(linhas_proprias(), &tr_pick("Atalhos Próprios", "Custom Shortcuts"), ""));
     // PR #339: mapeamento do teclado ao estilo Mac
     p.groups.push(g(vec![
         flag1("Trocar Alt e Ctrl esquerdos", "trocar_alt_ctrl_esquerdos", "0"),
@@ -1859,7 +2182,7 @@ pub fn teclado() -> Page {
     p
 }
 /// issue #568: as ações com atalho próprio (a mesma lista e ordem do shell/src/teclas.rs) e o atalho fixo de cada uma
-const ATALHOS: [(&str, &str, &str); 13] = [
+const ATALHOS: [(&str, &str, &str); 14] = [
     ("launchpad", "Launchpad", "Win"),
     ("spotlight", "Spotlight", "Win+Espaço"),
     ("mission", "Mission Control", "Win+Tab"),
@@ -1873,6 +2196,7 @@ const ATALHOS: [(&str, &str, &str); 13] = [
     ("captura", "Captura de Tela", "Win+Shift+5"),
     ("monitor", "Monitor de Atividade", "Ctrl+Shift+Esc"),
     ("bloquear", "Bloquear Tela", "Ctrl+Win+Q"),
+    ("estante", "Estante", "Nenhum"),
 ];
 /// "ctrl+win+75" → "Ctrl+Win+K" (o nome da tecla vem do Windows, no idioma do teclado)
 fn atalho_nome(s: &str) -> String {
@@ -1952,6 +2276,28 @@ fn atalho_reservado(s: &str) -> bool {
     s == "win+76"
 }
 fn grava_atalho(id: &str) {
+    if let Some(s) = grava_teclas() {
+        tira_repetido(&s, None);
+        set_setting(&format!("atalho_{id}"), &s);
+    }
+    rebuild();
+}
+/// o mesmo atalho noutra ação (fixa ou própria) sai de lá; `fica` é o atalho próprio que está sendo gravado
+fn tira_repetido(s: &str, fica: Option<usize>) {
+    for (outro, _, _) in ATALHOS.iter() {
+        if setting(&format!("atalho_{outro}"), "") == s {
+            set_setting(&format!("atalho_{outro}"), "");
+        }
+    }
+    let l = proprios();
+    let n = l.len();
+    let l: Vec<ap::Atalho> = l.into_iter().enumerate().filter(|(i, a)| Some(*i) == fica || a.teclas != s).map(|(_, a)| a).collect();
+    if l.len() != n {
+        set_setting(ap::CHAVE, &ap::gravar(&l));
+    }
+}
+/// a próxima combinação apertada ("ctrl+win+75"); None se cancelou (Esc) ou passou 15 s
+fn grava_teclas() -> Option<String> {
     use std::sync::atomic::Ordering;
     unsafe {
         *GRAVADO.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1960,7 +2306,7 @@ fn grava_atalho(id: &str) {
         let hi = comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default();
         let Ok(hk) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(grava_hook), hi, 0) else {
             GRAVANDO.store(false, Ordering::Relaxed);
-            return;
+            return None;
         };
         // o aviso: uma janelinha centrada sobre os Ajustes
         let mut wr = RECT::default();
@@ -1984,21 +2330,131 @@ fn grava_atalho(id: &str) {
         }
     }
     let novo = GRAVADO.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(s) = novo {
-        if atalho_reservado(&s) {
-            app2d::message_box(&tr("Win+L é reservado para bloquear o Windows. Escolha outro atalho."), &tr("Atalho reservado"), MB_OK | MB_ICONWARNING);
-            rebuild();
-            return;
+    if novo.as_deref().is_some_and(atalho_reservado) {
+        app2d::message_box(&tr("Win+L é reservado para bloquear o Windows. Escolha outro atalho."), &tr("Atalho reservado"), MB_OK | MB_ICONWARNING);
+        return None;
+    }
+    novo
+}
+// ================= Atalhos próprios (comum::atalhos_proprios): opcionais, a lista começa vazia
+fn proprios() -> Vec<ap::Atalho> {
+    ap::ler(&setting(ap::CHAVE, ""))
+}
+fn grava_proprios(l: &[ap::Atalho]) {
+    set_setting(ap::CHAVE, &ap::gravar(l));
+    rebuild();
+}
+/// pede o alvo (caminho, endereço ou comando) e chama `ok` com ele
+fn pede_alvo(tipo: ap::Tipo, atual: &str, ok: Rc<dyn Fn(String)>) {
+    let msg = match tipo {
+        ap::Tipo::Comando => tr_pick("O comando roda escondido no Prompt de Comando (cmd /c), na pasta do usuário.", "The command runs hidden in Command Prompt (cmd /c), in your user folder."),
+        ap::Tipo::Alternar => tr_pick("O caminho do .exe do app. Se ele já estiver aberto, a janela vem para a frente; senão, ele abre.", "The app's .exe path. If it is already open, its window comes to the front; otherwise it launches."),
+        _ => tr_pick("O caminho de um app, arquivo ou pasta, ou um endereço (https://...).", "The path of an app, file or folder, or a web address (https://...)."),
+    };
+    crate::ask_text(&tipo.nome(), &msg, &tr_pick("OK", "OK"), false, Rc::new(move |t: String| {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            ok(t);
         }
-        // o mesmo atalho em outra ação sai de lá
-        for (outro, _, _) in ATALHOS.iter() {
-            if *outro != id && setting(&format!("atalho_{outro}"), "") == s {
-                set_setting(&format!("atalho_{outro}"), "");
+    }), atual);
+}
+/// novo atalho próprio: grava as teclas e, se o tipo precisar, pede o alvo
+fn novo_proprio(tipo: ap::Tipo) {
+    if proprios().len() >= ap::MAX {
+        return;
+    }
+    let Some(k) = grava_teclas() else {
+        rebuild();
+        return;
+    };
+    let salva = move |alvo: String| {
+        tira_repetido(&k, None);
+        let mut l = proprios();
+        l.push(ap::Atalho { teclas: k.clone(), tipo, alvo });
+        grava_proprios(&l);
+    };
+    if tipo.usa_alvo() {
+        pede_alvo(tipo, "", Rc::new(salva));
+    } else {
+        salva(String::new());
+    }
+}
+fn linhas_proprias() -> Vec<Row> {
+    let nomes: Vec<String> = ap::TIPOS.iter().map(|t| t.nome()).collect();
+    let mut opts = nomes.clone();
+    opts.push(tr_pick("Trocar teclas\u{2026}", "Change keys\u{2026}"));
+    opts.push(tr_pick("Remover atalho", "Remove shortcut"));
+    let mut rows: Vec<Row> = proprios()
+        .into_iter()
+        .map(|at| {
+            let (kg, ks) = (at.teclas.clone(), at.teclas.clone());
+            let mut r = popup_v(
+                &atalho_nome(&at.teclas),
+                opts.clone(),
+                move || proprios().iter().find(|a| a.teclas == kg).and_then(|a| ap::TIPOS.iter().position(|t| *t == a.tipo)).map(|i| i as i32).unwrap_or(0),
+                move |i| {
+                    let l = proprios();
+                    let Some(pos) = l.iter().position(|a| a.teclas == ks) else { return };
+                    let i = i.max(0) as usize;
+                    match ap::TIPOS.get(i).copied() {
+                        Some(t) if t.usa_alvo() => {
+                            let atual = if l[pos].tipo.usa_alvo() { l[pos].alvo.clone() } else { String::new() };
+                            let k = ks.clone();
+                            pede_alvo(t, &atual, Rc::new(move |alvo: String| {
+                                let mut l = proprios();
+                                if let Some(a) = l.iter_mut().find(|a| a.teclas == k) {
+                                    a.tipo = t;
+                                    a.alvo = alvo;
+                                }
+                                grava_proprios(&l);
+                            }));
+                        }
+                        Some(t) => {
+                            let mut l = l;
+                            l[pos].tipo = t;
+                            l[pos].alvo.clear();
+                            grava_proprios(&l);
+                        }
+                        None if i == ap::TIPOS.len() => {
+                            if let Some(novo) = grava_teclas() {
+                                tira_repetido(&novo, Some(pos));
+                                let mut l = proprios();
+                                if let Some(a) = l.iter_mut().find(|a| a.teclas == ks) {
+                                    a.teclas = novo;
+                                }
+                                grava_proprios(&l);
+                            } else {
+                                rebuild();
+                            }
+                        }
+                        None => {
+                            let mut l = l;
+                            l.remove(pos);
+                            grava_proprios(&l);
+                        }
+                    }
+                },
+            );
+            if at.tipo.usa_alvo() {
+                r.detail = at.alvo.clone();
+            }
+            r
+        })
+        .collect();
+    let mut novos = vec![tr_pick("Escolher a ação\u{2026}", "Choose an action\u{2026}")];
+    novos.extend(nomes);
+    rows.push(popup_v(&tr_pick("Novo atalho", "New shortcut"), novos, || 0, |i| {
+        if i > 0 {
+            if let Some(t) = ap::TIPOS.get(i as usize - 1).copied() {
+                novo_proprio(t);
             }
         }
-        set_setting(&format!("atalho_{id}"), &s);
-    }
-    rebuild();
+    }));
+    rows.push(note(&tr_pick(
+        "Escolha a ação e aperte as teclas (Esc cancela). As ações de janela valem para a janela da frente. Um atalho fixo do WacOS com as mesmas teclas sai de lá.",
+        "Choose an action, then press the keys (Esc cancels). Window actions apply to the front window. A built-in WacOS shortcut with the same keys is cleared.",
+    )));
+    rows
 }
 pub fn trackpad() -> Page {
     let mut p = Page::default();
@@ -2015,6 +2471,15 @@ pub fn trackpad() -> Page {
         flag(
             "Pinça com quatro dedos (experimental)", "gestos_pinca", "0",
             "Junte o polegar e mais três dedos para abrir o Launchpad. Afaste-os para mostrar a mesa. Faça o gesto inverso para voltar.",
+        ),
+        toggle(
+            &tr_pick("Alternar apps no Exposé", "Swipe between apps in App Exposé"),
+            || setting("gestos_expose_apps", "0") == "1",
+            |on| set_setting("gestos_expose_apps", if on { "1" } else { "0" }),
+            &tr_pick(
+                "No Exposé, deslize três dedos para os lados para alternar entre apps no monitor sob o cursor. Requer gestos de três dedos do WacOS.",
+                "In App Exposé, swipe left or right with three fingers to cycle through apps on the display under the pointer. Requires WacOS three-finger gestures.",
+            ),
         ),
         toggle(
             &tr_pick("Gestos 1:1 no trackpad para o Mission Control", "1:1 touchpad gestures for Mission Control"),
@@ -2072,7 +2537,16 @@ pub fn experimental() -> Page {
     // 10/12: as maximizadas também arredondadas (o ajudante tira o teste do DWM que zera o raio delas); só com os cantos ligados
     let mut maxi = flag1("Arredondar também as janelas maximizadas", "cantos_maximizada", "1");
     maxi.detail = "Como no Mac, a janela que ocupa a tela toda continua com os cantos arredondados.".into();
-    let mut linhas = vec![tit, propria, direita, cantos];
+    let integrada = flag(
+        &tr_pick("Semáforos integrados à esquerda", "Integrated traffic lights on the left"),
+        "barra_integrada",
+        "0",
+        &tr_pick(
+            "Reserva espaço para os botões à esquerda nas barras padrão. Apps com barra própria mantêm os controles originais. Reabra as janelas para aplicar.",
+            "Reserves space for the buttons on the left of standard title bars. Apps with custom title bars keep their original controls. Reopen windows to apply.",
+        ),
+    );
+    let mut linhas = vec![tit, propria, direita, integrada, cantos];
     if setting("cantos_dwm", "0") == "1" {
         linhas.push(maxi);
     }
@@ -2080,7 +2554,7 @@ pub fn experimental() -> Page {
     linhas.push(link("Compatibilidade por app", || push_page("Compatibilidade por app", crate::excluidas::compatibility), 0xE8BB, C_GRAY));
     p.groups.push(g(linhas, "Janelas", ""));
     // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
-    let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
+    let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "1");
     no_lugar.detail = "Os links para as Configurações do Windows (de apps, do Spotlight, do menu da área de trabalho) abrem a página equivalente daqui. O que só o Windows muda continua abrindo nele pelo botão \"Abrir no Windows…\".".into();
     p.groups.push(g(vec![no_lugar], "Configurações do Windows", ""));
     p.groups.push(crate::w_mac::janelas_windows_mac());
@@ -2262,7 +2736,7 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Imagem de Fundo", 0xE771, C_TEAL, fundo, 1, "papel de parede wallpaper", "fundo"),
         it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
         it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
-        it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
+        it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app passo teclas volume key step", "som"),
         it("Foco", 0xE708, C_INDIGO, foco, 2, "não incomodar", "foco"),
         it("Tempo de Uso", 0xE916, C_INDIGO, tempo_uso, 2, "família limites", "tempo"),
         it("Tela Bloqueada", 0xE72E, 0x1C1C1E, tela_bloqueada, 3, "bloqueio senha protetor", "bloqueio"),
@@ -2272,7 +2746,7 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Game Center", 0xE7FC, C_GREEN, jogos, 4, "jogos xbox", "jogos"),
         it("iCloud", 0xE753, C_CYAN, nuvem, 4, "onedrive nuvem backup", "nuvem"),
         it("Contas de Internet", '@' as u16, C_BLUE, contas_internet, 4, "email e-mail contas", "contas"),
-        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões teclado de toque touch keyboard", "teclado"),
+        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões teclado de toque touch keyboard substituições de texto atalho text replacement", "teclado"),
         it("Mouse", 0xE962, C_GRAY, crate::mouse::page, 5, "rastreamento clique rolagem", "mouse"),
         it("Trackpad", 0xEFA5, C_GRAY, trackpad, 5, "touchpad gestos", "trackpad"),
         it("Impressoras e Scanners", 0xE749, C_GRAY, crate::impressoras::page, 5, "imprimir scanner", "impressoras"),

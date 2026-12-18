@@ -1,7 +1,7 @@
 ﻿# Gera os recursos de cada programa: ícone (.ico feito do PNG do pacote em icones\sequoia) e VERSIONINFO
 # com o nome localizado que os docks de terceiros e o Gerenciador de Tarefas mostram.
 # Sem o pacote de ícones (pasta icones\sequoia), gera só a versão (o .exe fica com o ícone padrão).
-param([string]$Out = (Join-Path $PSScriptRoot '..\bin\obj\res'))
+param([string]$Out = (Join-Path $PSScriptRoot '..\rust-teste\target\res'))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $pack = Join-Path $PSScriptRoot '..\icones\sequoia'
@@ -61,7 +61,7 @@ $traducoes = @{}
 foreach ($idioma in $idiomas) {
     $codigo = $idioma[0]
     $d = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-    $arquivos = @("src\comum\idioma_$codigo.inc", "rust-teste\comum\idioma\idioma_$codigo.inc", "rust-teste\comum\idioma\instalador_$codigo.inc")
+    $arquivos = @("rust-teste\comum\idioma\base\idioma_$codigo.inc", "rust-teste\comum\idioma\idioma_$codigo.inc", "rust-teste\comum\idioma\instalador_$codigo.inc")
     foreach ($arquivo in $arquivos) {
         $path = Join-Path $repo $arquivo
         if (!(Test-Path $path)) { continue }

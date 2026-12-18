@@ -189,6 +189,10 @@ pub(crate) fn free_name(folder: &str, stem: &str, ext: &str) -> String {
     }
     n
 }
+pub fn compress_selected() {
+    let paths = selected_paths();
+    compress_items(&paths);
+}
 /// Comprimir, como no Finder: um item vira "nome completo.zip" ao lado; vários, "Arquivo.zip". Montado numa thread
 /// (zipar.rs, GitLab #11: sem o tar.exe); no fim o Finder seleciona o .zip.
 fn compress_items(paths: &[String]) {
@@ -257,31 +261,49 @@ pub fn launch_archive(mode: &str, paths: &[String]) -> bool {
 pub fn is_zip(p: &str) -> bool {
     ext_lower(p) == ".zip" && !is_dir(p)
 }
-/// expande um .zip ao lado (pasta "x", ou o item único do topo); devolve o caminho criado. Bloqueia (tar.exe)
+/// O menu "Expandir aqui" e a abertura pela linha de comando mantêm o item único.
 pub fn expand_one(z: &str) -> Option<String> {
+    extract_next_to(z, false)
+}
+
+fn extract_next_to(z: &str, always_folder: bool) -> Option<String> {
     unsafe {
         let sys = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()) + "\\System32";
         let folder = parent(z);
         let (stem, _) = stem_of(&file_name(z));
-        let tmp = join(&folder, &format!(".{stem}.expandindo-{}", GetCurrentProcessId()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        // Nunca apagar uma pasta preexistente. Outra janela pode estar extraindo o mesmo ZIP.
+        let id = CoCreateGuid().ok()?;
+        // O Dropbox trata o prefixo .~ como temporário. Assim só começa a
+        // sincronizar os arquivos após a troca para o nome definitivo.
+        let tmp = join(&folder, &format!(".~expandindo-{id:?}"));
         std::fs::create_dir(&tmp).ok()?;
         // GitLab #11: pelo zip do próprio Finder (o tar.exe caía com emoji no nome); o tar fica de reserva
         let code = match crate::zipar::extrai(z, &tmp) {
             Ok(()) => 0,
-            Err(_) if crate::zipar::cancelado() => {
+            Err(_) if always_folder || crate::zipar::cancelado() => {
                 let _ = std::fs::remove_dir_all(&tmp);
-                return None; // a pessoa cancelou: não tenta de novo pelo tar.exe
+                return None;
             }
             Err(e) => {
                 eprintln!("finder: expandir pelo zip falhou ({e}); tenta o tar.exe");
                 let _ = std::fs::remove_dir_all(&tmp);
-                let _ = std::fs::create_dir(&tmp);
+                std::fs::create_dir(&tmp).ok()?;
                 run_hidden(&format!("\"{sys}\\tar.exe\" -x -f \"{z}\" -C \"{tmp}\""))
             }
         };
         let itens: Vec<std::fs::DirEntry> = std::fs::read_dir(&tmp).map(|r| r.flatten().collect()).unwrap_or_default();
         if code != 0 || itens.is_empty() {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return None;
+        }
+        if always_folder {
+            // Publicar só depois da extração completa, sem substituir um destino criado em paralelo.
+            let stem = stem.trim_end_matches([' ', '.']);
+            let stem = if stem.is_empty() { "ZIP" } else { stem };
+            let d = join(&folder, &free_name(&folder, stem, ""));
+            if rename_no_replace(&tmp, &d).is_ok() {
+                return Some(d);
+            }
             let _ = std::fs::remove_dir_all(&tmp);
             return None;
         }
@@ -299,7 +321,7 @@ pub fn expand_one(z: &str) -> Option<String> {
         };
         match destino {
             Ok(d) => Some(d),
-            Err(_) => {
+            Err(_e) => {
                 let _ = std::fs::remove_dir_all(&tmp);
                 None
             }
@@ -311,6 +333,10 @@ pub fn expand_one(z: &str) -> Option<String> {
 /// ao lado (nada pela metade fica com o nome final) e sem as janelas de progresso que travavam (WinRAR, Explorador).
 fn expand_items(paths: &[String]) {
     let zips: Vec<String> = paths.iter().filter(|p| is_zip(p)).cloned().collect();
+    expand_async(zips, false);
+}
+
+fn expand_async(zips: Vec<String>, always_folder: bool) {
     if zips.is_empty() {
         return;
     }
@@ -321,7 +347,7 @@ fn expand_items(paths: &[String]) {
         let mut ultimo = String::new();
         let mut ok = true;
         for z in &zips {
-            match expand_one(z) {
+            match extract_next_to(z, always_folder) {
                 Some(d) => ultimo = d,
                 None => ok = false,
             }
@@ -362,6 +388,11 @@ pub fn on_zip_done(code: usize, z: String) {
 }
 /// Duplicar: "nome cópia.ext" na mesma pasta, como no Finder
 fn duplicate_items(paths: &[String]) {
+    if s().async_file_ops && !paths.is_empty() {
+        let dest = parent(&paths[0]);
+        crate::fileops::enqueue_batch(s().hwnd, paths.to_vec(), dest, crate::fileops::OpKind::Duplicate, crate::conflito::Escolha::ManterAmbos);
+        return;
+    }
     unsafe {
         let Ok(op) = CoCreateInstance::<_, IFileOperation>(&FileOperation, None, CLSCTX_ALL) else { return };
         let _ = op.SetOwnerWindow(s().hwnd);
@@ -479,6 +510,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
     const M_PCOLOR0: i32 = 200;
     const M_PEMOJI0: i32 = 220;
     const M_PRESET: i32 = 260;
+    const M_PCUSTOM: i32 = 262;
     let i_ = |l: String, id: i32, icon: u16| Item::new(l, id).icon(icon);
     let novos = if paths.is_empty() { comum::novoarq::tipos() } else { Vec::new() };
     let mut items: Vec<Item> = Vec::new();
@@ -498,22 +530,8 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         }
         if all_dirs {
             items.push(i_(tr("Abrir em Nova Aba"), M_OPENTAB, 0xE8A7));
-            // Personalizar Pasta (Tahoe): fileira de cores e os símbolos
-            let cur = pastacor::get(&paths[0]);
-            let mut pers = i_(tr("Personalizar Pasta"), 0, 0xE790);
-            let mut row = Item::new(" ", 0);
-            for c in 0..pastacor::COUNT {
-                let (r, g, b) = pastacor::COLORS[c];
-                row.dots.push(Dot { id: M_PCOLOR0 + c as i32, rgb: (r as u32) << 16 | (g as u32) << 8 | b as u32, on: cur.as_ref().is_some_and(|i| i.color == c as i32) });
-            }
-            pers.sub.push(row);
-            pers.sub.push(Item::sep());
-            for (k, e) in pastacor::EMOJIS.iter().enumerate() {
-                pers.sub.push(Item::new(*e, M_PEMOJI0 + k as i32).checked(cur.as_ref().is_some_and(|i| i.emoji == *e)));
-            }
-            pers.sub.push(Item::sep());
-            pers.sub.push(Item::new(tr("Voltar ao Padrão"), M_PRESET).disabled(cur.is_none()));
-            items.push(pers);
+            // Personalizar Pasta… (macOS 26/27): abre um painel com a prévia, as cores e os emojis, não um submenu
+            items.push(i_(format!("{}…", tr("Personalizar Pasta")), M_PCUSTOM, 0xE790)); // a chave antiga: as traduções continuam
             items.push(i_(tr("Adicionar ao Dock"), M_DOCK, 0xE718)); // issue #469
             items.push(i_(tr("Adicionar ao Launchpad"), M_LAUNCHPAD, 0xE80A));
         } else {
@@ -671,6 +689,9 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
                 let _ = handlers[(id - M_WITH0) as usize].Invoke(&d);
             }
         }
+    }
+    if id == M_PCUSTOM && !paths.is_empty() {
+        crate::personalizar::show(s().hwnd, screen, paths.to_vec(), s().dark, s().tahoe, &s().ui_family.clone());
     }
     let n_emoji = pastacor::EMOJIS.len() as i32;
     if (M_PCOLOR0..M_PCOLOR0 + pastacor::COUNT as i32).contains(&id) || (M_PEMOJI0..M_PEMOJI0 + n_emoji).contains(&id) || id == M_PRESET {

@@ -8,7 +8,7 @@ use std::sync::RwLock;
 use crate::shell;
 
 /// as ações, na mesma ordem dos Ajustes (o índice + 1 é o código guardado no gancho; 0 = nada)
-pub const ACOES: [&str; 13] = ["launchpad", "spotlight", "mission", "siri", "ilha_ia", "central", "notificacoes", "ajustes", "finder", "mesa", "captura", "monitor", "bloquear"];
+pub const ACOES: [&str; 14] = ["launchpad", "spotlight", "mission", "siri", "ilha_ia", "central", "notificacoes", "ajustes", "finder", "mesa", "captura", "monitor", "bloquear", "estante"];
 
 pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
@@ -23,6 +23,9 @@ pub struct Atalho {
 }
 
 static TABELA: RwLock<Vec<Atalho>> = RwLock::new(Vec::new());
+/// os atalhos próprios (comum::atalhos_proprios): o código no gancho é PROPRIO + o índice nesta lista
+static PROPRIOS: RwLock<Vec<comum::atalhos_proprios::Atalho>> = RwLock::new(Vec::new());
+pub const PROPRIO: u8 = 100;
 static WIN_SOZINHA: AtomicU8 = AtomicU8::new(1);
 
 /// "ctrl+win+75" → (mods, vk)
@@ -49,6 +52,18 @@ pub fn recarregar() {
             v.push(Atalho { mods, vk, acao: i as u8 + 1 });
         }
     }
+    // os próprios vêm depois: o mesmo atalho numa ação fixa ganha (os Ajustes já tiram a repetição ao gravar)
+    let proprios = comum::atalhos_proprios::ler(&shell::setting(comum::atalhos_proprios::CHAVE, ""));
+    for (i, a) in proprios.iter().enumerate() {
+        if let Some((mods, vk)) = le(&a.teclas) {
+            if !v.iter().any(|x| x.mods == mods && x.vk == vk) {
+                v.push(Atalho { mods, vk, acao: PROPRIO + i as u8 });
+            }
+        }
+    }
+    if let Ok(mut p) = PROPRIOS.write() {
+        *p = proprios;
+    }
     if let Ok(mut t) = TABELA.write() {
         *t = v;
     }
@@ -71,6 +86,54 @@ pub fn win_sozinha() -> u8 {
 
 pub fn tem_atalhos() -> bool {
     TABELA.try_read().map(|t| !t.is_empty()).unwrap_or(false)
+}
+
+/// o atalho próprio de índice `i` (na thread da interface: o gancho só posta a mensagem)
+pub fn proprio(i: usize) -> Option<comum::atalhos_proprios::Atalho> {
+    PROPRIOS.read().ok()?.get(i).cloned()
+}
+
+/// roda o atalho próprio `i` (na thread da interface do Shell, pela mensagem que o gancho posta)
+pub fn executa_proprio(i: usize) {
+    use comum::atalhos_proprios::Tipo;
+    use comum::windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(a) = proprio(i) else { return };
+    let alvo = a.alvo.trim().trim_matches('"').to_string();
+    match a.tipo {
+        Tipo::Abrir => shell::abrir(None, &alvo, "", "", SW_SHOWNORMAL),
+        Tipo::Comando => {
+            let pasta = std::env::var("USERPROFILE").unwrap_or_default();
+            shell::abrir(None, "cmd.exe", &format!("/c {}", a.alvo.trim()), &pasta, SW_HIDE);
+        }
+        Tipo::Alternar => {
+            let t = alvo.to_lowercase();
+            let nome = t.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+            let casa = |x: &str| !x.is_empty() && (x == t || (!nome.is_empty() && x.rsplit(['\\', '/']).next() == Some(nome.as_str())));
+            match crate::apps::list().iter_mut().find(|ap| !ap.wins.is_empty() && (casa(&ap.exe) || casa(&ap.launch.to_lowercase()))) {
+                Some(ap) => crate::apps::activate(ap),
+                None => shell::abrir(None, &alvo, "", "", SW_SHOWNORMAL),
+            }
+        }
+        Tipo::ProximaTela | Tipo::Esquerda | Tipo::Direita | Tipo::CimaEsq | Tipo::CimaDir | Tipo::BaixoEsq | Tipo::BaixoDir | Tipo::Centro | Tipo::Maximizar => unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return;
+            }
+            let root = GetAncestor(fg, GA_ROOT);
+            if root.0.is_null() || crate::apps::is_shell_window(root) || GetWindowLongW(root, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+                return;
+            }
+            if a.tipo == Tipo::ProximaTela {
+                crate::encaixe::proxima_tela(root);
+            } else {
+                crate::encaixe::encaixar(root, a.tipo.id());
+            }
+        },
+        Tipo::ModoEscuro => crate::central::ilha_escuro(),
+        Tipo::Tocar => crate::atalhos::media_command("", "", 0),
+        Tipo::Proxima => crate::atalhos::media_command("", "", 1),
+        Tipo::Anterior => crate::atalhos::media_command("", "", 2),
+    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,52 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{find_window, makelparam, pc, reg_msg, wz};
 
+/// Alguns apps mantêm o menu nativo no F11. Só a faixa do menu pode
+/// separar o cliente do topo, sem título nem espaço para a barra do Shell.
+fn menu_cobre_topo(m: RECT, cliente: RECT, janela: RECT, menu: RECT) -> bool {
+    janela.left <= m.left && janela.top <= m.top && janela.right >= m.right && janela.bottom >= m.bottom
+        && cliente.left <= m.left && cliente.right >= m.right && cliente.bottom >= m.bottom
+        && menu.left <= m.left && menu.right >= m.right && menu.top <= m.top
+        && menu.bottom > m.top && (0..=2).contains(&(cliente.top - menu.bottom))
+}
+
+pub fn tela_cheia_com_menu(h: HWND, m: RECT, cliente: RECT) -> bool {
+    if cliente.top <= m.top || cliente.left > m.left || cliente.right < m.right || cliente.bottom < m.bottom {
+        return false;
+    }
+    unsafe {
+        let estilo = GetWindowLongW(h, GWL_STYLE) as u32;
+        if estilo & (WS_CHILD.0 | WS_CAPTION.0) != 0 || GetMenu(h).0.is_null() {
+            return false;
+        }
+        let mut janela = RECT::default();
+        let mut info = MENUBARINFO { cbSize: std::mem::size_of::<MENUBARINFO>() as u32, ..Default::default() };
+        GetWindowRect(h, &mut janela).is_ok()
+            && GetMenuBarInfo(h, OBJID_MENU, 0, &mut info).is_ok()
+            && menu_cobre_topo(m, cliente, janela, info.rcBar)
+    }
+}
+
+#[cfg(test)]
+mod testes_menu_f11 {
+    use super::*;
+
+    #[test]
+    fn menu_nativo_no_f11() {
+        for (x, y, altura) in [(0, 0, 38), (-2880, -1800, 19)] {
+            let m = RECT { left: x, top: y, right: x + 2880, bottom: y + 1800 };
+            let menu = RECT { bottom: y + altura, ..m };
+            let c = RECT { top: menu.bottom + 1, ..m };
+            assert!(menu_cobre_topo(m, c, m, menu));
+            assert!(!menu_cobre_topo(m, c, RECT { top: y + 60, ..m }, menu));
+            assert!(!menu_cobre_topo(m, RECT { top: c.top + 10, ..c }, m, menu));
+            assert!(!menu_cobre_topo(m, c, m, RECT { top: y + 1, ..menu }));
+            assert!(!menu_cobre_topo(m, RECT { right: c.right - 1, ..c }, m, menu));
+            assert!(!menu_cobre_topo(m, c, m, RECT::default()));
+        }
+    }
+}
+
 const T_SAFETY: usize = 0x4D4B;
 const T_PHOTO: usize = 0x4D4C;
 const SUBCLASS: usize = 0x414D504C;

@@ -1324,6 +1324,12 @@ fn do_uninstall() {
             write_text(&aj, &keep);
         }
     }
+    // as telas do Windows escondidas (esconder_telas_windows) e o DontShowUI (crash_mac): os valores de antes voltam
+    // (o Shell já devolve ao sair; isto cobre um Shell que caiu ou foi fechado à força)
+    let n = comum::telas_windows::devolver_do_arquivo(std::path::Path::new(&aj));
+    if n > 0 {
+        anota(&format!("{n} valores do registro (telas do Windows, relatório de erros) devolvidos como eram antes"));
+    }
     set_prog(0.25);
     status(&t("Removendo o início automático e os atalhos…", "Removing autostart and shortcuts…"));
     // só as tarefas desta edição (as do C++, "WacOS" e "WacOS Title Bars", ficam)

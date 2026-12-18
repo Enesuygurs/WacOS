@@ -1,5 +1,12 @@
 # Briefing completo do projeto (referência obrigatória para qualquer agente)
 
+> **18/12/2026: o C++ saiu do repositório.** O WacOS agora é só Rust, em `rust-teste/` (build:
+> `rust-teste\build-rust.ps1 -Unica`). Os caminhos `src/...`, os `.cpp`/`.h` e o `build.cmd` citados abaixo (e nos
+> outros documentos de `docs/`) são da edição em C++: o código e toda a história dele ficam na tag git `cpp-final`
+> (`git show cpp-final:src/shell/main.cpp`, por exemplo). Os módulos em Rust costumam ter o mesmo nome do `.cpp` de
+> origem (`src/shell/dock.cpp` -> `rust-teste/shell/src/dock.rs`). Saíram também o `build.cmd`, o mod do Windhawk
+> `docs/windhawk/bloqueio-sequoia/` e a carregadora `WacOSGancho.dll` em C++ (agora `rust-teste/gancho`, no_std).
+
 Atualizado em 2026-11-11. Leia inteiro antes de mudar qualquer coisa. Quando este documento e o código
 divergirem, o código manda; corrija o documento. Documentos de apoio: `docs/dock-e-barra-de-menus.md`,
 `docs/sem-explorer.md`, `docs/problemas-conhecidos.md`, `docs/pendencias.md`, `docs/estudo-bandeja.md`,

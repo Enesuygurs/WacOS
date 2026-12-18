@@ -270,6 +270,43 @@ mod tests {
     fn oversized_window_keeps_its_leading_edge_reachable() {
         assert_eq!(keep_inside_monitor(80, 1080, 100, 900), 20);
     }
+
+    #[test]
+    fn qt_maximized_window_over_menu_bar_moves_to_work_area() {
+        let mon = super::RECT { left: 2560, top: 155, right: 5120, bottom: 1595 };
+        let wa = super::RECT { left: 2560, top: 193, right: 5120, bottom: 1511 };
+        assert_eq!(super::decide_maximized_action(false, 146, mon, wa, mon, 10), super::MaxAction::MoveToWorkArea);
+    }
+
+    #[test]
+    fn borderless_fullscreen_window_clears_clip() {
+        let mon = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let wa = super::RECT { left: 0, top: 28, right: 1920, bottom: 1008 };
+        assert_eq!(super::decide_maximized_action(true, 0, mon, wa, mon, 10), super::MaxAction::ClearClip);
+    }
+
+    #[test]
+    fn frameless_maximized_extending_past_work_area_clips_to_work_area() {
+        let mon = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let wa = super::RECT { left: 0, top: 28, right: 1920, bottom: 1008 };
+        let fb = super::RECT { left: 0, top: 20, right: 1920, bottom: 1016 };
+        assert_eq!(super::decide_maximized_action(true, 20, fb, wa, mon, 10), super::MaxAction::ClipToWorkArea);
+    }
+
+    #[test]
+    fn captioned_custom_chrome_inside_work_area_clips_to_work_area() {
+        let mon = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let wa = super::RECT { left: 0, top: 28, right: 1920, bottom: 1008 };
+        assert_eq!(super::decide_maximized_action(false, 20, wa, wa, mon, 10), super::MaxAction::ClipToWorkArea);
+    }
+
+    #[test]
+    fn normal_maximized_inside_work_area_and_unreserved_monitor_ignore() {
+        let mon = super::RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let wa = super::RECT { left: 0, top: 28, right: 1920, bottom: 1008 };
+        assert_eq!(super::decide_maximized_action(false, 60, wa, wa, mon, 10), super::MaxAction::Ignore);
+        assert_eq!(super::decide_maximized_action(false, -8, mon, mon, mon, 10), super::MaxAction::Ignore);
+    }
 }
 unsafe extern "system" fn on_move_end(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if obj == OBJID_WINDOW.0 && child == CHILDID_SELF as i32 && !crate::encaixe::vai_encaixar(h) {
@@ -354,10 +391,17 @@ pub fn clamp_agora() {
         }
         TRUE
     }
+    // a conferência geral passa também pelas que têm a barra do Mac (ver TODAS)
+    TODAS.store(true, std::sync::atomic::Ordering::Relaxed);
     unsafe {
         let _ = EnumWindows(Some(enum_snap), LPARAM(0));
     }
+    TODAS.store(false, std::sync::atomic::Ordering::Relaxed);
 }
+/// Chrome/Claude/Discord maximizados antes de o WacOS abrir ficavam no tamanho da área do Windows (até a barra de
+/// tarefas, por baixo da barra de menus e do Dock): as com a barra do Mac só eram ajustadas pelo ampliar, ao maximizar.
+/// Na conferência geral (arranque, área de trabalho mudou) elas também voltam para a área do WacOS.
+static TODAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// confere todas as janelas de novo daqui a pouco (ao acordar e quando a área de trabalho volta a ter a barra de menus):
 /// o Windows reposiciona as janelas contra a tela inteira nessa hora e elas ficavam debaixo da barra (Huli_Reece, #Discord)
 pub fn reconferir_todas() {
@@ -407,6 +451,38 @@ pub fn stop() {
     }
     st.rechecks.clear();
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaxAction {
+    Ignore,
+    ClearClip,
+    ClipToWorkArea,
+    MoveToWorkArea,
+}
+
+fn decide_maximized_action(sem_titulo: bool, topo_cliente: i32, fb: RECT, wa: RECT, m: RECT, borda: i32) -> MaxAction {
+    let dentro = fb.top >= wa.top && fb.bottom <= wa.bottom && fb.left >= wa.left && fb.right <= wa.right;
+    let cobre_monitor = fb.top <= m.top && fb.bottom >= m.bottom;
+    if sem_titulo {
+        if cobre_monitor || dentro {
+            return MaxAction::ClearClip;
+        }
+        return MaxAction::ClipToWorkArea;
+    }
+    if wa == m {
+        return MaxAction::Ignore;
+    }
+    // Captioned maximized window whose DWM frame protrudes outside the work area
+    // (e.g. Qt window reset to full monitor rect on Win+L unlock, #641): move it back to wa.
+    if fb.top < wa.top - borda || fb.bottom > wa.bottom + borda {
+        return MaxAction::MoveToWorkArea;
+    }
+    // Frame fits wa, but client area still paints above wa.top / fb.top (custom-chrome meeting bar): clip.
+    if topo_cliente < wa.top && topo_cliente < fb.top {
+        return MaxAction::ClipToWorkArea;
+    }
+    MaxAction::Ignore
+}
+
 /// maximizada por cima da barra de menus e do Dock (issue #24): volta para a área de trabalho, com as bordas invisíveis
 /// para fora; até 3 vezes a cada maximizar, e quem volta exatamente para onde estava insiste no lugar dele
 pub fn maximizada(h: HWND) {
@@ -449,8 +525,8 @@ pub fn maximizada(h: HWND) {
         if palco::estacionada(h) || crate::janelas::fora_de_tudo(h) || crate::jogo::e_do_jogo(h) {
             return;
         }
-        if !GetPropW(h, w!("MacJanela")).is_invalid() {
-            return; // a da DLL usa o ampliar
+        if !GetPropW(h, w!("MacJanela")).is_invalid() && !TODAS.load(std::sync::atomic::Ordering::Relaxed) {
+            return; // a da DLL usa o ampliar (menos na conferência geral, ver TODAS)
         }
         // moldura própria (Electron sem moldura e afins): maximizada, ela pinta também a borda de 8 px que o Windows deixa
         // para fora da área de trabalho, e essa faixa escura aparecia através da barra de menus (a barra parecia cortada)
@@ -469,47 +545,44 @@ pub fn maximizada(h: HWND) {
         // a borda invisível de redimensionar fica para fora numa maximizada comum: só corrige quem passa dela
         let dpi = GetDpiForWindow(h);
         let borda = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + 2;
-        // Com barra de título, mas a área de cliente vai até o topo da janela (janela de reunião de vídeo): o quadro do DWM
-        // fica certo, só que o app pinta a borda de 8 px de cima, que aparecia através da barra de menus. O app devolve a
-        // janela ao lugar se ela for movida, então ela também é recortada
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+            return;
+        }
         let mut co = POINT::default();
         let topo_cliente = if ClientToScreen(h, &mut co).as_bool() { co.y } else { fb.top };
-        let conteudo_em_cima = !sem_titulo && topo_cliente < wa.top && topo_cliente < fb.top;
-        if sem_titulo || conteudo_em_cima {
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if !GetMonitorInfoW(hm, &mut mi).as_bool() {
-                return;
-            }
-            let m = mi.rcMonitor;
-            // tela cheia de verdade (jogo sem borda) cobre o monitor: nunca mexe
-            let dentro = fb.top >= wa.top && fb.bottom <= wa.bottom && fb.left >= wa.left && fb.right <= wa.right;
-            if (fb.top <= m.top && fb.bottom >= m.bottom) || (dentro && !conteudo_em_cima) {
+        match decide_maximized_action(sem_titulo, topo_cliente, fb, wa, mi.rcMonitor, borda) {
+            MaxAction::Ignore => return,
+            MaxAction::ClearClip => {
                 tira_recorte(h);
                 return;
             }
-            // o Chromium ignora o SetWindowPos numa maximizada: em vez de mover, recorta a janela na área de trabalho (a faixa
-            // de fora deixa de ser desenhada; o conteúdo continua igual)
-            let rel = RECT { left: (wa.left - wr.left).max(0), top: (wa.top - wr.top).max(0), right: (wa.right - wr.left).min(wr.right - wr.left), bottom: (wa.bottom - wr.top).min(wr.bottom - wr.top) };
-            let mut l = RECORTADAS.lock().unwrap();
-            if l.iter().any(|(x, r)| *x == k && *r == rel) {
+            MaxAction::ClipToWorkArea => {
+                // o Chromium ignora o SetWindowPos numa maximizada: em vez de mover, recorta a janela na área de trabalho (a faixa
+                // de fora deixa de ser desenhada; o conteúdo continua igual)
+                let rel = RECT { left: (wa.left - wr.left).max(0), top: (wa.top - wr.top).max(0), right: (wa.right - wr.left).min(wr.right - wr.left), bottom: (wa.bottom - wr.top).min(wr.bottom - wr.top) };
+                let mut l = RECORTADAS.lock().unwrap();
+                if l.iter().any(|(x, r)| *x == k && *r == rel) {
+                    return;
+                }
+                let nossa = l.iter().any(|(x, _)| *x == k);
+                let mut bx = RECT::default();
+                if !nossa && GetWindowRgnBox(h, &mut bx).0 != 0 {
+                    return; // a janela já tem uma região do próprio app
+                }
+                if l.len() > 64 {
+                    l.clear();
+                }
+                l.retain(|(x, _)| *x != k);
+                l.push((k, rel));
+                drop(l);
+                let _ = SetWindowRgn(h, CreateRectRgn(rel.left, rel.top, rel.right, rel.bottom), true);
+                log!("limites: maximizada '{}' pintava fora da área de trabalho: recortada nela", shell::class_name(h));
                 return;
             }
-            let nossa = l.iter().any(|(x, _)| *x == k);
-            let mut bx = RECT::default();
-            if !nossa && GetWindowRgnBox(h, &mut bx).0 != 0 {
-                return; // a janela já tem uma região do próprio app
+            MaxAction::MoveToWorkArea => {
+                tira_recorte(h);
             }
-            if l.len() > 64 {
-                l.clear();
-            }
-            l.retain(|(x, _)| *x != k);
-            l.push((k, rel));
-            drop(l);
-            let _ = SetWindowRgn(h, CreateRectRgn(rel.left, rel.top, rel.right, rel.bottom), true);
-            log!("limites: maximizada '{}' pintava fora da área de trabalho: recortada nela", shell::class_name(h));
-            return;
-        } else if fb.top >= wa.top - borda && fb.bottom <= wa.bottom + borda {
-            return;
         }
         if st.feitas.len() > 64 {
             st.feitas.clear();

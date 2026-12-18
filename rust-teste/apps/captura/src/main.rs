@@ -1399,8 +1399,40 @@ unsafe fn draw_bar(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, o: &Ov) {
         let g = i as f32 * 2.5 * sc;
         rt.FillRoundedRectangle(&rr(rf(bar.left - g, bar.top - g + 3.0 * sc, bar.right + g, bar.bottom + g + 3.0 * sc), 12.0 * sc + g, 12.0 * sc + g), br);
     }
-    br.SetColor(&col(0.15, 0.15, 0.16, 0.94));
-    rt.FillRoundedRectangle(&rr(bar, 12.0 * sc, 12.0 * sc), br);
+    // "Animações líquidas": a barra é vidro THICK do rust-glass
+    let liq = comum::liquido::ligado() && comum::tema::vidro();
+    // o fundo de verdade da barra: o pedaço da tela congelada atrás dela (o alvo é um HwndRenderTarget: o vidro é
+    // montado à parte e precisa do que está atrás)
+    let mut fundo = |d: &ID2D1DeviceContext| {
+        let img = &s.shot.img;
+        if img.w <= 0 || img.px.is_empty() {
+            return;
+        }
+        let m = 60.0 * sc;
+        let (dx, dy) = (ox - s.shot.vr.left as f32, oy - s.shot.vr.top as f32);
+        let x0 = ((bar.left - m + dx).floor() as i32).clamp(0, img.w);
+        let y0 = ((bar.top - m + dy).floor() as i32).clamp(0, img.h);
+        let x1 = ((bar.right + m + dx).ceil() as i32).clamp(0, img.w);
+        let y1 = ((bar.bottom + m + dy).ceil() as i32).clamp(0, img.h);
+        if x1 - x0 < 1 || y1 - y0 < 1 {
+            return;
+        }
+        let (cw, ch) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let mut px = Vec::with_capacity(cw * ch * 4);
+        for y in y0 as usize..y1 as usize {
+            let i = (y * img.w as usize + x0 as usize) * 4;
+            px.extend_from_slice(&img.px[i..i + cw * 4]);
+        }
+        let bp = D2D1_BITMAP_PROPERTIES1 { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_NONE, colorContext: std::mem::ManuallyDrop::new(None) };
+        if let Ok(b) = d.CreateBitmap(D2D_SIZE_U { width: cw as u32, height: ch as u32 }, Some(px.as_ptr() as *const c_void), (cw * 4) as u32, &bp) {
+            let dest = rf(x0 as f32 - dx, y0 as f32 - dy, x1 as f32 - dx, y1 as f32 - dy);
+            d.DrawBitmap(&b, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+        }
+    };
+    if !(liq && comum::kit::vidro_liquido_fundo(rt, bar, 12.0 * sc, true, comum::liquido::Material::THICK, false, Some(&mut fundo))) {
+        br.SetColor(&col(0.15, 0.15, 0.16, 0.94));
+        rt.FillRoundedRectangle(&rr(bar, 12.0 * sc, 12.0 * sc), br);
+    }
     br.SetColor(&col(1.0, 1.0, 1.0, 0.13));
     rt.DrawRoundedRectangle(&rr(inflate(bar, -0.5), 12.0 * sc, 12.0 * sc), br, 1.0, None);
     for after in [B_CLOSE, B_REGION, B_RREGION] {
@@ -1433,9 +1465,12 @@ unsafe fn draw_bar(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, o: &Ov) {
                 0.16
             };
         }
-        if al > 0.0 && b != B_CLOSE {
-            br.SetColor(&col(1.0, 1.0, 1.0, al));
-            rt.FillRoundedRectangle(&rr(rf(r.left + sc, r.top, r.right - sc, r.bottom), 7.0 * sc, 7.0 * sc), br);
+        // os botões sobre o vidro: incham, esticam para o dedo e acendem (Button do rust-glass)
+        let fundo_b = rf(r.left + sc, r.top, r.right - sc, r.bottom);
+        let (fundo_b, luz) = if liq && en { comum::kit::aperto_em_vidro(rt, fundo_b).unwrap_or((fundo_b, 0.0)) } else { (fundo_b, 0.0) };
+        if (al > 0.0 || luz > 0.003) && b != B_CLOSE {
+            br.SetColor(&col(1.0, 1.0, 1.0, al + luz));
+            rt.FillRoundedRectangle(&rr(fundo_b, 7.0 * sc, 7.0 * sc), br);
         }
         let c = pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let a_ = if !en {
@@ -1757,7 +1792,10 @@ fn show_options() {
     ]);
     let o = &a().ov[ss().bar_ov];
     let oh = o.h;
-    let p = POINT { x: ss().btn[B_OPTIONS].left, y: ss().btn[B_OPTIONS].top - (6.0 * o.m.sc) as i32 };
+    // abre para cima do botão, centrado nele, como no Mac (para baixo saía da tela: a barra fica no pé dela)
+    let b = ss().btn[B_OPTIONS];
+    let p = POINT { x: (b.left + b.right) / 2, y: b.top - (6.0 * o.m.sc) as i32 };
+    ctxmenu::above_next();
     let prev = unsafe {
         let prev = GetForegroundWindow();
         focus_for_menu(oh);
@@ -2258,6 +2296,20 @@ fn focus_for_menu(h: HWND) {
         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, m);
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, m);
         let _ = SetForegroundWindow(h);
+        // issue #336: o menu fecha na hora se a dona não está na frente (o laço do ctxmenu confere). A barra é
+        // WS_EX_NOACTIVATE e o truque do Alt nem sempre destrava o foco (o Shell segura o Alt com o mapeamento do Mac):
+        // o botão Opções "não fazia nada". Segunda tentativa: ligada à fila da janela da frente, como o Windows permite
+        if GetForegroundWindow() != h {
+            let fg = GetForegroundWindow();
+            let ft = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+            let me = GetCurrentThreadId();
+            let ligou = ft != 0 && ft != me && AttachThreadInput(ft, me, true).as_bool();
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            if ligou {
+                let _ = AttachThreadInput(ft, me, false);
+            }
+        }
     }
 }
 fn thumb_menu(h: HWND) {

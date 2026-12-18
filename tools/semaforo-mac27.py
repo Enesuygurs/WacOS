@@ -1,4 +1,4 @@
-# Gera src/comum/semaforo_mac27.inc: os botões fechar/minimizar/zoom do macOS 27 tirados pixel a pixel das capturas 2x
+# Gera rust-teste/comum/semaforo_mac27.inc: os botões fechar/minimizar/zoom do macOS 27 tirados pixel a pixel das capturas 2x
 # (512 Pixels), separados do fundo da janela. Cada um vira um quadrado de 36 × 36 px (o botão de 28 px e o brilho em
 # volta) em BGRA pré-multiplicado, para o semaforo.h desenhar escalado:
 #   0 fechar, 1 minimizar, 2 zoom (janela ativa, Finder-Home-Folder); 3 inativo claro (Finder-Get-Info);
@@ -39,7 +39,7 @@ for (name, cxx, cyy, bgc) in SRC:
             col = np.clip(bg + (p - bg) / al, 0, 255)  # a cor que, com essa opacidade, dá o pixel medido
             rgba[y, x] = [*col, al]
     out.append(rgba)
-fn = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', 'comum', 'semaforo_mac27.inc')
+fn = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'rust-teste', 'comum', 'semaforo_mac27.inc')
 with open(fn, 'w', encoding='utf-8') as f:
     f.write('// gerado por tools/semaforo-mac27.py: os botões do macOS 27 (captura 2x do Finder), 36 x 36 px BGRA pré-multiplicado\n')
     f.write('static const unsigned char MAC27_LIGHTS[5][36 * 36 * 4] = {\n')

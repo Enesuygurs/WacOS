@@ -297,6 +297,17 @@ fn load_file(p: &str) -> bool {
         true
     }
 }
+fn plain_document(path: &str) -> bool {
+    ext_lower(path) != "rtf"
+}
+
+#[test]
+fn document_mode_follows_the_saved_extension() {
+    assert!(!plain_document(r"C:\New folder\Draft.RTF"));
+    assert!(plain_document(r"C:\New folder\Draft.txt"));
+    assert!(plain_document(r"C:\New folder\Draft"));
+}
+
 fn save_to(p: &str) -> bool {
     unsafe {
         let w_ = wz(p);
@@ -319,7 +330,7 @@ fn save_to(p: &str) -> bool {
             message_box(&tr("Não foi possível salvar o documento."), "TextEdit", MB_OK | MB_ICONERROR);
             return false;
         };
-        let rtf = ext_lower(p) == "rtf";
+        let rtf = !plain_document(p);
         let encoding = a().encoding;
         let bom = encoding.bom();
         let mut bom_ok = true;
@@ -344,6 +355,18 @@ fn save_to(p: &str) -> bool {
             let _ = std::fs::remove_file(&temp);
             message_box(&tr("Não foi possível salvar o documento."), "TextEdit", MB_OK | MB_ICONERROR);
             return false;
+        }
+        if a().plain == rtf {
+            let mut range = CHARRANGE::default();
+            send(EM_EXGETSEL, 0, &mut range as *mut CHARRANGE as isize);
+            let contents = wz(&edit_text());
+            let _ = SetWindowTextW(a().edit, w!(""));
+            send(EM_SETTEXTMODE, if rtf { TM_RICHTEXT.0 } else { TM_PLAINTEXT.0 } as usize, 0);
+            let _ = SetWindowTextW(a().edit, pc(&contents));
+            a().plain = !rtf;
+            send(EM_EXSETSEL, 0, &mut range as *mut CHARRANGE as isize);
+            apply_theme();
+            layout();
         }
         a().path = p.to_string();
         send(EM_SETMODIFY, 0, 0);

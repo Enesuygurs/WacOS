@@ -2,6 +2,8 @@
 
 Thanks for wanting to help! Before you open a pull request, please read this.
 
+**Join the Discord:** [discord.gg/bDVydgSKPv](https://discord.gg/bDVydgSKPv). That is where we talk about what is being worked on, test builds and answer questions about the code before you start a PR.
+
 ## Who is listed as a contributor
 
 The contributors list is for people who really build WacOS. You show up as a contributor once you have

@@ -41,6 +41,9 @@ pub fn esconde() {
         }
         st.quer.clear();
         st.mostra.clear();
+        if crate::bolha::ligada() {
+            crate::bolha::dica(HWND::default(), "", false);
+        }
         if !st.wnd.0.is_null() {
             let _ = ShowWindow(st.wnd, SW_HIDE);
         }
@@ -72,6 +75,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
 fn mostra() {
     let st = s();
     if st.quer.is_empty() {
+        return;
+    }
+    if crate::bolha::ligada() {
+        // "Animações líquidas": a dica do rust-glass em vidro (bolha.rs)
+        crate::bolha::dica(st.dono, &st.quer, st.escuro);
+        st.mostra = st.quer.clone();
         return;
     }
     let Some(tf) = fonte() else { return };
@@ -171,6 +180,13 @@ pub fn quer(dono: HWND, texto: &str, escuro: bool) {
         return;
     }
     unsafe {
-        SetTimer(dono, TIMER, if aberta { 30 } else { 700 }, Some(tempo)); // já tinha dica aberta: a do vizinho na hora
+        let espera = if aberta {
+            30
+        } else if crate::bolha::ligada() {
+            crate::bolha::ATRASO_DICA_MS
+        } else {
+            700
+        };
+        SetTimer(dono, TIMER, espera, Some(tempo)); // já tinha dica aberta: a do vizinho na hora
     }
 }

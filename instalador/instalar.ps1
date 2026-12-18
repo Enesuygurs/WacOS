@@ -83,7 +83,7 @@ if ($build -lt 22621) {
 }
 
 # Shell aberto (atualização): fecha do jeito certo, devolvendo a barra do Windows. Quem fecha é o WacOSShell.exe do
-# pacote (--sair, src\shell\ajudante.cpp), sem C# embutido no script (o antivírus estranhava)
+# pacote (--sair, rust-teste\shell\src\ajudante.rs), sem C# embutido no script (o antivírus estranhava)
 # um WacOSShell.exe que já tem o modo ajudante (os antigos abririam o Shell em vez de ajudar)
 function Ajudante([string[]]$lista) {
     foreach ($e in $lista) {
@@ -234,7 +234,8 @@ $catalogo = @(
     'WacOSCalculator|Calculator', 'WacOSNotes|Notes', 'WacOSScreenshot|Screenshot', 'WacOSPreview|Preview', 'WacOSReminders|Reminders',
     'WacOSCalendar|Calendar', 'WacOSTextEdit|TextEdit', 'WacOSClock|Clock', 'WacOSWeather|Weather', 'WacOSContacts|Contacts',
     'WacOSPhotos|Photos', 'WacOSTimeMachine|Time Machine', 'WacOSMusic|Music', 'WacOSQuickTime|QuickTime Player',
-    'WacOSForceQuit|Force Quit Applications'
+    'WacOSForceQuit|Force Quit Applications', 'WacOSArchiveUtility|Archive Utility',
+    'WacOSMaps|Maps', 'WacOSAppStore|App Store', 'WacOSSafari|Safari'
 ) | ForEach-Object { $p = $_ -split '\|'; [pscustomobject]@{ Exe = $p[0]; Nome = $p[1] } } | Where-Object { Test-Path (Join-Path $dest "bin\$($_.Exe).exe") }
 if (-not $Atualizar -and -not $Silencioso) {
     Write-Host ""

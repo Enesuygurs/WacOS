@@ -47,7 +47,16 @@ pub enum Ev {
     /// versão nova de uma extensão baixada (id no motor, pasta, pasta nova)
     ExtAtualizada(String, String, String),
     /// a sincronização com o Chrome terminou (favoritos, visitas, extensões novos)
-    Sincronizado(usize, usize, usize),
+    Sincronizado(Box<crate::chrome::Lido>),
+    /// Sincronizar entre computadores: o que os outros PCs têm (e se avisa o resultado)
+    SincronizadoPasta(Box<crate::sincronia::Lidos>, bool),
+    /// tradução: (aba, primeiro texto, textos traduzidos, último lote) e o erro do serviço
+    Traduzido(u32, usize, Vec<String>, bool),
+    ErroTraducao(u32),
+    /// a página enviou um formulário com senha: (site, usuário, senha)
+    SalvarSenha(String, String, String),
+    /// a resposta do Windows Hello (None: sem Hello) e onde fica o botão (para o campo da senha da conta)
+    Desbloqueio(Option<bool>, f32, f32, f32, f32),
 }
 
 /// um item do menu do motor (lido no evento; o menu abre depois, fora dele)
@@ -155,9 +164,13 @@ const BORDA_JS: &str = r#"(() => {
 })();"#;
 
 pub fn postar(e: Ev) {
+    postar_em(a().hwnd, e);
+}
+/// para threads: a janela vem guardada de antes (a thread não lê o estado da janela)
+pub fn postar_em(h: HWND, e: Ev) {
     let b = Box::into_raw(Box::new(e));
     unsafe {
-        if PostMessageW(a().hwnd, WM_WEB, WPARAM(0), LPARAM(b as isize)).is_err() {
+        if PostMessageW(h, WM_WEB, WPARAM(0), LPARAM(b as isize)).is_err() {
             drop(Box::from_raw(b));
         }
     }
@@ -266,7 +279,20 @@ pub fn criar(id: u32) {
 }
 
 fn configurar(id: u32, ctl: ICoreWebView2Controller) {
-    let Ok(wv) = (unsafe { ctl.CoreWebView2() }) else { return };
+    // a aba fechou (ou o Grupo de Abas trocou) enquanto o motor criava: fecha o controlador, senão a página ficava
+    // viva e escondida (carregando, tocando som)
+    if a().aba(id).is_none() {
+        fechar(&ctl);
+        return;
+    }
+    let Ok(wv) = (unsafe { ctl.CoreWebView2() }) else {
+        // sem o CoreWebView2 a aba tenta de novo na próxima vez (criando = true travava a aba sem motor)
+        if let Some(t) = a().aba_mut(id) {
+            t.criando = false;
+        }
+        fechar(&ctl);
+        return;
+    };
     unsafe {
         // Tahoe / Golden Gate: o efeito da borda de rolagem do Safari 26. O conteúdo que passa pela borda de cima da
         // página fica desfocado (backdrop-filter do próprio Chromium) e some na cor da barra, só depois de rolar.
@@ -275,13 +301,39 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             let js = wz(BORDA_JS);
             let _ = wv.AddScriptToExecuteOnDocumentCreated(pc(&js), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))));
         }
+        // Senhas: o formulário enviado avisa o Safari (o cofre pergunta se guarda)
+        if !a().privado {
+            let js = wz(crate::senhas::CAPTURA_JS);
+            let _ = wv.AddScriptToExecuteOnDocumentCreated(pc(&js), &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))));
+        }
+        // as mensagens dos scripts do Safari na página (chrome.webview.postMessage com {"sf": ...})
+        let mut tk0 = EventRegistrationToken::default();
+        let _ = wv.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let origem = texto_de(|p| args.Source(p));
+                let txt = texto_de(|p| args.TryGetWebMessageAsString(p));
+                if txt.len() > 64 * 1024 {
+                    return Ok(());
+                }
+                if let Ok(j) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    match j.get("sf").and_then(|v| v.as_str()) {
+                        Some("senha") => crate::senhas::mensagem(&origem, &j),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            })),
+            &mut tk0,
+        );
         if let Ok(st) = wv.Settings() {
             let _ = st.SetIsStatusBarEnabled(true);
             let _ = st.SetAreDevToolsEnabled(true);
             let _ = st.SetIsZoomControlEnabled(true);
             if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
                 // AutoPreenchimento: senhas e formulários (guardados no perfil do Chromium; Ajustes > Preenchimento)
-                let _ = s4.SetIsPasswordAutosaveEnabled(a().ajustes.autofill_senhas);
+                // as senhas ficam com o cofre do Safari (senhas.rs): o balão do motor competiria com a pergunta dele
+                let _ = s4.SetIsPasswordAutosaveEnabled(false);
                 let _ = s4.SetIsGeneralAutofillEnabled(a().ajustes.autofill_geral);
             }
             let _ = st.SetIsScriptEnabled(a().ajustes.javascript);
@@ -518,30 +570,56 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 &mut tk,
             );
         }
-        // rastreadores conhecidos: bloqueados e contados no Relatório de Privacidade
-        if a().ajustes.bloquear_rastreadores {
-            for r in dados::RASTREADORES {
-                let f = wz(&format!("*://*.{r}/*"));
+        // bloqueio de conteúdo: os rastreadores conhecidos (contados no Relatório de Privacidade) e, com o
+        // bloqueador ligado, os servidores de anúncio e de rastreio das listas EasyList e EasyPrivacy (bloqueador.rs).
+        // Os rastreadores sozinhos têm um filtro por servidor; com as listas, o motor manda todo pedido para conferir
+        let anuncios = a().ajustes.bloquear_anuncios;
+        if a().ajustes.bloquear_rastreadores || anuncios {
+            if anuncios {
+                let f = wz("*");
                 let _ = wv.AddWebResourceRequestedFilter(pc(&f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-                let f = wz(&format!("*://{r}/*"));
-                let _ = wv.AddWebResourceRequestedFilter(pc(&f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            } else {
+                for r in dados::RASTREADORES {
+                    let f = wz(&format!("*://*.{r}/*"));
+                    let _ = wv.AddWebResourceRequestedFilter(pc(&f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                    let f = wz(&format!("*://{r}/*"));
+                    let _ = wv.AddWebResourceRequestedFilter(pc(&f), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                }
             }
             let _ = wv.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let Ok(req) = args.Request() else { return Ok(()) };
                     let u = texto_de(|p| req.Uri(p));
-                    if let Some(r) = dados::rastreador_de(&u) {
-                        if let Some(env) = a().env.clone() {
-                            let frase = wz("Blocked");
-                            let cab = wz("");
-                            if let Ok(resp) = env.CreateWebResourceResponse(None, 403, pc(&frase), pc(&cab)) {
-                                let _ = args.SetResponse(&resp);
-                            }
+                    if !u.starts_with("http") {
+                        return Ok(());
+                    }
+                    let pagina = a().aba(id).map(|t| t.url.clone()).unwrap_or_default();
+                    if crate::bloqueador::desligado_em(&pagina) {
+                        return Ok(());
+                    }
+                    // o que bloquear e o nome que entra no Relatório de Privacidade (só os rastreadores contam)
+                    let rastreador = if a().ajustes.bloquear_rastreadores { dados::rastreador_de(&u).map(str::to_string) } else { None };
+                    let bloquear = match (&rastreador, a().ajustes.bloquear_anuncios) {
+                        (Some(_), _) => Some(rastreador.clone()),
+                        (None, true) => match crate::bloqueador::bloquear(&u, &pagina) {
+                            Some(true) => Some(Some(dados::dominio(&u))),
+                            Some(false) => Some(None),
+                            None => None,
+                        },
+                        (None, false) => None,
+                    };
+                    let Some(conta) = bloquear else { return Ok(()) };
+                    if let Some(env) = a().env.clone() {
+                        let frase = wz("Blocked");
+                        let cab = wz("");
+                        if let Ok(resp) = env.CreateWebResourceResponse(None, 403, pc(&frase), pc(&cab)) {
+                            let _ = args.SetResponse(&resp);
                         }
-                        let site = a().aba(id).map(|t| dados::dominio(&t.url)).unwrap_or_default();
+                    }
+                    if let Some(r) = conta {
                         if !a().privado {
-                            dados::anotar_rastreador(r, &site);
+                            dados::anotar_rastreador(&r, &dados::dominio(&pagina));
                         }
                     }
                     Ok(())
@@ -571,15 +649,19 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
         let _ = ctl.SetZoomFactor(z);
         let _ = ctl.SetIsVisible(false);
     }
-    let pend = a().aba_mut(id).map(|t| {
+    let z = a_zoom();
+    let Some(pend) = a().aba_mut(id).map(|t| {
         t.ctl = Some(ctl.clone());
         t.wv = Some(wv.clone());
         t.criando = false;
-        t.zoom = a_zoom();
+        t.zoom = z;
         t.pendente.take()
-    });
+    }) else {
+        fechar(&ctl);
+        return;
+    };
     crate::medir("controlador criado");
-    if let Some(Some(u)) = pend {
+    if let Some(u) = pend {
         navegar_wv(&wv, &u);
     }
     // o perfil do motor existe: as extensões (as da fila e a lista)
@@ -642,9 +724,10 @@ var m=document.querySelector('meta[name="theme-color"]');return r||(m?m.content:
 
 /// Buscar na página: window.find e a contagem pelo texto (o WebView2 desta versão não tem a API de busca)
 pub fn buscar(wv: &ICoreWebView2, termo: &str, voltar: bool, novo: bool) {
-    let t = termo.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', " ");
+    // o termo vira uma string JS pelo serde (aspas, barras, \r e qualquer outro caractere colado)
+    let t = serde_json::to_string(&termo.replace(['\r', '\n'], " ")).unwrap_or_else(|_| "\"\"".into());
     let js = format!(
-        r#"(function(){{var q='{t}';if(!q){{getSelection().removeAllRanges();return [0,0];}}
+        r#"(function(){{var q={t};if(!q){{getSelection().removeAllRanges();return [0,0];}}
 var tx=(document.body&&document.body.innerText||'').toLowerCase(),n=0,p=0,ql=q.toLowerCase();while((p=tx.indexOf(ql,p))>=0){{n++;p+=ql.length;}}
 if({novo}){{getSelection().removeAllRanges();window.__sfI=0;}}
 var ok=window.find(q,false,{voltar},true,false,false,false);
@@ -792,6 +875,19 @@ pub fn limpar_dados() {
     }
 }
 
+/// os dados dos sites (cookies, cache, armazenamento) gravados a partir de `desde` (segundos desde 1970)
+pub fn limpar_dados_desde(desde: i64) {
+    let Some(wv) = a().abas.iter().find_map(|t| t.wv.clone()) else { return };
+    unsafe {
+        if let Ok(p) = wv.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()) {
+            if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
+                let ate = dados::agora() as f64 + 60.0;
+                let _ = p2.ClearBrowsingDataInTimeRange(COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_PROFILE, desde as f64, ate, &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))));
+            }
+        }
+    }
+}
+
 pub fn fechar(ctl: &ICoreWebView2Controller) {
     unsafe {
         let _ = ctl.Close();
@@ -882,7 +978,14 @@ pub fn cdp_resposta(wv: &ICoreWebView2, metodo: &str, json: &str, f: impl FnOnce
 
 /// Lista de Leitura: guarda a página atual (MHTML) para ler offline; devolve o caminho por `f`
 pub fn guardar_offline(wv: &ICoreWebView2, url: &str, f: impl FnOnce(String) + 'static) {
-    let nome: String = url.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(80).collect();
+    // o começo do endereço (legível) e um código do endereço inteiro: dois artigos longos do mesmo site
+    // tinham os mesmos 80 primeiros caracteres e um apagava a cópia do outro
+    let mut h: u32 = 0x811c_9dc5;
+    for b in url.bytes() {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    let comeco: String = url.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(60).collect();
+    let nome = format!("{comeco}_{h:08x}");
     let destino = dados::pasta_offline().join(format!("{nome}.mhtml"));
     cdp_resposta(wv, "Page.captureSnapshot", r#"{"format":"mhtml"}"#, move |r| {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r) {
@@ -903,7 +1006,7 @@ pub fn aplicar_seguranca() {
             if let Ok(st) = wv.Settings() {
                 let _ = st.SetIsScriptEnabled(a().ajustes.javascript);
                 if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
-                    let _ = s4.SetIsPasswordAutosaveEnabled(a().ajustes.autofill_senhas);
+                    let _ = s4.SetIsPasswordAutosaveEnabled(false);
                     let _ = s4.SetIsGeneralAutofillEnabled(a().ajustes.autofill_geral);
                 }
             }

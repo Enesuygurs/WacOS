@@ -1,5 +1,5 @@
 //! Painel de Cores e Painel de Fontes do Mac no lugar das janelas "Cor" (ChooseColor) e "Fonte" (ChooseFont) do
-//! Windows, por fora, como a Executar (executar.rs). `cores_mac=1` e `fontes_mac=1` ligam; desligados por padrão;
+//! Windows, por fora, como a Executar (executar.rs). `cores_mac=0` e `fontes_mac=0` desligam; ligados por padrão;
 //! de fora no Leopard. As duas são diálogos clássicos com controles de id fixo (sem depender do idioma):
 //!  - Cor: campos Matiz/Sat./Lum./Vermelho/Verde/Azul (703..708) e "Definir cores personalizadas >>" (719);
 //!  - Fonte: listas Fonte (1136), Estilo (1137) e Tamanho (1138).
@@ -8,6 +8,9 @@
 //! na Fonte, as letras no campo de cada lista, que acha o item sozinha) e aperta OK nela. Cancelar/Esc aperta Cancelar.
 //! Se ela não fechar em 2,5 s (outra pergunta dela, programa ocupado), volta para a tela. O programa recebe a resposta
 //! pelo caminho de sempre. Porte de a35bd0b (branch nativo, testado na VM).
+//! Os nossos apps pedem o Painel de Cores direto, sem janela do Windows nenhuma (abrir_direto): o app manda
+//! "WacOSPainelDeCores" à ShellMensagens (wParam = a janela que recebe a resposta, lParam = 0xRRGGBB) e recebe
+//! "WacOSCorEscolhida" (wParam 1 = OK / 0 = Cancelar, lParam = 0xRRGGBB).
 #![allow(dead_code)]
 
 use comum::windows::core::*;
@@ -53,6 +56,8 @@ struct Lido {
     familia: String,
     estilo: String,
     tamanho: String,
+    /// pedido direto de um app nosso (dlg = a janela que recebe "WacOSCorEscolhida")
+    direto: bool,
 }
 #[derive(Default)]
 struct S {
@@ -108,6 +113,8 @@ struct S {
     hover_linha: i32,
     fechando_em: f64,
     foto: bool,
+    /// aberto por abrir_direto: st.dlg é a janela do app que recebe a resposta, não uma janela do Windows
+    direto: bool,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn g() -> &'static mut S {
@@ -118,8 +125,8 @@ fn ligado(m: Modo) -> bool {
         return false;
     }
     match m {
-        Modo::Cor => shell::setting("cores_mac", "0") == "1",
-        Modo::Fonte => shell::setting("fontes_mac", "0") == "1",
+        Modo::Cor => shell::setting("cores_mac", "1") == "1",
+        Modo::Fonte => shell::setting("fontes_mac", "1") == "1",
         Modo::Nada => false,
     }
 }
@@ -387,7 +394,7 @@ pub fn take(dlg: HWND) -> bool {
     let (h, wnd) = (dlg.0 as isize, g().wnd.0 as isize);
     std::thread::spawn(move || {
         let dlg = HWND(h as *mut _);
-        let mut l = Lido { dlg: h, onde, modo: m, rgb: [0; 3], familias: Vec::new(), mono: Vec::new(), familia: String::new(), estilo: String::new(), tamanho: String::new() };
+        let mut l = Lido { dlg: h, onde, modo: m, rgb: [0; 3], familias: Vec::new(), mono: Vec::new(), familia: String::new(), estilo: String::new(), tamanho: String::new(), direto: false };
         if m == Modo::Cor {
             for k in 0..3 {
                 l.rgb[k] = texto(item(dlg, ID_COR[k])).trim().parse::<i32>().unwrap_or(0).clamp(0, 255);
@@ -418,6 +425,7 @@ fn abrir(l: Box<Lido>) {
         return;
     }
     st.dlg = dlg;
+    st.direto = l.direto;
     st.onde = l.onde;
     st.modo = l.modo;
     st.hover = -1;
@@ -485,6 +493,7 @@ fn esconde() {
         ui::frame_clock(st.wnd, WM_PN_FRAME, true);
     }
     st.dlg = HWND::default();
+    st.direto = false;
     st.modo = Modo::Nada;
     st.arrasto = 0;
 }
@@ -521,6 +530,17 @@ fn fechar(ok: bool) {
     }
     let (dlg, onde, modo) = (st.dlg.0 as isize, st.onde, st.modo);
     let rgb = para_rgb(st.h, st.sat, st.v);
+    if st.direto {
+        // pedido de um app nosso: só a resposta, sem janela do Windows para preencher
+        st.direto = false;
+        let cor = ((rgb.0.clamp(0, 255) as u32) << 16) | ((rgb.1.clamp(0, 255) as u32) << 8) | rgb.2.clamp(0, 255) as u32;
+        unsafe {
+            let _ = PostMessageW(HWND(dlg as *mut _), reg_msg("WacOSCorEscolhida"), WPARAM(ok as usize), LPARAM(cor as isize));
+        }
+        esconde();
+        log!("cores: painel direto respondeu ({ok}, #{cor:06X})");
+        return;
+    }
     let (fam, est, tam) = (st.familia.clone(), st.estilo.clone(), st.tamanho.clone());
     esconde();
     std::thread::spawn(move || unsafe {
@@ -617,7 +637,16 @@ unsafe fn botao(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, i: usize, ro
         }
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, if down { 0.30 } else { 0.20 }) } else if down { col(0.90, 0.90, 0.92, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
     }
-    dc.FillRoundedRectangle(&rr(r, rad, rad), br);
+    // "Animações líquidas": incha, estica para o dedo e acende ao apertar (Button do rust-glass sobre vidro)
+    let rt_: ID2D1RenderTarget = dc.cast().unwrap();
+    if let Some((rg, luz)) = comum::kit::aperto_em_vidro(&rt_, r) {
+        let rad = (rg.bottom - rg.top).min(rad * 2.0) / 2.0;
+        dc.FillRoundedRectangle(&rr(rg, rad, rad), br);
+        br.SetColor(&col(1.0, 1.0, 1.0, luz));
+        dc.FillRoundedRectangle(&rr(rg, rad, rad), br);
+    } else {
+        dc.FillRoundedRectangle(&rr(r, rad, rad), br);
+    }
     txt(dc, br, rotulo, &fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER), r, if padrao { col(1.0, 1.0, 1.0, 1.0) } else { texto });
 }
 /// os 48 lápis do painel Cores do Mac (Cantaloupe… Nickel), 8 por fileira, na ordem dele
@@ -1386,9 +1415,40 @@ pub fn stop() {
     let st = g();
     unsafe {
         if !st.dlg.0.is_null() && IsWindow(st.dlg).as_bool() {
-            let _ = SetWindowPos(st.dlg, HWND_TOP, st.onde.left, st.onde.top, 0, 0, SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+            if st.direto {
+                let _ = PostMessageW(st.dlg, reg_msg("WacOSCorEscolhida"), WPARAM(0), LPARAM(0)); // o app fica sem cor nova
+            } else {
+                let _ = SetWindowPos(st.dlg, HWND_TOP, st.onde.left, st.onde.top, 0, 0, SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
+            }
         }
     }
+}
+/// "WacOSPainelDeCores": um app nosso pediu o Painel de Cores (no lugar do ChooseColor do Windows)
+pub fn msg_pedido() -> u32 {
+    static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *M.get_or_init(|| reg_msg("WacOSPainelDeCores"))
+}
+/// o Painel de Cores para um app nosso: `resposta` recebe "WacOSCorEscolhida"; o painel fica sobre a dona dela.
+/// Vale também no Leopard e com cores_mac desligado (é o nosso app pedindo, não a janela do Windows)
+pub fn abrir_direto(resposta: HWND, rgb: u32) {
+    let st = g();
+    unsafe {
+        if !IsWindow(resposta).as_bool() {
+            return;
+        }
+        if !st.dlg.0.is_null() && IsWindow(st.dlg).as_bool() {
+            // já há um painel aberto: este pedido fica sem cor nova (o app não espera para sempre)
+            let _ = PostMessageW(resposta, reg_msg("WacOSCorEscolhida"), WPARAM(0), LPARAM(rgb as isize));
+            return;
+        }
+    }
+    let mut onde = RECT::default();
+    unsafe {
+        let dona = GetWindow(resposta, GW_OWNER).unwrap_or(resposta);
+        let _ = GetWindowRect(dona, &mut onde);
+    }
+    let rgb = [((rgb >> 16) & 0xFF) as i32, ((rgb >> 8) & 0xFF) as i32, (rgb & 0xFF) as i32];
+    abrir(Box::new(Lido { dlg: resposta.0 as isize, onde, modo: Modo::Cor, rgb, familias: Vec::new(), mono: Vec::new(), familia: String::new(), estilo: String::new(), tamanho: String::new(), direto: true }));
 }
 /// modo foto: --painel=cores ou --painel=fontes
 pub fn foto(tela_w: f32, tela_h: f32, fontes: bool, aba: usize) {

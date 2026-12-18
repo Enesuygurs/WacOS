@@ -1,6 +1,6 @@
 //! Win+X (o menu "Quick Link" do Windows, com Gerenciador de Dispositivos, Terminal, Desligar...) no menu do Mac:
 //! os mesmos itens no menu de vidro do WacOS (comum::ctxmenu), abaixo da Apple, e cada um abre o nosso quando existe
-//! (Monitor de Atividade, Ajustes do Sistema, Finder, Spotlight, Terminal). `winx_mac=1` liga; desligado por padrão;
+//! (Monitor de Atividade, Ajustes do Sistema, Finder, Spotlight, Terminal). `winx_mac=0` desliga; ligado por padrão;
 //! fora do Leopard. Só com o gancho completo do teclado (o mesmo do Win+E/Win+D); desligado, o Win+X segue para o
 //! Windows como sempre.
 use comum::ctxmenu::{self, Item};
@@ -12,7 +12,7 @@ use comum::*;
 use crate::{liquid, log, menubar, mesa, shell};
 
 pub fn ligado() -> bool {
-    shell::setting("winx_mac", "0") == "1" && !liquid::leopard()
+    shell::setting("winx_mac", "1") == "1" && !liquid::leopard()
 }
 /// os itens, na ordem do Win+X do Windows 11 (ids: 1..=99 ações daqui; 100+ o menu da Apple), cada um com o seu
 /// símbolo como no menu da Apple do macOS 26 (o Sequoia não mostra os símbolos; o menu de vidro decide pelo tema)

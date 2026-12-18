@@ -223,12 +223,18 @@ const MEDIO_H: f32 = 158.0;
 const K_MEDIO_MENU: u64 = 0xA100_0000_0000_0050;
 /// a janela: o maior tamanho (aberta) com folga para a mola e a sombra; com a ilha compacta/média/grande, cresce junto
 fn wmax() -> f32 {
-    if ia().grande {
+    let w = if ia().grande {
         WMAX0.max(panel_w() + 38.0 + 40.0)
     } else if ia().medio {
         WMAX0.max(MEDIO_W + 38.0 + 40.0)
     } else {
         WMAX0
+    };
+    // "Animações líquidas": folga para o estique do rust-glass (até ~16 % mais larga) e para a gota da 2ª atividade
+    if comum::liquido::ligado() {
+        w * (1.0 + comum::liquido::ThumbFlex::THUMB.amount) + 2.0 * (PILL_H + 10.0)
+    } else {
+        w
     }
 }
 fn hmax() -> f32 {
@@ -259,6 +265,15 @@ struct Spr {
 }
 impl Spr {
     fn step(&mut self, dt_ms: f32, response: f32, damping: f32, eps: f32) -> bool {
+        if comum::liquido::ligado() {
+            // "Animações líquidas": a solução exata da mola do rust-glass (igual em qualquer taxa de quadros, interrompível)
+            let mut m = comum::liquido::Spring::new(self.x);
+            m.velocity = self.v;
+            let mexe = m.step_within(self.t, comum::liquido::Tuning::new(response, damping), dt_ms / 1000.0, eps);
+            self.x = m.value;
+            self.v = m.velocity;
+            return mexe;
+        }
         let wn = 6.283_185_3 / response;
         let (k, c) = (wn * wn, 4.0 * std::f32::consts::PI * damping / response);
         let mut left = dt_ms / 1000.0;
@@ -472,6 +487,12 @@ struct S {
     frame_at: f64,
     spring_kind: i32,
     w: Spr,
+    /// "Animações líquidas": a aceleração da largura suavizada (ThumbFlex do rust-glass): a ilha estica ao acelerar
+    /// e encolhe na altura, mantendo a área
+    estica: comum::liquido::Spring,
+    /// "Animações líquidas": duas atividades ao mesmo tempo (música e timer): a segunda sai da ilha como uma gota
+    /// (SplitButton do rust-glass: mola 0,40 / 0,72) e se separa, ou volta e se funde
+    dupla: comum::liquido::Spring,
     h: Spr,
     rt: Spr,
     rb: Spr,
@@ -581,6 +602,8 @@ fn s() -> &'static mut S {
         frame_at: 0.0,
         spring_kind: 0,
         w: Spr::default(),
+        estica: comum::liquido::Spring::new(0.0),
+        dupla: comum::liquido::Spring::new(0.0),
         h: Spr::default(),
         rt: Spr::default(),
         rb: Spr::default(),
@@ -2272,6 +2295,27 @@ fn shelf_add(p: &str) {
     }
     shelf_save();
 }
+/// a Estante da borda (prateleira.rs) usa a mesma lista
+pub fn estante() -> Vec<String> {
+    s().shelf.clone()
+}
+pub fn estante_adiciona(p: &str) {
+    shelf_add(p);
+}
+pub fn estante_tira(p: &str) {
+    let st = s();
+    let n = st.shelf.len();
+    st.shelf.retain(|x| x != p);
+    if st.shelf.len() != n {
+        shelf_save();
+    }
+}
+/// arrastar um item da Estante da borda para fora (o mesmo do arrasto na Ilha)
+pub fn estante_arrasta(p: &str) {
+    if let Some(i) = s().shelf.iter().position(|x| x == p) {
+        shelf_drag_out(i);
+    }
+}
 fn shelf_icon(rt: &ID2D1RenderTarget, p: &str) -> Option<ID2D1Bitmap> {
     let st = s();
     if let Some(b) = st.shelf_icons.get(p) {
@@ -3059,6 +3103,14 @@ fn timer_start(minutes: f64) {
     log!("ilha: timer de {minutes:.0} min");
     crate::isla_bridge::push_timer(&tr("Timer"), &clock(st.t_total / 1000.0), 1.0, false);
     update();
+}
+/// o Spotlight ("timer 10 min"): false = Ilha desligada, quem chamou usa o Relógio
+pub fn timer_de_fora(segundos: u32) -> bool {
+    if !on() {
+        return false;
+    }
+    px_timer_inicia(segundos);
+    true
 }
 fn timer_stop() {
     let st = s();
@@ -8095,7 +8147,8 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                     sym(dc, br, "timer", rf(rx + 3.0, cy - 5.0, rx + 13.0, cy + 5.0), ORANGE);
                 }
             }
-            if st.t_run {
+            // com a gota do timer ao lado (duas atividades), a ilha da música mostra as barrinhas
+            if st.t_run && !(m == Mode::Media && st.dupla.value > 0.5) {
                 text(dc, br, &clock(timer_left() / 1000.0), &f.wing_r, rf(wing_r - 60.0, cy - 8.0, wing_r, cy + 8.0), if st.t_paused { GRAY } else { ORANGE });
             } else if claude_ativo() {
                 // música tocando e o Claude trabalhando: a estrela no lugar das barrinhas
@@ -8289,14 +8342,60 @@ fn outline(p: RectF, rb: f32) -> Option<ID2D1PathGeometry> {
 }
 fn shape_rect() -> RectF {
     let st = s();
-    let (w, h, top) = (st.w.x.max(1.0), st.h.x.max(1.0), top_off());
+    let (mut w, mut h, top) = (st.w.x.max(1.0), st.h.x.max(1.0), top_off());
+    if comum::liquido::ligado() && !anim::reduce_motion() {
+        // o estique do rust-glass: amount × tanh(aceleração / at), a largura cresce e a altura cede (área igual)
+        let f = comum::liquido::ThumbFlex::THUMB;
+        let k = 1.0 + f.amount * ((st.estica.velocity / 1000.0) / (f.at * (h / 24.0).clamp(1.0, 3.0))).tanh();
+        w *= k;
+        h /= k;
+    }
     rf((wmax() - w) / 2.0, top, (wmax() + w) / 2.0, top + h)
 }
 /// o recorte da janela para a forma atual (px da janela)
+/// a gota da segunda atividade: centro, raio e o progresso (0 = dentro da ilha, 1 = separada ao lado)
+fn dupla_gota(p: RectF) -> Option<(Ponto, f32, f32)> {
+    let st = s();
+    let d = st.dupla.value;
+    if d <= 0.01 {
+        return None;
+    }
+    let r = (if notch() { st.bar_pt } else { PILL_H }) / 2.0;
+    let (x0, x1) = (p.right - r, p.right + 7.0 + r);
+    Some((pt(x0 + (x1 - x0) * d, p.top + r), r * (0.45 + 0.55 * d.clamp(0.0, 1.0)), d))
+}
+/// a ilha e a gota da outra atividade como um líquido só (o pescoço rompe quando elas se afastam), com o conteúdo dela
+unsafe fn dupla_pinta(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: RectF, rad: f32, alpha: f32) {
+    let st = s();
+    let Some((c, r, d)) = dupla_gota(p) else { return };
+    if alpha <= 0.01 {
+        return;
+    }
+    let gap = (c.x - r) - p.right;
+    let rompe = if gap > crate::vidro::gosma_rompe(r) { 1 } else { 0 };
+    if let Some(g) = crate::vidro::gosma(ui::d2d(), p, rad, &[ell(c, r, r)], rompe) {
+        br.SetColor(&tinta(&col(0.0, 0.0, 0.0, alpha)));
+        dc.FillGeometry(&g, br, None);
+    }
+    // o conteúdo aparece quando a gota já saiu: o timer (com a música na ilha) ou a capa (com o timer na ilha)
+    let k = comum::liquido::smoothstep(0.35, 0.85, d) * alpha;
+    if k > 0.01 {
+        if st.mode == Mode::Media {
+            br.SetColor(&tinta(&Cor { a: k, ..ORANGE }));
+            ring(dc, br, c, r * 0.62, if st.t_total > 0.0 { (timer_left() / st.t_total) as f32 } else { 0.0 }, 1.6);
+        } else {
+            let a = r * 0.66;
+            draw_art(dc, br, rf(c.x - a, c.y - a, c.x + a, c.y + a), a * 0.5);
+        }
+    }
+}
 fn rgn_alvo() -> RECT {
     let st = s();
     let k = sc();
-    let p = shape_rect();
+    let mut p = shape_rect();
+    if let Some((c, r, _)) = dupla_gota(p) {
+        p.right = p.right.max(c.x + r);
+    }
     let m = if notch() && st.theme != Theme::Leopard { 1.0 } else { 4.0 };
     let r = RECT { left: ((p.left - m) * k).floor() as i32, top: ((p.top - m).max(0.0) * k).floor() as i32, right: ((p.right + m) * k).ceil() as i32, bottom: ((p.bottom + m) * k).ceil() as i32 };
     if st.a.x < 0.05 && st.a.t == 0.0 {
@@ -8392,6 +8491,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext) {
             dc.FillRoundedRectangle(&comum::rr(rf(p.left - e, p.top - e * 0.5, p.right + e, p.bottom + e * 1.3), rad + e, rad + e), &br);
         }
     }
+    dupla_pinta(dc, &br, p, rad, alpha);
     layer_op(dc, alpha, geo.clone(), None, INF);
     // o corpo: o notch é sempre preto; a pílula muda com o tema
     let mut fill = col(0.0, 0.0, 0.0, 1.0);
@@ -8556,6 +8656,14 @@ fn frame() {
     }
     let mut moving = false;
     moving |= st.w.step(dt, resp, damp, 0.05);
+    // a segunda atividade (gota ao lado): música tocando com o timer correndo, a ilha fechada
+    let dupla_alvo = (comum::liquido::ligado() && matches!(st.mode, Mode::Media | Mode::Timer) && st.t_run && st.m.has) as u32 as f32;
+    moving |= st.dupla.step(dupla_alvo, comum::liquido::tuning(comum::liquido::Tuning::new(0.40, 0.72)), dt / 1000.0);
+    if comum::liquido::ligado() && !anim::reduce_motion() {
+        moving |= st.estica.step_within(st.w.v, comum::liquido::ThumbFlex::THUMB.chase, dt / 1000.0, 0.5);
+    } else {
+        st.estica = comum::liquido::Spring::new(0.0);
+    }
     moving |= st.h.step(dt, resp, damp, 0.05);
     moving |= st.rt.step(dt, resp, damp, 0.05);
     moving |= st.rb.step(dt, resp, damp, 0.05);
@@ -10041,6 +10149,7 @@ fn vidro_pinta() {
     let st = s();
     let k = sc();
     let v = vidro();
+    let abrindo = v.peca.is_none();
     if st.vid.x <= 0.001 && st.vid.t == 0.0 {
         // preto de novo: a próxima abertura monta a peça do tamanho dela
         v.peca = None;
@@ -10060,7 +10169,7 @@ fn vidro_pinta() {
     }
     if let Some(r) = v.peca {
         let pc = crate::backdrop::Piece { r, radius: 0.0, ..Default::default() };
-        crate::backdrop::set_pieces(v.back, wmax() * k, hmax() * k, &[pc], vidro_tinta(), 12.0);
+        crate::backdrop::set_pieces_abrindo(v.back, wmax() * k, hmax() * k, &[pc], vidro_tinta(), 12.0, abrindo);
     }
     // o vidro fica inteiro embaixo do preto: quem faz a troca é o preto do corpo da ilha (que anda no mesmo quadro)
     crate::backdrop::fade(v.back, if st.vid.x > 0.001 { st.a.x.clamp(0.0, 1.0) } else { 0.0 }, 1.0, 0.0, 0.0);
@@ -10114,7 +10223,7 @@ pub fn reload() {
         return;
     }
     let was = st.on;
-    st.on = shell::setting("ilha", "0") == "1";
+    st.on = shell::setting("ilha", "0") == "1" && !crate::liquid::system1_ajuste(); // System 1: sem a Ilha (nada moderno)
     vidro().on = shell::setting("ilha_vidro", "0") == "1"; // issue #468
     if vidro().on {
         if let Ok(hi) = unsafe { comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None) } {

@@ -40,7 +40,7 @@ pub(super) mod gpu {
     const HLSL: &str = r#"
 Texture2D T0 : register(t0);
 SamplerState S0 : register(s0);
-cbuffer C : register(b0) { float4 a; float4 b; float4 c; float4 d; float4 e; float4 f; float4 g; };
+cbuffer C : register(b0) { float4 a; float4 b; float4 c; float4 d; float4 e; float4 f; float4 g; float4 h; };
 struct V { float4 pos : SV_Position; };
 V vs(uint id : SV_VertexID) {
     V o;
@@ -96,6 +96,9 @@ float3 fundo(float2 q) { return T0.SampleLevel(S0, clamp(q / c.z, 0.5, d.zw - 0.
 // c = (deslocamento do recorte x, y, ds, lupa); d = (1/larg, 1/alt, larg válida, alt válida) do fundo desfocado
 // e = (px, ganho do brilho, clarear, faixa do brilho); f = (luz x, luz y, teto da lupa, mistura da curva)
 // g = (luma mínima, luma máxima da curva, 0, 0): a receita dockLight/dockDark do macOS 26 (CoreMaterial)
+// h = (estilo lente líquida, brilho interno, linha escura da borda, luz de fora na beirada): vidro_lente=1, o material
+//     do rust-glass (MasterKPG, MIT/Apache): arco-íris contínuo, borda com a cor do corpo e o fio com a cor do conteúdo
+float3 vibra(float3 c, float s) { float l = dot(c, float3(0.299, 0.587, 0.114)); return max(lerp(l.xxx, c, s), 0); }
 float4 ps_vidro(V i) : SV_Target {
     float2 p = i.pos.xy;
     float2 hs = a.xy * 0.5;
@@ -133,6 +136,27 @@ float4 ps_vidro(V i) : SV_Target {
     D += clamp(-cp * c.w, -f.z, f.z);
     float2 base = p + c.xy;
     float3 col = float3(fundo(base + D * (1 + b.z)).r, fundo(base + D).g, fundo(base + D * (1 - b.z)).b);
+    float2 Lh = normalize(f.xy);
+    float anh = dot(n, Lh);
+    float perto = max(anh, 0), longe = max(-anh, 0);
+    float meio = max(min(hs.x, hs.y), 1);
+    if (h.x > 0.5) {
+        // rust-glass: a luz atravessa a lente em 8 comprimentos de onda (o vermelho dobra mais que o azul), sem os
+        // três degraus de cor da amostra única por canal; no lado de saída da luz a dispersão inverte
+        float par = lerp(1.0, -0.55, smoothstep(0.0, 0.5, longe));
+        float3 soma = 0, pesos = 0;
+        [unroll] for (int k = 0; k < 8; k++) {
+            float tt = (k + 0.5) / 8.0;
+            float3 wk = max(1 - abs(tt.xxx - float3(0, 0.5, 1)) * 1.9, 0);
+            float hue = 1 - 2 * tt;
+            soma += fundo(base + D * (1 + b.z * par * hue)) * wk;
+            pesos += wk;
+        }
+        col = soma / pesos;
+        // a luz das redondezas escorre para a beirada (light_spill)
+        float esc = h.w * exp(-dd / max(a.w * 0.8, 1));
+        if (esc > 0.008) col = lerp(col, vibra(fundo(base + n * (a.w * 0.8 + 6 * e.x)), 1.5), esc);
+    }
     // cor do material do Dock (dockLight: saturação 1,8, +0,08, curva de luma 0,30..0,77 a 50 %): o vidro nunca fica
     // preto nem estourado, como no Mac
     float3 w709 = float3(0.2126, 0.7152, 0.0722);
@@ -147,9 +171,23 @@ float4 ps_vidro(V i) : SV_Target {
     float an = dot(n, L);
     float luz = 0.10 + 0.90 * pow(max(an, 0), 2) + 0.50 * pow(max(-an, 0), 2);
     float fio = exp(-dd / (0.5 * px));
+    if (h.x > 0.5) {
+        // perto da luz uma sombra leve, do outro lado a luz que a lente concentrou (inner_shadow / inner_glow)
+        float corpo = max(min(meio * 0.95, 34 * e.x), 1);
+        float ee = 1 - smoothstep(0, corpo, dd);
+        col *= 1 - 0.05 * ee * ee * perto;
+        col = lerp(col, float3(1, 1, 1), h.y * ee * ee * longe);
+        // a linha escura logo dentro do contorno leva a cor do corpo inteiro (é onde os raios mais viram)
+        float lin = exp(-pow(max(dd - 0.18 * e.x, 0) / max(0.40 * e.x, 0.7), 2));
+        if (lin > 0.01 && h.z > 0) {
+            float3 cc = vibra(fundo(lerp(base - n * meio, base - cp, 0.8)), 10.0);
+            col = lerp(col, cc * 0.5, h.z * lin * (1 - 0.92 * smoothstep(0.1, 0.8, longe)));
+        }
+    }
     float dentro = dd < e.w ? (1 - dd / e.w) : 0;
     float al = saturate((0.85 * fio + 0.12 * dentro * dentro) * luz * e.y);
-    col = lerp(col, float3(1, 1, 1), al);
+    float3 fio_cor = h.x > 0.5 ? lerp(float3(1, 1, 1), min(vibra(col, 1.4) * 1.5 + 0.15, 1), 0.25) : float3(1, 1, 1);
+    col = lerp(col, fio_cor, al);
     return float4(col * cov, cov);
 }
 "#;
@@ -251,7 +289,7 @@ float4 ps_vidro(V i) : SV_Target {
                 ..Default::default()
             };
             d3d.CreateSamplerState(&sd, Some(&mut g.samp))?;
-            let bd = D3D11_BUFFER_DESC { ByteWidth: 112, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            let bd = D3D11_BUFFER_DESC { ByteWidth: 128, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
             d3d.CreateBuffer(&bd, None, Some(&mut g.cb))?;
         }
         g.snmax = snell_max();
@@ -300,7 +338,7 @@ float4 ps_vidro(V i) : SV_Target {
         }
         Ok(g.alvos[i].as_ref().unwrap())
     }
-    unsafe fn passada(ctx: &ID3D11DeviceContext, ps: &ID3D11PixelShader, src: &ID3D11ShaderResourceView, dst: &Alvo, w: u32, h: u32, k: &[[f32; 4]; 7]) {
+    unsafe fn passada(ctx: &ID3D11DeviceContext, ps: &ID3D11PixelShader, src: &ID3D11ShaderResourceView, dst: &Alvo, w: u32, h: u32, k: &[[f32; 4]; 8]) {
         let g = G.get().as_ref().unwrap();
         ctx.OMSetRenderTargets(Some(&[None]), None); // a entrada pode ter sido o alvo da passada anterior
         ctx.UpdateSubresource(g.cb.as_ref().unwrap(), 0, None, k.as_ptr() as *const _, 0, 0);
@@ -352,7 +390,10 @@ float4 ps_vidro(V i) : SV_Target {
             let s = current();
             let k = s.refraction.clamp(0.0, 1.0);
             let (wc, hc) = (w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32);
-            let kk = if cromatico { 0.06f32 } else { 0.0 };
+            // vidro_lente=1: o material do rust-glass por cima da lente (arco-íris contínuo, borda e fio com cor)
+            let lente_on = crate::shell::setting("vidro_lente", "1") == "1";
+            let lente = if lente_on { [1.0f32, 0.14, 0.22, 0.18] } else { [0.0f32; 4] };
+            let kk = if cromatico { 0.06f32 } else if lente_on { 0.05 } else { 0.0 };
             // comparado com o Dock da Apple a lente do D2D dobrava demais: metade do desvio, faixa 30 % mais estreita
             let (dmax, bezel) = (dmax * 0.45, bezel * 0.7);
             // a lupa do miolo: lê um pouco para o centro (aumenta), no máximo 5 % do lado menor
@@ -385,11 +426,11 @@ float4 ps_vidro(V i) : SV_Target {
             ctx.PSSetSamplers(0, Some(&[g.samp.clone()]));
             ctx.PSSetConstantBuffers(0, Some(&[g.cb.clone()]));
             let (tw, th) = (r.tex_w as f32, r.tex_h as f32);
-            passada(&ctx, g.down.as_ref().unwrap(), &tela_srv, a0, bw, bh, &[[x0, y0, ds, 0.0], [1.0 / tw, 1.0 / th, 0.0, 0.0], z, z, z, z, z]);
+            passada(&ctx, g.down.as_ref().unwrap(), &tela_srv, a0, bw, bh, &[[x0, y0, ds, 0.0], [1.0 / tw, 1.0 / th, 0.0, 0.0], z, z, z, z, z, z]);
             let (aw, ah) = (a0.w as f32, a0.h as f32);
             let inv = [1.0 / aw, 1.0 / ah, bw as f32, bh as f32];
-            passada(&ctx, g.blur.as_ref().unwrap(), &a0.srv, a1, bw, bh, &[[1.0, 0.0, sd, pares], inv, z, z, z, z, z]);
-            passada(&ctx, g.blur.as_ref().unwrap(), &a1.srv, a0, bw, bh, &[[0.0, 1.0, sd, pares], inv, z, z, z, z, z]);
+            passada(&ctx, g.blur.as_ref().unwrap(), &a0.srv, a1, bw, bh, &[[1.0, 0.0, sd, pares], inv, z, z, z, z, z, z]);
+            passada(&ctx, g.blur.as_ref().unwrap(), &a1.srv, a0, bw, bh, &[[0.0, 1.0, sd, pares], inv, z, z, z, z, z, z]);
             let fio = comum::vidro::contorno();
             let escuro = ui::dark();
             let ganho = if brilho { (if escuro { 0.75 } else { 0.85 }) * fio } else { 0.0 };
@@ -424,7 +465,7 @@ float4 ps_vidro(V i) : SV_Target {
                 out,
                 wc,
                 hc,
-                &[[w, h, rad, bezel], [dmax, g.snmax, kk, sat], [sx - x0, sy - y0, ds, lupa], inv, [px, ganho, clarear, faixa], [-1.0, -1.0, lupa_teto, curva], [lmin, lmax, if icone { 1.0 } else { 0.0 }, 5.0]],
+                &[[w, h, rad, bezel], [dmax, g.snmax, kk, sat], [sx - x0, sy - y0, ds, lupa], inv, [px, ganho, clarear, faixa], [-1.0, -1.0, lupa_teto, curva], [lmin, lmax, if icone { 1.0 } else { 0.0 }, 5.0], lente],
             );
             ctx.OMSetRenderTargets(Some(&[None]), None);
             let bmp = out.bmp.as_ref().ok_or(Error::from(E_FAIL))?;

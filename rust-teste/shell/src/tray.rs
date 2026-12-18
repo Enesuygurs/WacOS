@@ -218,6 +218,30 @@ fn apply(c: &mut TrayIcon, n: &NotifyIconData32) {
         }
     }
 }
+// Só a entrada da bandeja é dona da cópia criada em apply. Os clones de TrayIcon
+// usados no desenho e no clique apenas consultam o mesmo HICON.
+fn remover_icone(icons: &mut Vec<TrayIcon>, i: usize) {
+    let c = icons.remove(i);
+    if !c.icon.is_invalid() {
+        unsafe { let _ = DestroyIcon(c.icon); }
+    }
+}
+
+#[test]
+fn remover_icone_libera_apenas_a_copia_da_bandeja() {
+    unsafe {
+        let original = LoadIconW(None, IDI_APPLICATION).unwrap();
+        let copia = CopyIcon(original).unwrap();
+        let mut icons = vec![TrayIcon { icon: copia, ..Default::default() }, TrayIcon::default()];
+        remover_icone(&mut icons, 0);
+        assert!(CopyIcon(copia).is_err());
+        let outra = CopyIcon(original).unwrap();
+        DestroyIcon(outra).unwrap();
+        remover_icone(&mut icons, 0);
+        assert!(icons.is_empty());
+    }
+}
+
 fn on_notify(msg: u32, n: &NotifyIconData32) -> bool {
     let i = find(n);
     let m = NOTIFY_ICON_MESSAGE(msg);
@@ -246,12 +270,7 @@ fn on_notify(msg: u32, n: &NotifyIconData32) -> bool {
         },
         NIM_DELETE => match i {
             Some(i) => {
-                let c = s().icons.remove(i);
-                if !c.icon.0.is_null() {
-                    unsafe {
-                        let _ = DestroyIcon(c.icon);
-                    }
-                }
+                remover_icone(&mut s().icons, i);
             }
             None => return false,
         },
@@ -637,7 +656,7 @@ pub fn click(i: usize, button: u32, p: POINT) {
     let Some(c) = s().icons.get(i).cloned() else { return };
     unsafe {
         if !IsWindow(c.hwnd).as_bool() {
-            s().icons.remove(i);
+            remover_icone(&mut s().icons, i);
             if let Some(f) = &s().changed {
                 f();
             }

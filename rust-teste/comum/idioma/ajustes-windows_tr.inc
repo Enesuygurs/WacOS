@@ -346,7 +346,7 @@
 { L"O que você digita vai para o Google para sugerir pesquisas", L"Yazdıklarınız arama önerileri için Google'a gönderilir" },
 { L"Sacudir o ponteiro do mouse para localizá-lo", L"Bulmak için fare imlecini salla" },
 { L"Visual da Tela Bloqueada do WacOS", L"WacOS Kilit Ekranı Görünümü" },
-{ L"Vale na prévia e na tela bloqueada do WacOS. A prévia abre ao vivo, sem bloquear nem sair da sessão (Esc fecha).", L"Önizlemede ve WacOS kilit ekranında geçerlidir. Önizleme kilitlemeden ve oturumu kapatmadan canlı açılır (Esc ile kapanır)." },
+{ L"Estas opções só mudam a prévia do WacOS (Esc para fechar). O bloqueio do Windows com Win+L não usa estas opções.", L"Bu seçenekler yalnızca WacOS önizlemesini değiştirir (Esc ile kapanır). Win+L ile Windows kilitlendiğinde bu seçenekler kullanılmaz." },
 { L"Imagem de fundo", L"Arka plan görseli" },
 { L"Trocar…", L"Değiştir…" },
 { L"Usa o papel de parede da mesa", L"Masaüstü duvar kağıdını kullanır" },

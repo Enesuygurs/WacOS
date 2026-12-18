@@ -65,6 +65,8 @@ pub struct Gfx {
     visual: IDCompositionVisual,
     backbuffer: Option<ID2D1Bitmap1>,
     janela: HWND,
+    /// System 1: o alvo de verdade enquanto o quadro é desenhado à parte (tema::um_bit_comeca)
+    alvo_1bit: std::cell::RefCell<Option<ID2D1Image>>,
 }
 impl Gfx {
     /// D3D11 (com suporte a vídeo: o Quick Look toca vídeo neste dispositivo) na placa que liga a tela, D2D e a swap
@@ -119,7 +121,7 @@ impl Gfx {
             visual.SetContent(&swap).ok()?;
             target.SetRoot(&visual).ok()?;
             dcomp.Commit().ok()?;
-            let mut g = Gfx { d3d, d2d, dc, swap, dcomp, target, visual, backbuffer: None, janela: hwnd };
+            let mut g = Gfx { d3d, d2d, dc, swap, dcomp, target, visual, backbuffer: None, janela: hwnd, alvo_1bit: Default::default() };
             g.bind();
             Some(g)
         }
@@ -185,6 +187,7 @@ impl Gfx {
         unsafe {
             self.dc.SetDpi(dpi, dpi);
             self.dc.BeginDraw();
+            *self.alvo_1bit.borrow_mut() = crate::tema::um_bit_comeca(&self.dc);
         }
         Some(self.dc.clone())
     }
@@ -195,10 +198,22 @@ impl Gfx {
     }
     /// EndDraw + Present
     pub fn end(&self) -> Result<()> {
+        self.end_com_status().0
+    }
+    /// O Finder também precisa detectar a perda que só aparece no Present.
+    pub fn end_com_status(&self) -> (Result<()>, HRESULT) {
         unsafe {
+            if let Some(v) = self.alvo_1bit.borrow_mut().take() {
+                crate::tema::um_bit_termina(&self.dc, v);
+            }
             let r = self.dc.EndDraw(None, None);
-            let _ = self.swap.Present(1, DXGI_PRESENT(0));
-            r
+            let present = self.swap.Present(1, DXGI_PRESENT(0));
+            (r, present)
+        }
+    }
+    pub fn valido(&self) -> bool {
+        self.backbuffer.is_some() && unsafe {
+            self.dcomp.CheckDeviceState().is_ok_and(|v| v.as_bool()) && self.d3d.GetDeviceRemovedReason().is_ok()
         }
     }
     /// pré-multiplicado
@@ -470,6 +485,11 @@ unsafe fn gradient(dc: &ID2D1RenderTarget, stops: &[(f32, Cor)], a: (f32, f32), 
 pub unsafe fn capsule(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, r: RectF, mut radius: f32, dark: bool, lift: f32) {
     if radius < 0.0 {
         radius = (r.bottom - r.top) / 2.0;
+    }
+    // "Animações líquidas": as cápsulas de vidro das barras (Voltar/Avançar, grupos de botões) são o vidro do rust-glass;
+    // a cápsula inteira incha em volta do botão apertado (ButtonGroup)
+    if crate::liquido::ligado() && crate::tema::vidro() && crate::kit::vidro_liquido(dc, r, radius, dark, crate::liquido::Material::REGULAR, true) {
+        return;
     }
     for i in (1..=3).rev() {
         let k = i as f32 * 1.2 * lift;

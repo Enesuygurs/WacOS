@@ -14,11 +14,12 @@
 #![allow(non_snake_case)]
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::System::LibraryLoader::*;
 use comum::windows::Win32::System::Ole::IObjectWithSite_Impl;
 use comum::windows::Win32::System::Ole::IObjectWithSite;
@@ -139,6 +140,73 @@ fn q(s: &str) -> String {
     r
 }
 
+/// Um Show por vez neste processo: o pid do Finder que atende (EM_PREPARO enquanto ele ainda não existe; 0 = nenhum).
+/// Diálogos repetidos (18/12): o Show espera o Finder com as mensagens andando e, sem dono (owner nulo), nada fica
+/// desabilitado; um 2º clique (a janela demorava) ou o próprio programa chamava o Show de novo e abriam DOIS Finders
+/// (dialogo.log: pid 26016, dois "Show: ... --escolher pasta" a 266 ms um do outro). O 2º agora traz o 1º para a frente
+/// e devolve Cancelado.
+static ATIVO: AtomicU32 = AtomicU32::new(0);
+const EM_PREPARO: u32 = u32::MAX;
+/// solta o ATIVO em qualquer saída do Show
+struct Vez;
+impl Drop for Vez {
+    fn drop(&mut self) {
+        ATIVO.store(0, Ordering::SeqCst);
+    }
+}
+/// a janela visível do Finder que já atende este processo vem para a frente
+fn traz_o_finder(pid: u32) {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let mut p = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        let alvo = &mut *(l.0 as *mut (u32, HWND));
+        if p == alvo.0 && IsWindowVisible(h).as_bool() {
+            let mut c = [0u16; 32];
+            let n = GetClassNameW(h, &mut c) as usize;
+            if String::from_utf16_lossy(&c[..n]) == "ArquivosJanela" {
+                alvo.1 = h;
+                return FALSE;
+            }
+        }
+        TRUE
+    }
+    if pid == 0 || pid == EM_PREPARO {
+        return;
+    }
+    let mut alvo = (pid, HWND::default());
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut alvo as *mut _ as isize));
+        if !alvo.1 .0.is_null() {
+            let _ = SetForegroundWindow(alvo.1);
+        }
+    }
+}
+/// Direto para o Finder reserva (já aberto e escondido, mantido pelo Shell): a janela aparece na hora, sem abrir um
+/// WacOSFinder.exe que só repassava o pedido a ela (o processo novo custava a abertura dele a cada Abrir/Salvar). Antes
+/// só pergunta se ela responde, sem pedido na fila (Ableton, 10/12: um pedido esgotado ficava na fila e virava uma 2ª
+/// janela). Devolve o processo da reserva, que sai com o código do resultado.
+unsafe fn pela_reserva(cmd: &str) -> Option<(HANDLE, u32)> {
+    let spare = FindWindowW(w!("ArquivosJanela"), w!("\u{200B}ArquivosReserva")).ok()?;
+    if spare.0.is_null() {
+        return None;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(spare, Some(&mut pid));
+    let hp = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let _ = AllowSetForegroundWindow(pid);
+    let w16 = wz(cmd);
+    let cd = COPYDATASTRUCT { dwData: 0x4152_5156, cbData: (w16.len() * 2) as u32, lpData: w16.as_ptr() as *mut _ }; // 'ARQV'
+    let mut r = 0usize;
+    let ok = SendMessageTimeoutW(spare, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None).0 != 0
+        && SendMessageTimeoutW(spare, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 30000, Some(&mut r)).0 != 0
+        && r != 0;
+    if !ok {
+        let _ = CloseHandle(hp);
+        return None;
+    }
+    Some((hp, pid))
+}
+
 #[derive(Default)]
 struct Estado {
     // o que o programa configurou
@@ -200,6 +268,14 @@ impl IModalWindow_Impl for $t {
                 if GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000 != 0 || !std::path::Path::new(&finder).exists() {
                     return self.inner.Show(owner); // escape: o original
                 }
+                // um Show por vez: o repetido traz o Finder que já atende e devolve Cancelado (nunca um 2º Finder)
+                if let Err(pid) = ATIVO.compare_exchange(0, EM_PREPARO, Ordering::SeqCst, Ordering::SeqCst) {
+                    log("Show repetido com o Finder do anterior aberto: fica o anterior");
+                    traz_o_finder(pid);
+                    return Err(HRESULT::from_win32(ERROR_CANCELLED.0).into());
+                }
+                let _vez = Vez;
+                let t0 = std::time::Instant::now();
                 let mut st = self.st.borrow_mut();
                 st.chosen = false;
                 st.results.clear();
@@ -251,20 +327,37 @@ impl IModalWindow_Impl for $t {
                 }
                 log(&format!("Show: {cmd}"));
                 drop(st);
-                let mut c = wz(&cmd);
-                let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-                let mut pi = PROCESS_INFORMATION::default();
-                if let Err(e) = CreateProcessW(None, PWSTR(c.as_mut_ptr()), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &si, &mut pi) {
-                    log(&format!("  não abriu o Finder ({}): diálogo original", e.code().0 as u32));
-                    return self.inner.Show(owner);
-                }
-                let _ = AllowSetForegroundWindow(pi.dwProcessId);
                 if !root.0.is_null() {
-                    let _ = EnableWindow(root, false); // modal, como o original
+                    let _ = EnableWindow(root, false); // modal, como o original (antes de o Finder aparecer: sem 2º clique)
                 }
+                let processo = match pela_reserva(&cmd) {
+                    Some((hp, pid)) => {
+                        // a reserva só responde depois de a janela estar na tela: este é o tempo até o 1º quadro
+                        log(&format!("  pela reserva: na tela em {} ms", t0.elapsed().as_millis()));
+                        ATIVO.store(pid, Ordering::SeqCst);
+                        hp
+                    }
+                    None => {
+                        let mut c = wz(&cmd);
+                        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+                        let mut pi = PROCESS_INFORMATION::default();
+                        if let Err(e) = CreateProcessW(None, PWSTR(c.as_mut_ptr()), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &si, &mut pi) {
+                            log(&format!("  não abriu o Finder ({}): diálogo original", e.code().0 as u32));
+                            if !root.0.is_null() {
+                                let _ = EnableWindow(root, true);
+                            }
+                            return self.inner.Show(owner);
+                        }
+                        let _ = AllowSetForegroundWindow(pi.dwProcessId);
+                        let _ = CloseHandle(pi.hThread);
+                        ATIVO.store(pi.dwProcessId, Ordering::SeqCst);
+                        log(&format!("  sem reserva pronta: Finder novo ({} ms até abrir o processo)", t0.elapsed().as_millis()));
+                        pi.hProcess
+                    }
+                };
                 loop {
                     // espera o Finder fechar sem travar o programa (mensagens continuam)
-                    let w_ = MsgWaitForMultipleObjects(Some(&[pi.hProcess]), false, INFINITE, QS_ALLINPUT);
+                    let w_ = MsgWaitForMultipleObjects(Some(&[processo]), false, INFINITE, QS_ALLINPUT);
                     if w_ == WAIT_OBJECT_0 {
                         break;
                     }
@@ -275,9 +368,8 @@ impl IModalWindow_Impl for $t {
                     }
                 }
                 let mut code = 1u32;
-                let _ = GetExitCodeProcess(pi.hProcess, &mut code);
-                let _ = CloseHandle(pi.hProcess);
-                let _ = CloseHandle(pi.hThread);
+                let _ = GetExitCodeProcess(processo, &mut code);
+                let _ = CloseHandle(processo);
                 if !root.0.is_null() {
                     let _ = EnableWindow(root, true);
                     let _ = SetForegroundWindow(root);

@@ -134,6 +134,7 @@ pub fn pastas_nuvem() -> Vec<(String, String, u8)> {
     if !od.is_empty() && std::path::Path::new(&od).exists() {
         v.push(("OneDrive".to_string(), od, 1));
     }
+    crate::nuvem::completar(&mut v);
     v
 }
 fn cloud_side(label: &str, path: &str, cloud: u8) -> SideEntry {
@@ -141,7 +142,31 @@ fn cloud_side(label: &str, path: &str, cloud: u8) -> SideEntry {
     e.cloud = cloud;
     e
 }
-fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]) {
+pub fn read_nethood_links() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let net = known_folder(&FOLDERID_NetHood);
+    if !net.is_empty() {
+        if let Ok(rd) = std::fs::read_dir(&net) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let p = format!("{net}\\{name}");
+                let (lnk, label) = if e.path().is_dir() {
+                    (format!("{p}\\target.lnk"), name.clone())
+                } else if name.to_lowercase().ends_with(".lnk") {
+                    (p.clone(), name[..name.len() - 4].to_string())
+                } else {
+                    continue;
+                };
+                let alvo = crate::thumbs::link_target(&lnk);
+                if alvo.starts_with("\\\\") {
+                    out.push((label, alvo));
+                }
+            }
+        }
+    }
+    out
+}
+fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)], net_hood: &[(String, String)], sync_names: bool) {
     out.push(side(title, "", 0, true));
     let mut pc_ = side(&tr("Este Computador"), "", 0xE7F4, false);
     pc_.tag = VIEW_COMPUTER;
@@ -162,38 +187,30 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
         if s().side_cloud && clouds.iter().any(|c| same_path(&c.1, &root)) {
             continue; // PR #343: a unidade do Google Drive aparece na nuvem
         }
-        let label = sh_display_name(&root);
+        let label = if let Some(m) = s().drive_cache.get(&root) {
+            if !m.label.is_empty() { m.label.clone() } else { root.clone() }
+        } else if sync_names {
+            sh_display_name(&root)
+        } else {
+            root.clone()
+        };
         let e = side(if label.is_empty() { &root } else { &label }, &root, if t == DRIVE_REMOTE { 0xE968 } else if t == DRIVE_REMOVABLE { 0xE88E } else { 0xEDA2 }, false);
         if t == DRIVE_REMOTE { remotos.push(e) } else { out.push(e) }
     }
     // PR #343: os locais de rede salvos no Explorador (atalhos .lnk, inclusive as pastas do NetHood)
-    let net = known_folder(&FOLDERID_NetHood);
-    if !net.is_empty() {
-        if let Ok(rd) = std::fs::read_dir(&net) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let p = format!("{net}\\{name}");
-                let (lnk, label) = if e.path().is_dir() {
-                    (format!("{p}\\target.lnk"), name.clone())
-                } else if name.to_lowercase().ends_with(".lnk") {
-                    (p.clone(), name[..name.len() - 4].to_string())
-                } else {
-                    continue;
-                };
-                let alvo = crate::thumbs::link_target(&lnk);
-                if !alvo.starts_with("\\\\") || remotos.iter().any(|r| same_path(&r.path, &alvo)) {
-                    continue;
-                }
-                remotos.push(side(&label, &alvo, 0xE968, false));
-            }
+    for (label, alvo) in net_hood {
+        if remotos.iter().any(|r| same_path(&r.path, alvo)) {
+            continue;
         }
+        remotos.push(side(label, alvo, 0xE968, false));
     }
     if !remotos.is_empty() {
         out.push(side(&tr("Locais Remotos"), "", 0, true));
         out.extend(remotos);
     }
 }
-pub fn build_sidebar() {
+pub fn rebuild_sidebar_from_cache() {
+    let sync_names = crate::modo_foto() || s().hwnd.0.is_null();
     // guarda quais seções estavam recolhidas
     let collapsed: Vec<String> = s().side.iter().filter(|e| e.header && e.collapsed).map(|e| e.label.clone()).collect();
     load_favorites();
@@ -216,11 +233,12 @@ pub fn build_sidebar() {
             out.push(e);
         }
     };
+    let clouds = s().side_clouds_cache.clone();
+    let net_hood = s().side_nethood_cache.clone();
     if !s().tahoe && crate::leopard_theme() {
         // Leopard: FAVORITOS, DISPOSITIVOS, COMPARTILHADO e BUSCAR POR (o do Finder do 10.5), sem Etiquetas
         favs(&mut out);
-        let clouds = pastas_nuvem();
-        drives(&mut out, &tr("Dispositivos"), &clouds);
+        drives(&mut out, &tr("Dispositivos"), &clouds, &net_hood, sync_names);
         if !clouds.is_empty() {
             out.push(side(&tr("Compartilhado"), "", 0, true));
             for (l, p, c) in &clouds {
@@ -237,7 +255,6 @@ pub fn build_sidebar() {
     } else {
         favs(&mut out);
         // PR #343: os serviços de nuvem instalados juntos sob um título comum
-        let clouds = pastas_nuvem();
         if s().side_cloud && !clouds.is_empty() {
             out.push(side(&tr("Armazenamento na Nuvem"), "", 0, true));
             for (l, p, c) in &clouds {
@@ -245,7 +262,7 @@ pub fn build_sidebar() {
             }
         }
         if s().side_drives {
-            drives(&mut out, &tr("Locais"), &clouds);
+            drives(&mut out, &tr("Locais"), &clouds, &net_hood, sync_names);
         }
         if s().side_tags {
             out.push(side(&tr("Etiquetas"), "", 0, true));
@@ -279,6 +296,24 @@ pub fn build_sidebar() {
         s().lay.sidebar_w = (if s().tahoe { need.max(210.0) } else { need }).clamp(142.0, 220.0);
     }
 }
+pub fn build_sidebar() {
+    if crate::modo_foto() || s().hwnd.0.is_null() {
+        s().side_clouds_cache = pastas_nuvem();
+        s().side_nethood_cache = read_nethood_links();
+        rebuild_sidebar_from_cache();
+        return;
+    }
+    rebuild_sidebar_from_cache();
+    s().side_gen = crate::listing::start_sidebar_refresh(s().hwnd);
+}
+pub fn on_sidebar_result(res: crate::listing::SidebarResult) {
+    if res.gen != s().side_gen {
+        return;
+    }
+    s().side_clouds_cache = res.clouds;
+    s().side_nethood_cache = res.net_hood;
+    rebuild_sidebar_from_cache();
+}
 pub fn add_favorite(path: &str, mut at: i32) {
     if !is_dir(path) {
         return; // só pastas, como no Finder
@@ -292,7 +327,7 @@ pub fn add_favorite(path: &str, mut at: i32) {
         let n = s().favs.len() as i32;
         s().favs.insert(at.clamp(0, n) as usize, v);
         save_favorites();
-        build_sidebar();
+        rebuild_sidebar_from_cache();
         return;
     }
     let glyph = s().emblems.iter().find(|(p, _)| same_path(p, path)).map(|x| x.1).unwrap_or(0xE8B7); // pasta comum
@@ -300,7 +335,7 @@ pub fn add_favorite(path: &str, mut at: i32) {
     let n = s().favs.len() as i32;
     s().favs.insert(at.clamp(0, n) as usize, Fav { label, path: path.into(), glyph });
     save_favorites();
-    build_sidebar();
+    rebuild_sidebar_from_cache();
 }
 pub fn remove_favorite(fav: i32) {
     if fav < 0 || fav as usize >= s().favs.len() {
@@ -308,7 +343,7 @@ pub fn remove_favorite(fav: i32) {
     }
     s().favs.remove(fav as usize);
     save_favorites();
-    build_sidebar();
+    rebuild_sidebar_from_cache();
 }
 /// `to` = posição de inserção antes de remover
 pub fn move_favorite(from: i32, mut to: i32) {
@@ -322,7 +357,7 @@ pub fn move_favorite(from: i32, mut to: i32) {
     let n = s().favs.len() as i32;
     s().favs.insert(to.clamp(0, n) as usize, v);
     save_favorites();
-    build_sidebar();
+    rebuild_sidebar_from_cache();
 }
 /// Ajustes do Finder (Ctrl+,; issue #60): o que aparece na barra lateral, e as duas opções globais de visualização
 pub fn finder_settings() {
@@ -351,6 +386,11 @@ pub fn finder_settings() {
     items.push(Item::new(tr("Mostrar Arquivos Ocultos"), 50).checked(s().show_hidden).shortcut("Ctrl+Shift+."));
     items.push(Item::new(tr("Mostrar Barra de Caminho"), 51).checked(s().path_bar).shortcut("Ctrl+Alt+P"));
     items.push(Item::new(tr("Enter Abre o Item (F2 Renomeia)"), 52).checked(s().enter_abre));
+    items.push(Item::new(tr("Cache de miniaturas"), 53).checked(s().thumbnail_cache));
+    items.push(Item::new("Calculate All Folder Sizes", 54).checked(s().calc_folder_sizes));
+    items.push(Item::new("Show Git Status Badges", 55).checked(s().git_badges));
+    items.push(Item::new("Async File Queue", 56).checked(s().async_file_ops));
+    items.push(Item::new("Browse ZIP Archives", 57).checked(s().browse_zip));
     let mut wr = RECT::default();
     unsafe {
         let _ = GetWindowRect(s().hwnd, &mut wr);
@@ -377,7 +417,7 @@ pub fn finder_settings() {
             s().favs.insert(at, Fav { label, path: p, glyph: d.2 });
         }
         save_favorites();
-        build_sidebar();
+        rebuild_sidebar_from_cache();
     } else if (40..=42).contains(&id) {
         let v = match id {
             40 => &mut s().side_cloud,
@@ -386,7 +426,7 @@ pub fn finder_settings() {
         };
         *v = !*v;
         crate::opcoes::save_options();
-        build_sidebar();
+        rebuild_sidebar_from_cache();
     } else if id == 50 {
         toggle_show_hidden(true);
     } else if id == 51 {
@@ -395,6 +435,24 @@ pub fn finder_settings() {
         crate::opcoes::save_options();
     } else if id == 52 {
         s().enter_abre = !s().enter_abre;
+        crate::opcoes::save_options();
+    } else if id == 53 {
+        s().thumbnail_cache = !s().thumbnail_cache;
+        crate::reset_thumbnails();
+        crate::opcoes::save_options();
+    } else if id == 54 {
+        s().calc_folder_sizes = !s().calc_folder_sizes;
+        crate::opcoes::save_options();
+        crate::power::on_folder_loaded();
+    } else if id == 55 {
+        s().git_badges = !s().git_badges;
+        crate::opcoes::save_options();
+        crate::power::on_folder_loaded();
+    } else if id == 56 {
+        s().async_file_ops = !s().async_file_ops;
+        crate::opcoes::save_options();
+    } else if id == 57 {
+        s().browse_zip = !s().browse_zip;
         crate::opcoes::save_options();
     }
     crate::invalidate();

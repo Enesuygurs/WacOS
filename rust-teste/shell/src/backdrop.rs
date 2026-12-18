@@ -39,6 +39,8 @@ pub struct Style {
     pub golden: bool,
     /// leopard (sem liquid_glass): tema Mac OS X Leopard
     pub leopard: bool,
+    /// system1 (sem liquid_glass): tema System 1, o Mac de 1984 em preto e branco (sem vidro nenhum)
+    pub system1: bool,
     /// liquid_estilo: "nitido" ou "tingido"
     pub tinted: bool,
     /// liquid_refracao 0..1: força da lente nas bordas
@@ -51,10 +53,12 @@ pub struct Style {
     pub real: bool,
     /// vidro_gpu (com o vidro real): o vidro desenhado pelo shader do Direct3D 11 (backdrop_gpu.rs)
     pub gpu: bool,
+    /// vidro_fosco (opcional): vidro fosco mais suave com saturação e brilho ajustados para Claro/Escuro
+    pub frosted: bool,
 }
 impl Default for Style {
     fn default() -> Self {
-        Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false, gpu: false }
+        Style { liquid: false, golden: false, leopard: false, system1: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false, gpu: false, frosted: false }
     }
 }
 /// peça de vidro (px, nas coordenadas da janela); goo: a cápsula `cap` unida aos círculos `circ` (o Spotlight)
@@ -70,8 +74,21 @@ pub struct Piece {
     /// opacidade mínima da tinta, acima do ajuste de transparência (alertas e painéis de diálogo: no Mac o material
     /// deles apaga o que está atrás; com a transparência no mínimo eles ficavam quase invisíveis). 0 = só o ajuste
     pub piso: f32,
+    /// "Animações líquidas" (comum::liquido): a peça desenhada pelo shader do rust-glass, camada por camada, em DIPs da
+    /// janela. Vazio = o desenho de sempre. Se o shader não der, volta ao desenho de sempre
+    pub camadas: Vec<Camada>,
 }
-static STYLE: Global<Style> = Global::new(Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false, gpu: false });
+/// uma camada de uma peça do rust-glass (DIPs da janela; o vidro real converte pelo DPI)
+#[derive(Clone, Copy, PartialEq)]
+pub enum Camada {
+    /// o vidro sobre a tela de trás (no lugar da peça); a chave != 0 mede o fundo para o claro/escuro adaptável
+    Vidro(comum::liquido::Vidro, u64),
+    /// um preenchimento de cantos redondos por cima (o trilho de um slider, que a lente vai dobrar)
+    Cheio(RectF, f32, Cor),
+    /// uma lente sobre o que já está desenhado na peça (o botão do slider segurado)
+    Lente(comum::liquido::Vidro),
+}
+static STYLE: Global<Style> = Global::new(Style { liquid: false, golden: false, leopard: false, system1: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false, gpu: false, frosted: false });
 /// a opacidade da tinta dos menus de contexto conforme Ajustes > Transparência e Efeitos (backdrop.cpp, mg.alpha)
 fn menu_alpha(a: f32) -> f32 {
     let st = *STYLE.get();
@@ -155,11 +172,11 @@ fn blur_fx_sigma(src: IGraphicsEffectSource, sigma: f32) -> Result<IGraphicsEffe
     ];
     Ok(Fx { name: std::cell::RefCell::new(HSTRING::from("fosco")), id: CLSID_D2D1GaussianBlur, src, props }.into())
 }
-fn blur_fx(src: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
-    blur_fx_sigma(src, FROST)
+fn blur_fx(src: IGraphicsEffectSource, sigma: f32) -> Result<IGraphicsEffect> {
+    blur_fx_sigma(src, sigma)
 }
-fn sat_fx(src: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
-    let props = vec![(D2D1_SATURATION_PROP_SATURATION.0 as u32, PropertyValue::CreateSingle(VIBRANCE)?)];
+fn sat_fx(src: IGraphicsEffectSource, sat: f32) -> Result<IGraphicsEffect> {
+    let props = vec![(D2D1_SATURATION_PROP_SATURATION.0 as u32, PropertyValue::CreateSingle(sat)?)];
     Ok(Fx { name: std::cell::RefCell::new(HSTRING::from("vibra")), id: CLSID_D2D1Saturation, src, props }.into())
 }
 // ---------------------------------------------------------------------------
@@ -279,6 +296,7 @@ struct Estado {
     entries: HashMap<isize, Entry>,
     frost_fx: Vec<Option<CompositionEffectFactory>>,
     frost_ok: i32,
+    frost_key: (bool, bool),
     leve_fosco: bool,
     content_gfx: Option<CompositionGraphicsDevice>,
     /// a geração do dispositivo da interface (ui::gpu_geracao) em que content_gfx foi feito
@@ -286,7 +304,7 @@ struct Estado {
 }
 static ST: Global<Option<Estado>> = Global::new(None);
 fn st() -> &'static mut Estado {
-    ST.get().get_or_insert_with(|| Estado { dq: None, comp: None, entries: HashMap::new(), frost_fx: Vec::new(), frost_ok: -1, leve_fosco: false, content_gfx: None, content_ger: 0 })
+    ST.get().get_or_insert_with(|| Estado { dq: None, comp: None, entries: HashMap::new(), frost_fx: Vec::new(), frost_ok: -1, frost_key: (false, false), leve_fosco: false, content_gfx: None, content_ger: 0 })
 }
 fn ucol(r: f32, g: f32, b: f32, a: f32) -> Color {
     let c8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -295,13 +313,22 @@ fn ucol(r: f32, g: f32, b: f32, a: f32) -> Color {
 fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
+fn solid_fallback_color(dark: bool, frosted: bool) -> Color {
+    if frosted {
+        if dark { ucol(0.157, 0.157, 0.165, 1.0) } else { ucol(0.925, 0.925, 0.925, 1.0) }
+    } else if dark {
+        ucol(0.14, 0.14, 0.15, 1.0)
+    } else {
+        ucol(0.92, 0.92, 0.93, 1.0)
+    }
+}
 /// o vidro do Tahoe: fosco + vibrância; se o Windows recusar a receita, só a vibrância e, por fim, o fundo puro
 /// O fundo das janelas sem o Liquid Glass (Sequoia, Sobre Este Mac...): o desfoque do Windows, ou um cinza sólido
 /// quando ele não vem (Economia de energia, transparência desligada). Antes ficava preto (issue #400, modo leve).
 fn fundo_sequoia(host: &CompositionBrush) -> CompositionBrush {
     if SEM_TRANSP.load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(comp) = st().comp.clone() {
-            let c = if crate::ui::dark() { ucol(0.14, 0.14, 0.15, 1.0) } else { ucol(0.92, 0.92, 0.93, 1.0) };
+            let c = solid_fallback_color(crate::ui::dark(), current().frosted);
             if let Ok(b) = comp.CreateColorBrushWithColor(c).and_then(|b| b.cast::<CompositionBrush>()) {
                 return b;
             }
@@ -312,15 +339,29 @@ fn fundo_sequoia(host: &CompositionBrush) -> CompositionBrush {
 fn make_frost() -> Result<CompositionBrush> {
     let s = st();
     let comp = s.comp.clone().ok_or(Error::from(E_FAIL))?;
+    let dark = crate::ui::dark();
+    let frosted = current().frosted;
     // Issue #335: com a Economia de energia (notebook na bateria) ou a transparência do Windows desligada o fundo
     // desfocado não vem e o fosco ficava preto: como o "Reduzir transparência" do Mac, vira um cinza sólido
     if SEM_TRANSP.load(std::sync::atomic::Ordering::Relaxed) {
-        let c = if crate::ui::dark() { ucol(0.14, 0.14, 0.15, 1.0) } else { ucol(0.92, 0.92, 0.93, 1.0) };
+        let c = solid_fallback_color(dark, frosted);
         return Ok(comp.CreateColorBrushWithColor(c)?.cast()?);
     }
+    let key = (frosted, dark);
+    if s.frost_key != key {
+        s.frost_key = key;
+        s.frost_fx.clear();
+        s.frost_ok = -1;
+    }
+    let sigma = if frosted { 18.0 } else { FROST };
+    let sat = if frosted { if dark { 1.6 } else { 1.8 } } else { VIBRANCE };
     if s.frost_fx.is_empty() && s.frost_ok == -1 {
         let src = || -> Result<IGraphicsEffectSource> { CompositionEffectSourceParameter::Create(&HSTRING::from("fundo"))?.cast() };
-        let receitas: [Box<dyn Fn() -> Result<IGraphicsEffect>>; 3] = [Box::new(move || sat_fx(blur_fx(src()?)?.cast()?)), Box::new(move || blur_fx(src()?)), Box::new(move || sat_fx(src()?))];
+        let receitas: [Box<dyn Fn() -> Result<IGraphicsEffect>>; 3] = [
+            Box::new(move || sat_fx(blur_fx(src()?, sigma)?.cast()?, sat)),
+            Box::new(move || blur_fx(src()?, sigma)),
+            Box::new(move || sat_fx(src()?, sat)),
+        ];
         for r in receitas.iter() {
             let f = r().and_then(|fx| comp.CreateEffectFactory(&fx));
             if let Err(e) = &f {
@@ -615,10 +656,13 @@ pub fn reload() {
     s.liquid = set("liquid_glass", "0") == "1";
     s.tinted = set("liquid_estilo", "nitido") == "tingido";
     s.golden = s.liquid && set("golden_gate", "0") == "1";
-    s.leopard = !s.liquid && set("leopard", "0") == "1";
+    s.system1 = !s.liquid && set("system1", "0") == "1";
+    s.leopard = !s.liquid && !s.system1 && set("leopard", "0") == "1";
     s.refraction = set("liquid_refracao", "0.6").parse::<f32>().unwrap_or(0.6).clamp(0.0, 1.0);
     s.reduce = set("reduzir_transparencia", "0") == "1";
     s.tint_k = set("vidro_tinta", "0.5").parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0);
+    s.frosted = set("vidro_fosco", "0") == "1";
+    comum::liquido::recarregar(); // vidro_animacoes, reduzir movimento/transparência, aumentar contraste, vidro_tinta
     comum::vidro::set_contorno(&set("vidro_contorno", "100")); // o aro do Liquid Glass (GitHub #3); os apply abaixo refazem
     let pedido = s.liquid && !s.reduce && set("vidro_real", "1") == "1";
     s.real = pedido && !rg::sem_captura(); // aparece nas gravações (montado pelas janelas)
@@ -627,7 +671,7 @@ pub fn reload() {
         s.real = false;
     }
     rg::set_sem_ritmo(set("vidro_ritmo", "1") == "0");
-    s.gpu = s.real && set("vidro_gpu", "0") == "1";
+    s.gpu = s.real && (set("vidro_gpu", "0") == "1" || set("vidro_lente", "1") == "1");
     if s.gpu && !STYLE.get().gpu {
         rg::gpu::reiniciar(); // religado nos Ajustes: tenta o shader de novo mesmo se falhou antes
     }
@@ -651,14 +695,8 @@ pub fn reload() {
         }
     }
     st().leve_fosco = crate::leve::ativo();
-    if leve_mudou && st().comp.is_some() {
-        for e in st().entries.values_mut() {
-            if e.liquid_built {
-                e.base_brush = make_frost().ok();
-            } else if let Some(h) = e.host_brush.clone() {
-                let _ = e.blur.SetBrush(&fundo_sequoia(&h)); // #400: sem transparência, cinza em vez de preto
-            }
-        }
+    if st().frost_key != (s.frosted, crate::ui::dark()) {
+        leve_mudou = true;
     }
     if crate::leve::ativo() && !(manter_vidro_economia() && shell::setting("modo_leve", "auto") != "1") {
         s.real = false; // modo leve: sem o vidro real (com o vidro mantido na economia, só o modo leve forçado tira)
@@ -680,18 +718,27 @@ pub fn reload() {
         }
     }
     *STYLE.get() = s;
+    if leve_mudou && st().comp.is_some() {
+        for e in st().entries.values_mut() {
+            if e.liquid_built {
+                e.base_brush = make_frost().ok();
+            } else if let Some(h) = e.host_brush.clone() {
+                let _ = e.blur.SetBrush(&fundo_sequoia(&h)); // #400: sem transparência, cinza em vez de preto
+            }
+        }
+    }
     if st().comp.is_some() {
         rg::set_active(s.real);
     }
     // menus (barra de menus, Dock, Central): o vidro dos menus de contexto
-    ctxmenu::set_glass(ctxmenu::Glass { liquid: s.liquid && !s.reduce, golden: s.golden, leopard: s.leopard, alpha: Some(menu_alpha) });
+    ctxmenu::set_glass(ctxmenu::Glass { liquid: s.liquid && !s.reduce, golden: s.golden, leopard: s.leopard, system1: s.system1, alpha: Some(menu_alpha) });
     for e in st().entries.values_mut() {
         e.ws_glass_cache.clear();
         if let Err(x) = apply(e) {
             log!("vidro: erro ao reaplicar ({:08X} {})", x.code().0 as u32, x.message());
         }
     }
-    log!("vidro: liquid={} estilo={} refração={:.2} reduzir={} tinta={:.2} real={} gpu={} ({} janelas)", s.liquid as i32, if s.tinted { "tingido" } else { "nítido" }, s.refraction, s.reduce as i32, s.tint_k, s.real as i32, s.gpu as i32, st().entries.len());
+    log!("vidro: liquid={} estilo={} refração={:.2} reduzir={} tinta={:.2} real={} gpu={} fosco={} ({} janelas)", s.liquid as i32, if s.tinted { "tingido" } else { "nítido" }, s.refraction, s.reduce as i32, s.tint_k, s.real as i32, s.gpu as i32, s.frosted as i32, st().entries.len());
 }
 /// opacidade da tinta conforme os ajustes
 pub fn adjust_alpha(mut a: f32) -> f32 {
@@ -969,6 +1016,8 @@ pub fn fade_out_anim(h: HWND, ms_: i32) {
 }
 /// px
 pub fn set(h: HWND, w: f32, hgt: f32, radius: f32, tint: Cor) {
+    // System 1: nenhum vidro — o painel vira uma caixa branca opaca de canto reto
+    let (radius, tint) = if STYLE.get().system1 { (0.0, col(1.0, 1.0, 1.0, 1.0)) } else { (radius, tint) };
     let Some(e) = entry(h) else { return };
     let same_tint = e.tint_in.r == tint.r && e.tint_in.g == tint.g && e.tint_in.b == tint.b && e.tint_in.a == tint.a;
     if e.has_set && e.w == w && e.h == hgt && e.radius == radius && same_tint && e.pieces.is_empty() {
@@ -1005,8 +1054,35 @@ pub fn set_menu(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_fros
     }
     set_pieces(h, w, hgt, pieces, tint, min_frost);
 }
+/// Issue #335: uma janela de vidro que fica (a Ilha) e abre de novo: na abertura, se o fundo do vidro real ainda não foi
+/// montado (o modo jogo reinicia a captura), fica o fosco em vez de um painel vazio; quando o fundo fica pronto, troca
+/// para o vidro real. `abrindo`: o primeiro quadro desta abertura.
+pub fn set_pieces_abrindo(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_frost: f32, abrindo: bool) {
+    if let Some(e) = entry(h) {
+        if abrindo {
+            let antes = e.menu_frost;
+            // já montado (o caso comum): nada a esperar; senão monta agora e, se não deu, fica o fosco
+            e.menu_frost = liquid() && real() && !rg::pronto(h) && !rg::prepare_menu(h);
+            if antes != e.menu_frost {
+                e.has_set = false; // material novo: monta de novo
+            }
+        } else if e.menu_frost && rg::pronto(h) {
+            e.menu_frost = false;
+            e.has_set = false;
+        }
+    }
+    set_pieces(h, w, hgt, pieces, tint, min_frost);
+}
 /// várias peças de vidro soltas numa janela só (módulos da Central): cada uma com a tinta; o contorno é de quem desenha
 pub fn set_pieces(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_frost: f32) {
+    // System 1: as peças de vidro viram caixas brancas opacas de canto reto
+    let retas: Vec<Piece>;
+    let (pieces, tint) = if STYLE.get().system1 {
+        retas = pieces.iter().map(|p| Piece { radius: 0.0, goo: false, cap_r: 0.0, circ: Vec::new(), camadas: Vec::new(), ..p.clone() }).collect();
+        (&retas[..], col(1.0, 1.0, 1.0, 1.0))
+    } else {
+        (pieces, tint)
+    };
     let Some(e) = entry(h) else { return };
     let same = e.has_set
         && e.w == w
@@ -1015,6 +1091,26 @@ pub fn set_pieces(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_fr
         && e.piece_tint.r == tint.r
         && e.piece_tint.a == tint.a
         && e.pieces.iter().zip(pieces).all(|(a, b)| a.r.left == b.r.left && a.r.top == b.r.top && a.r.right == b.r.right && a.r.bottom == b.r.bottom && a.radius == b.radius && a.goo == b.goo && a.broken == b.broken && a.circ.len() == b.circ.len());
+    // a gota do Spotlight: o retângulo da peça fica parado (a janela toda) enquanto a ponta da cápsula e os círculos
+    // andam dentro dele. Antes isso contava como "igual" e o vidro ficava parado por trás, com a cápsula ainda comprida
+    // (o rastro escuro) e pulando quando outra coisa redesenhava: a abertura dos quatro botões parecia engasgada
+    let forma_igual = |a: &Piece, b: &Piece| {
+        let rr = |x: &RectF, y: &RectF| x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom;
+        rr(&a.cap, &b.cap)
+            && a.cap_r == b.cap_r
+            && a.piso == b.piso
+            && a.camadas == b.camadas
+            && a.circ.iter().zip(&b.circ).all(|(x, y)| x.point.x == y.point.x && x.point.y == y.point.y && x.radiusX == y.radiusX && x.radiusY == y.radiusY)
+    };
+    if same && !e.pieces.iter().zip(pieces).all(|(a, b)| forma_igual(a, b)) {
+        e.pieces = pieces.to_vec();
+        if e.real {
+            rg::redraw(e);
+        } else {
+            let _ = apply(e);
+        }
+        return;
+    }
     if same {
         // as mesmas peças, mas a janela abriu noutro monitor (Spotlight pelo Win no 2º monitor): troca o material já
         // neste quadro, sem esperar o tique de 250 ms do vidro real
@@ -1095,6 +1191,10 @@ pub fn foto_fundo(dc: &ID2D1DeviceContext, papel: &ID2D1Bitmap) {
 }
 /// desenha o vidro de uma peça (coordenadas DIP da janela, com a transformação já posta pelo ui::gpu_begin)
 pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor) {
+    if STYLE.get().system1 {
+        fill_tint(dc, r, 0.0, col(1.0, 1.0, 1.0, 1.0)); // System 1: caixa branca opaca, sem vidro
+        return;
+    }
     let Some(img) = FOTO_FUNDO.get().clone() else {
         fill_tint(dc, r, radius, tint);
         return;

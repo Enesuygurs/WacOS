@@ -81,6 +81,14 @@ pub fn step_spring(pos: f32, vel: f32, target: f32, dt: f32, omega: f32) -> (f32
         return (target, 0.0);
     }
     let dt = dt.clamp(0.0, 0.05);
+    if comum::liquido::ligado() && !crate::anim::reduce_motion() && omega > 0.0 {
+        // "Animações líquidas": a mola do rust-glass com o mesmo período, amortecimento SMOOTH (0,86), herdando a
+        // velocidade do dedo (deslizar entre Mesas, App Exposé, Mission Control)
+        let mut m = comum::liquido::Spring::new(pos);
+        m.velocity = vel;
+        m.step_within(target, comum::liquido::Tuning::new(std::f32::consts::TAU / omega, comum::liquido::Tuning::SMOOTH.damping), dt, 0.0005);
+        return (m.value, m.velocity);
+    }
     let dist = pos - target;
     let c = vel + omega * dist;
     let dec = (-omega * dt).exp();
@@ -147,8 +155,8 @@ struct S {
     dock_punch_rect: Option<RectF>,
     widget_rects: Vec<RectF>,
     queued_dirs: VecDeque<i32>,
-    space_cache: Vec<(GUID, ID2D1Bitmap)>,
-    app_cache: Vec<(String, ID2D1Bitmap)>,
+    space_cache: Vec<(GUID, MonKey, ID2D1Bitmap)>,
+    app_cache: Vec<(String, MonKey, ID2D1Bitmap)>,
     tf_label: Option<IDWriteTextFormat>,
     tf_title: Option<IDWriteTextFormat>,
 }
@@ -170,12 +178,10 @@ fn sc() -> f32 {
     ui::scale(s().wnd).max(1.0)
 }
 
-fn primary_mon() -> RECT {
-    unsafe {
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut mi);
-        mi.rcMonitor
-    }
+type MonKey = (i32, i32, i32, i32);
+
+fn mon_key(r: RECT) -> MonKey {
+    (r.left, r.top, r.right, r.bottom)
 }
 
 fn wallpaper_path() -> String {
@@ -202,7 +208,7 @@ fn ensure_wall_cached(st: &mut S) {
     }
 }
 
-fn capture_primary_monitor(mon: RECT) -> Option<ID2D1Bitmap> {
+fn capture_monitor(mon: RECT) -> Option<ID2D1Bitmap> {
     let w = (mon.right - mon.left).max(0);
     let h = (mon.bottom - mon.top).max(0);
     if w < 4 || h < 4 {
@@ -258,28 +264,28 @@ fn capture_primary_monitor(mon: RECT) -> Option<ID2D1Bitmap> {
     }
 }
 
-fn cache_space_bmp(st: &mut S, guid: GUID, bmp: ID2D1Bitmap) {
+fn cache_space_bmp(st: &mut S, guid: GUID, mk: MonKey, bmp: ID2D1Bitmap) {
     if guid == GUID::zeroed() {
         return;
     }
-    if let Some(pos) = st.space_cache.iter().position(|(g, _)| *g == guid) {
+    if let Some(pos) = st.space_cache.iter().position(|(g, m, _)| *g == guid && *m == mk) {
         st.space_cache.remove(pos);
     }
-    st.space_cache.push((guid, bmp));
-    while st.space_cache.len() > 4 {
+    st.space_cache.push((guid, mk, bmp));
+    while st.space_cache.len() > 12 {
         st.space_cache.remove(0);
     }
 }
 
-fn cache_app_bmp(st: &mut S, id: &str, bmp: ID2D1Bitmap) {
+fn cache_app_bmp(st: &mut S, id: &str, mk: MonKey, bmp: ID2D1Bitmap) {
     if id.is_empty() {
         return;
     }
-    if let Some(pos) = st.app_cache.iter().position(|(k, _)| k == id) {
+    if let Some(pos) = st.app_cache.iter().position(|(k, m, _)| k == id && *m == mk) {
         st.app_cache.remove(pos);
     }
-    st.app_cache.push((id.to_string(), bmp));
-    while st.app_cache.len() > 4 {
+    st.app_cache.push((id.to_string(), mk, bmp));
+    while st.app_cache.len() > 14 {
         st.app_cache.remove(0);
     }
 }
@@ -350,16 +356,11 @@ fn load_spaces_context(st: &mut S) {
 }
 
 fn load_apps_context(st: &mut S) {
-    st.app_ids = gestos::ordem_de_uso();
-    st.app_cur = 0;
+    st.app_ids = gestos::ordem_no_monitor(st.mon);
     let fg = unsafe { GetForegroundWindow() };
     let root = if fg.0.is_null() { HWND::default() } else { unsafe { GetAncestor(fg, GA_ROOTOWNER) } };
     let frente = apps::of_window(root).or_else(|| apps::of_window(fg)).map(|a| a.id.clone());
-    if let Some(f) = frente {
-        if let Some(p) = st.app_ids.iter().position(|id| id == &f) {
-            st.app_cur = p;
-        }
-    }
+    st.app_cur = frente.as_ref().and_then(|f| st.app_ids.iter().position(|id| id == f)).unwrap_or(usize::MAX);
     st.prev_app_idx = gestos::wrap_step(st.app_cur, -1, st.app_ids.len());
     st.next_app_idx = gestos::wrap_step(st.app_cur, 1, st.app_ids.len());
     st.can_prev = st.prev_app_idx.is_some();
@@ -495,13 +496,18 @@ fn ensure_neighbor(st: &mut S, dir: i32) {
             SlideMode::Spaces => {
                 let idx = st.space_cur - 1;
                 let guid = st.space_guids[idx];
-                st.prev_bmp = st.space_cache.iter().find(|(g, _)| *g == guid).map(|(_, b)| b.clone());
+                let mk = mon_key(st.mon);
+                st.prev_bmp = st.space_cache.iter().find(|(g, m, _)| *g == guid && *m == mk).map(|(_, _, b)| b.clone());
+                if st.prev_bmp.is_none() {
+                    ensure_wall_cached(st);
+                }
                 st.prev_fallback = Some(build_space_preview(st.mon, sc(), guid, st.space_names[idx].clone(), st.prev_bmp.is_none(), st.vdm.as_ref()));
             }
             SlideMode::Apps => {
                 if let Some(idx) = st.prev_app_idx {
                     let id = st.app_ids[idx].clone();
-                    if let Some((_, b)) = st.app_cache.iter().find(|(k, _)| k == &id) {
+                    let mk = mon_key(st.mon);
+                    if let Some((_, _, b)) = st.app_cache.iter().find(|(k, m, _)| k == &id && *m == mk) {
                         st.prev_bmp = Some(b.clone());
                     } else {
                         ensure_wall_cached(st);
@@ -519,13 +525,18 @@ fn ensure_neighbor(st: &mut S, dir: i32) {
             SlideMode::Spaces => {
                 let idx = st.space_cur + 1;
                 let guid = st.space_guids[idx];
-                st.next_bmp = st.space_cache.iter().find(|(g, _)| *g == guid).map(|(_, b)| b.clone());
+                let mk = mon_key(st.mon);
+                st.next_bmp = st.space_cache.iter().find(|(g, m, _)| *g == guid && *m == mk).map(|(_, _, b)| b.clone());
+                if st.next_bmp.is_none() {
+                    ensure_wall_cached(st);
+                }
                 st.next_fallback = Some(build_space_preview(st.mon, sc(), guid, st.space_names[idx].clone(), st.next_bmp.is_none(), st.vdm.as_ref()));
             }
             SlideMode::Apps => {
                 if let Some(idx) = st.next_app_idx {
                     let id = st.app_ids[idx].clone();
-                    if let Some((_, b)) = st.app_cache.iter().find(|(k, _)| k == &id) {
+                    let mk = mon_key(st.mon);
+                    if let Some((_, _, b)) = st.app_cache.iter().find(|(k, m, _)| k == &id && *m == mk) {
                         st.next_bmp = Some(b.clone());
                     } else {
                         ensure_wall_cached(st);
@@ -960,8 +971,9 @@ fn scrub_begin_inner(mode: SlideMode, clear_queue: bool) {
     if clear_queue {
         st.queued_dirs.clear();
     }
+    let target_mon = ui::cursor_monitor_rect();
     if st.open {
-        if st.committed || st.mode != mode {
+        if st.committed || st.mode != mode || mon_key(st.mon) != mon_key(target_mon) {
             finish_hide();
         } else {
             // Mid-flight catch on the same slide session
@@ -980,7 +992,7 @@ fn scrub_begin_inner(mode: SlideMode, clear_queue: bool) {
     if mode == SlideMode::Spaces {
         mesa::pause_reveal_for_slide();
     }
-    st.mon = primary_mon();
+    st.mon = target_mon;
     let gen = ui::gpu_geracao();
     if st.gpu_gen != gen {
         st.gpu_gen = gen;
@@ -988,7 +1000,12 @@ fn scrub_begin_inner(mode: SlideMode, clear_queue: bool) {
         st.space_cache.clear();
         st.app_cache.clear();
     }
-    let cur_bmp = capture_primary_monitor(st.mon);
+    let cur_bmp = capture_monitor(st.mon);
+    // move the hidden overlay to this monitor right away so sc() reads its DPI
+    unsafe {
+        let _ = SetWindowPos(st.wnd, HWND_TOPMOST, st.mon.left, st.mon.top, ww() as i32, hh() as i32, SWP_NOACTIVATE);
+    }
+    let mk = mon_key(st.mon);
     st.cur_bmp = cur_bmp.clone();
     st.prev_bmp = None;
     st.next_bmp = None;
@@ -1054,13 +1071,13 @@ fn scrub_begin_inner(mode: SlideMode, clear_queue: bool) {
             st.dock_punch_rect = crate::dock::vidro().and_then(|r| clip_rect_to_mon_dip(r, st.mon, k));
             st.widget_rects = crate::widgets::areas().into_iter().filter_map(|r| clip_rect_to_mon_dip(r, st.mon, k)).collect();
             if let (Some(g), Some(b)) = (st.space_guids.get(st.space_cur).copied(), cur_bmp) {
-                cache_space_bmp(st, g, b);
+                cache_space_bmp(st, g, mk, b);
             }
         }
         SlideMode::Apps => {
             load_apps_context(st);
             if let (Some(id), Some(b)) = (st.app_ids.get(st.app_cur).cloned(), cur_bmp) {
-                cache_app_bmp(st, &id, b);
+                cache_app_bmp(st, &id, mk, b);
             }
         }
     }
@@ -1254,6 +1271,17 @@ mod espaco_slide_tests {
         assert_eq!(slide_settle_target(0.2, 0.0, true, true), 0);
         assert_eq!(slide_settle_target(-0.6, -2.0, true, false), 0);
         assert_eq!(slide_settle_target(0.6, 2.0, false, true), 0);
+    }
+
+    #[test]
+    fn mon_key_distinguishes_displays() {
+        let primary = RECT { left: 0, top: 0, right: 1600, bottom: 1000 };
+        let above = RECT { left: 0, top: -900, right: 1600, bottom: 0 };
+        let portrait = RECT { left: 1600, top: -1253, right: 2500, bottom: 347 };
+        assert_ne!(mon_key(primary), mon_key(above));
+        assert_ne!(mon_key(primary), mon_key(portrait));
+        assert_ne!(mon_key(above), mon_key(portrait));
+        assert_eq!(mon_key(primary), (0, 0, 1600, 1000));
     }
 
     #[test]

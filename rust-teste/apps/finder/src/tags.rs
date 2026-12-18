@@ -98,6 +98,53 @@ pub fn write(path: &str, mask: u32) -> bool {
     save_index();
     true
 }
+/// snapshot thread-safe do índice para verificação fora da thread da UI
+pub fn snapshot() -> Vec<(String, u32)> {
+    index().values().map(|(m, p)| (p.clone(), *m)).collect()
+}
+/// aplica no índice (na thread da UI) o resultado da verificação feita em fundo
+pub fn reconcile_index(updates: &[(String, u32)]) {
+    if updates.is_empty() {
+        return;
+    }
+    let idx = index();
+    let mut changed = false;
+    for (path, real) in updates {
+        let k = path.to_lowercase();
+        if *real == 0 {
+            if idx.remove(&k).is_some() {
+                changed = true;
+            }
+        } else if let Some(entry) = idx.get_mut(&k) {
+            if entry.0 != *real {
+                entry.0 = *real;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        save_index();
+    }
+}
+/// verifica fora da thread da UI os caminhos com a etiqueta `tag`, devolvendo (casados, atualizacoes_do_indice)
+pub fn verify_tagged_snapshot(tag: usize, snap: Vec<(String, u32)>, cancelled: &dyn Fn() -> bool) -> (Vec<String>, Vec<(String, u32)>) {
+    let mut out = Vec::new();
+    let mut updates = Vec::new();
+    let bit = 1u32 << tag;
+    for (path, mask) in snap {
+        if cancelled() {
+            break;
+        }
+        let real = if std::path::Path::new(&path).exists() { read(&path) } else { 0 };
+        if real != mask {
+            updates.push((path.clone(), real));
+        }
+        if real & bit != 0 {
+            out.push(path);
+        }
+    }
+    (out, updates)
+}
 /// todos os itens com a etiqueta (pelo índice), conferindo no próprio arquivo
 pub fn tagged(tag: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -122,4 +169,26 @@ pub fn tagged(tag: usize) -> Vec<String> {
         save_index();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_tagged_snapshot_handles_missing_and_cancel() {
+        let missing = std::env::temp_dir()
+            .join(format!("__wacos_nonexistent_{}__.txt", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let snap = vec![(missing.clone(), 1u32 << 2), ("C:\\__missing_two__.txt".into(), 1u32 << 2)];
+        let (matched, updates) = verify_tagged_snapshot(2, snap.clone(), &|| false);
+        assert!(matched.is_empty());
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0], (missing, 0));
+
+        let (matched_c, updates_c) = verify_tagged_snapshot(2, snap, &|| true);
+        assert!(matched_c.is_empty());
+        assert!(updates_c.is_empty());
+    }
 }

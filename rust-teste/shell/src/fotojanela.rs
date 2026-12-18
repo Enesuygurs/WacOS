@@ -76,12 +76,21 @@ fn corners(px: &mut [u8], w: u32, h: u32, r: f32) {
 }
 /// foto pela CPU: BGRA pré-multiplicado, (px, w, h)
 pub fn window(h: HWND, src: RECT, corner: f32) -> Option<(Vec<u8>, u32, u32)> {
+    window_escalado(h, src, 0, 0, corner)
+}
+/// como window(), mas a foto sai em out_w x out_h (0 = o tamanho da origem): o DWM escala a miniatura, então uma
+/// prévia pequena custa o mesmo que uma pequena janela, não o tamanho real da janela
+pub fn window_escalado(h: HWND, src: RECT, out_w: u32, out_h: u32, corner: f32) -> Option<(Vec<u8>, u32, u32)> {
     let cap = ensure()?;
     unsafe {
         if !IsWindow(h).as_bool() {
             return None;
         }
-        let (w, hh) = ((src.right - src.left).max(0) as u32, (src.bottom - src.top).max(0) as u32);
+        let (sw, sh) = ((src.right - src.left).max(0) as u32, (src.bottom - src.top).max(0) as u32);
+        if !(4..=16384).contains(&sw) || !(4..=16384).contains(&sh) {
+            return None;
+        }
+        let (w, hh) = if out_w >= 4 && out_h >= 4 { (out_w, out_h) } else { (sw, sh) };
         if !(4..=16384).contains(&w) || !(4..=16384).contains(&hh) {
             return None;
         }

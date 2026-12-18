@@ -296,6 +296,14 @@ records what was changed, how it was checked and what wasn't. Some of the checks
   down to a few milliseconds.
 - **Reported bugs** from Reddit, GitLab and Discord are reproduced when possible (videos help a lot!).
 
+### Cursor stutter with real glass
+
+If cursor motion stutters while the WacOS desktop has focus in Tahoe or Golden Gate, try turning off
+**Real Glass (refraction)** in System Settings. This leaves the frosted glass style available.
+On AMD systems with FreeSync enabled, you can also turn off AMD FreeSync in the driver profile for
+`WacOSShell.exe` and keep it enabled for games. Both workarounds were reported in
+[issue #425](https://github.com/renzyxreal/WacOS/issues/425).
+
 Known limits: apps running as administrator can't get the Mac title bar from a shell that isn't elevated, and the
 first install of build-18 or later needs one sign-out so the new title bar loader takes over.
 
@@ -315,29 +323,29 @@ Starring the repository and sharing it also helps.
 
 ## Build
 
-WacOS is written in **Rust** since build-63 (the old C++ edition in `src/` is frozen, tag `cpp-final`). Requirements:
-[Rust](https://rustup.rs) (stable, with the `i686-pc-windows-msvc` target for the 32-bit title bar DLL), Visual Studio
-2022 Build Tools (MSVC linker) and the Windows 10/11 SDK (`rc.exe` for icons and version info).
+Requires [Rust](https://rustup.rs) (MSVC toolchain, plus `rustup target add i686-pc-windows-msvc` for the 32-bit
+DLLs) and Visual Studio 2022 Build Tools with the Windows SDK (linker and `rc.exe`).
 
 ```
-rustup target add i686-pc-windows-msvc
-powershell -File rust-teste\build-rust.ps1 -Unica     everything, output in rust-teste\dist\WacOS-Unica\bin
-cd rust-teste && cargo build -p wacos-shell            quick check of one crate (shell, finder, ajustes...)
-tools\empacotar.ps1 -Bin rust-teste\dist\WacOS-Unica\bin   the installer package (dist\WacOS-<date>.zip)
+rust-teste\build-rust.ps1 -Unica        everything, as the release: rust-teste\dist\WacOS-Unica
+rust-teste\build-rust.ps1 -Unica -Zip   the same, plus the release zip
+cd rust-teste; cargo build --release -p wacos-shell   one crate only (set WACOS_EDICAO_UNICA=1 for the release edition)
 ```
+
+WacOS used to be written in C++. That code was removed from the repository in December 2026; its full history stays
+in the `cpp-final` git tag.
 
 ## Layout
 
-All the code lives in `rust-teste/` (a Cargo workspace):
-
-- `shell`: the shell (menu bar, Dock, Spotlight, Control Center, Mission Control, Dynamic Island, Liquid Glass...).
-- `apps/*`: Finder, System Settings (`ajustes`), Activity Monitor (`monitor`) and the other built-in apps.
-- `janelas`: Mac title bars injected into other apps' windows; `dialogo`: the Mac-style Open/Save panels and
-  alerts.
-- `comum`: shared code (names, language files in `comum/idioma`, glass, shadows, settings).
+- `rust-teste/shell`: the shell (menu bar, Dock, Spotlight, Control Center, Mission Control, Liquid Glass...).
+- `rust-teste/apps/*`: Finder, System Settings (`ajustes`), Activity Monitor (`monitor`), the installer (`setup`) and
+  the other apps.
+- `rust-teste/janelas`: Mac title bars injected into other apps' windows (`WacOSWindow.dll`); `rust-teste/gancho` is
+  the fixed loader Windows hooks in (`WacOSGancho.dll`), which loads the current `WacOSWindow.dll`.
+- `rust-teste/dialogo`: the Mac Open/Save dialog for other programs (`DialogoMac.dll`).
+- `rust-teste/comum`: shared code (names, translations, glass, shadows).
 - `instalador`: install, update and uninstall scripts. `tools`: build and packaging tools.
 - `icones`: icon packs (Sequoia, Tahoe) and SF Symbols.
-- `src/`: the old C++ edition, kept for reference only. Pull requests there are not accepted anymore.
 
 ## Performance
 
@@ -371,8 +379,7 @@ See [LICENSE](LICENSE) for the full terms.
 Want to use something from WacOS in your own project, or port it? Open an issue and ask first.
 
 Apple's icons, fonts, sounds and wallpapers, and the third-party icon and cursor packs bundled in the release package,
-are not covered by the license: they belong to their owners and are included for personal use only. One Windhawk mod
-in `docs/windhawk/bloqueio-sequoia/` is derived from GPL-3.0 code and keeps that license.
+are not covered by the license: they belong to their owners and are included for personal use only.
 
 **Mac lock screen (experimental, `tools\authux`):** built on [AuthUX](https://github.com/world-windows-federation/AuthUX)
 by the World Windows Federation and its contributors (wiktorwiktor12, Amrsatrio, rounk-ctrl, AM_Erizur, aubymori,

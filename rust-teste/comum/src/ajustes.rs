@@ -17,21 +17,17 @@ use crate::windows::Win32::Foundation::{CloseHandle, HANDLE};
 use crate::windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 const BOM: char = '\u{feff}';
-/// quem grava pode ser a thread da interface (Ajustes, Finder): espera pouco pela trava e, passando disso, grava sem
-/// ela, como antes da trava existir (a troca do arquivo inteiro continua atômica)
+/// Bound UI waits. Never publish an unlocked read-modify-write.
 const TEMPO_TRAVA_MS: u32 = 250;
 static CONTADOR_TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// None: sem a trava (não abriu ou demorou), segue sem ela
-struct TravaAjustes(Option<HANDLE>);
+struct TravaAjustes(HANDLE);
 
 impl Drop for TravaAjustes {
     fn drop(&mut self) {
-        if let Some(h) = self.0 {
-            unsafe {
-                let _ = ReleaseMutex(h);
-                let _ = CloseHandle(h);
-            }
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
         }
     }
 }
@@ -44,29 +40,41 @@ fn avisar(msg: &str) {
 
 /// A trava abandonada também é adquirida: como a gravação troca um arquivo completo de uma vez,
 /// ler de novo depois de obter a trava recupera o estado anterior ou o estado novo, sem aceitar um parcial.
-/// Nunca falha: sem a trava em até 250 ms (ou sem conseguir criá-la), registra e segue sem ela.
 fn travar_ajustes() -> io::Result<TravaAjustes> {
-    let nome: Vec<u16> = "Local\\WacOS_Ajustes_Lock\0".encode_utf16().collect();
+    travar("Local\\WacOS_Ajustes_Lock\0", TEMPO_TRAVA_MS)
+}
+
+pub fn com_trava_nomeada<T, F: FnOnce() -> T>(nome: &str, espera_ms: u32, f: F) -> io::Result<T> {
+    let _trava = travar(nome, espera_ms)?;
+    Ok(f())
+}
+
+fn travar(nome: &str, espera_ms: u32) -> io::Result<TravaAjustes> {
+    let nome: Vec<u16> = nome.encode_utf16().chain(std::iter::once(0)).collect();
     let h = match unsafe { CreateMutexW(None, false, PCWSTR(nome.as_ptr())) } {
         Ok(h) => h,
         Err(e) => {
-            avisar(&format!("trava não criada ({e}); grava sem ela"));
-            return Ok(TravaAjustes(None));
+            avisar(&format!("trava não criada ({e})"));
+            return Err(io::Error::other(e.to_string()));
         }
     };
-    let espera = unsafe { WaitForSingleObject(h, TEMPO_TRAVA_MS) }.0;
+    let espera = unsafe { WaitForSingleObject(h, espera_ms) }.0;
     match espera {
-        0 | 0x80 => Ok(TravaAjustes(Some(h))), // WAIT_OBJECT_0 ou WAIT_ABANDONED; em ambos somos donos.
+        0 | 0x80 => Ok(TravaAjustes(h)), // WAIT_OBJECT_0 ou WAIT_ABANDONED; em ambos somos donos.
         _ => {
             let erro = if espera == 0x102 { "outro processo segura a trava".to_string() } else { io::Error::last_os_error().to_string() };
             unsafe {
                 let _ = CloseHandle(h);
             }
-            avisar(&format!("sem a trava em {TEMPO_TRAVA_MS} ms ({erro}); grava sem ela"));
-            Ok(TravaAjustes(None))
+            avisar(&format!("sem a trava em {espera_ms} ms ({erro})"));
+            let kind = if espera == 0x102 { io::ErrorKind::TimedOut } else { io::ErrorKind::Other };
+            Err(io::Error::new(kind, erro))
         }
     }
 }
+
+
+pub const FINDER_INSTANT_SEARCH: &str = "finder_busca_instantanea";
 
 /// `%APPDATA%\Shell\ajustes.txt` (o mesmo caminho do Shell). None se a variável não existir.
 pub fn caminho_padrao() -> Option<PathBuf> {
@@ -91,6 +99,40 @@ pub fn interpretar(texto: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// relogio_formato (issue #43) para os apps: "12", "24" ou "auto" (o formato do Windows). O mesmo que o Shell usa na
+/// barra de menus (shell::hora12); lido do ajustes.txt no máximo a cada 5 s.
+pub fn hora12() -> bool {
+    use std::sync::Mutex;
+    static C: Mutex<(u64, bool)> = Mutex::new((0, false));
+    let agora = unsafe { crate::windows::Win32::System::SystemInformation::GetTickCount64() };
+    let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
+    if c.0 != 0 && agora.wrapping_sub(c.0) < 5000 {
+        return c.1;
+    }
+    let formato = caminho_padrao().and_then(|p| ler(&p).ok()).and_then(|m| m.get("relogio_formato").cloned()).unwrap_or_default();
+    let v = match formato.as_str() {
+        "12" => true,
+        "24" => false,
+        _ => {
+            let mut b = [0u16; 80];
+            let n = unsafe { crate::windows::Win32::Globalization::GetLocaleInfoEx(PCWSTR::null(), crate::windows::Win32::Globalization::LOCALE_STIMEFORMAT, Some(&mut b)) };
+            String::from_utf16_lossy(&b[..(n.max(1) as usize - 1).min(b.len())]).contains('h')
+        }
+    };
+    *c = (agora.max(1), v);
+    v
+}
+/// "14:05" ou "2:05 PM" conforme hora12()
+pub fn hora_curta(hora: u16, minuto: u16) -> String {
+    if !hora12() {
+        return format!("{hora:02}:{minuto:02}");
+    }
+    let h = match hora % 12 {
+        0 => 12,
+        x => x,
+    };
+    format!("{h}:{minuto:02} {}", if hora < 12 { "AM" } else { "PM" })
+}
 /// Lê o arquivo. Err se não abriu (o C++ devolve false). Bytes que não são UTF-8 viram U+FFFD em vez de falhar
 /// (o C++ com ccs=UTF-8 também não para no meio).
 pub fn ler(caminho: &Path) -> io::Result<BTreeMap<String, String>> {
@@ -168,6 +210,12 @@ pub fn gravar(caminho: &Path, m: &BTreeMap<String, String>) -> io::Result<()> {
 
 /// Lê, altera e grava sob uma única trava entre processos.
 pub fn atualizar<F: FnOnce(&mut BTreeMap<String, String>)>(caminho: &Path, f: F) -> io::Result<()> {
+    atualizar_lendo(caminho, f).map(|_| ())
+}
+
+/// Como `atualizar`, e devolve o mapa gravado: quem guarda uma cópia na memória fica com o
+/// arquivo atual sem lê-lo de novo.
+pub fn atualizar_lendo<F: FnOnce(&mut BTreeMap<String, String>)>(caminho: &Path, f: F) -> io::Result<BTreeMap<String, String>> {
     let _trava = travar_ajustes()?;
     let mut m = match ler(caminho) {
         Ok(m) => m,
@@ -176,7 +224,8 @@ pub fn atualizar<F: FnOnce(&mut BTreeMap<String, String>)>(caminho: &Path, f: F)
     };
     f(&mut m);
     // O mutex do Windows é recursivo: gravar mantém o mesmo contrato para quem o chama diretamente.
-    gravar(caminho, &m)
+    gravar(caminho, &m)?;
+    Ok(m)
 }
 
 /// Como `atualizar`, mas usa `fallback` se a leitura do disco falhar (ex.: arquivo em uso momentâneo).
@@ -196,9 +245,27 @@ pub fn valor<'a>(m: &'a BTreeMap<String, String>, chave: &str, padrao: &'a str) 
     m.get(chave).map(String::as_str).unwrap_or(padrao)
 }
 
+pub const VOLUME_PASSO: &str = "volume_passo";
+pub const VOLUME_PASSO_MAX: u8 = 100;
+
+/// Passo em pontos percentuais. Zero ou um valor inválido mantém o padrão.
+pub fn volume_passo(valor: &str) -> Option<u8> {
+    valor.trim().parse().ok().filter(|passo| (1..=VOLUME_PASSO_MAX).contains(passo))
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn valida_passo_do_volume() {
+        assert_eq!(volume_passo("1"), Some(1));
+        assert_eq!(volume_passo(" 5 "), Some(5));
+        assert_eq!(volume_passo("100"), Some(100));
+        for invalido in ["", "0", "101", "-1", "1.5", "NaN"] {
+            assert_eq!(volume_passo(invalido), None);
+        }
+    }
 
     #[test]
     fn le_como_o_cpp() {

@@ -1,5 +1,5 @@
-//! A janela Executar do Windows (Win+R, "Type the name of a program, folder...") no visual do Mac. `executar_mac=1`
-//! liga; desligada por padrão. Fica de fora no Leopard (desenho próprio).
+//! A janela Executar do Windows (Win+R, "Type the name of a program, folder...") no visual do Mac. `executar_mac=0`
+//! desliga; ligada por padrão ("chega de ver qualquer coisa do Windows", 18/12/2026). Fica de fora no Leopard (desenho próprio).
 //!
 //! Nada de capturar o Win+R (o MR !42 do GitLab foi recusado por isso): a janela original do Windows (do Explorer, ou a
 //! RunFileDlg de qualquer programa) abre como sempre, sai da tela e continua viva; o painel do Mac escreve o texto no
@@ -115,7 +115,7 @@ static RESULTADO: Mutex<Option<(u64, String, Vec<Sug>)>> = Mutex::new(None);
 static PATH_CMDS: OnceLock<Vec<String>> = OnceLock::new();
 
 pub fn ligado() -> bool {
-    shell::setting("executar_mac", "0") == "1" && !liquid::leopard()
+    shell::setting("executar_mac", "1") == "1" && !liquid::leopard()
 }
 fn tahoe() -> bool {
     liquid::on() && !liquid::golden()

@@ -565,6 +565,9 @@ struct N {
     menu: bool,
     slide_at: f64,
     slide: f32,
+    /// "Animações líquidas": o deslizar numa mola do rust-glass (interrompível: fechar no meio volta de onde estava)
+    liq_slide: comum::liquido::Spring,
+    liq_vivo: bool,
     closed_at: u32,
     scroll: f32,
     scroll_target: f32,
@@ -633,6 +636,8 @@ fn n() -> &'static mut N {
         menu: false,
         slide_at: 0.0,
         slide: 1.0,
+        liq_slide: comum::liquido::Spring::new(1.0),
+        liq_vivo: false,
         closed_at: 0,
         scroll: 0.0,
         scroll_target: 0.0,
@@ -787,6 +792,14 @@ fn ucol(t: Cor) -> Color {
 unsafe fn glass_rect(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor, alpha: f32, cut_top: f32) {
     let st = n();
     let k = sc();
+    // "Animações líquidas": o vidro do cartão apertado incha e estica para o dedo junto com a luz do cartão (o mesmo
+    // toque do draw_card: a mesma chave pelo retângulo)
+    let r = if comum::liquido::ligado() && st.foto.is_none() {
+        let rt_: ID2D1RenderTarget = dc.cast().unwrap();
+        comum::kit::aperto_em_vidro(&rt_, r).map(|x| x.0).unwrap_or(r)
+    } else {
+        r
+    };
     if st.foto.is_some() {
         // na foto: o fundo desfocado do papel de parede, com a mesma tinta
         let clip = cut_top > r.top;
@@ -1620,6 +1633,14 @@ unsafe fn draw_card(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal,
         return;
     }
     border(dc, br, p, r, card_r());
+    // "Animações líquidas": o cartão apertado acende e incha um pouco (PressEffect do rust-glass sobre o vidro)
+    let rt_: ID2D1RenderTarget = dc.cast().unwrap();
+    if let Some((gl, luz)) = comum::kit::aperto_em_vidro(&rt_, r) {
+        if luz > 0.003 {
+            br.SetColor(&col(1.0, 1.0, 1.0, luz));
+            dc.FillRoundedRectangle(&comum::rr(gl, card_r(), card_r()), br);
+        }
+    }
     let cy = (r.top + r.bottom) / 2.0;
     draw_icon(dc, br, g, rf(r.left + ICON_X, cy - ICON / 2.0, r.left + ICON_X + ICON, cy + ICON / 2.0));
     let hover = n().hover == key;
@@ -1812,7 +1833,7 @@ fn paint_clock(dc: &ID2D1DeviceContext, w_: f32, h: f32, dark: bool) {
             let (x, y) = (c.x + a.sin() * r_ * 0.78, c.y - a.cos() * r_ * 0.78);
             text(dc, &br, &i.to_string(), &num, rf(x - 12.0, y - 10.0, x + 12.0, y + 10.0), ink, CENTER, false);
         }
-        let t = GetLocalTime();
+        let (t, _) = widgets::hora_do_widget("relogio");
         let sec = t.wSecond as f32 + t.wMilliseconds as f32 / 1000.0;
         let mn = t.wMinute as f32 + sec / 60.0;
         let hr = (t.wHour % 12) as f32 + mn / 60.0;
@@ -1875,7 +1896,7 @@ fn paint_clock_leo(dc: &ID2D1DeviceContext, w_: f32, h: f32, _: bool) {
             let (x, y) = (c.x + a.sin() * r2 * 0.76, c.y - a.cos() * r2 * 0.76);
             text(dc, &br, &i.to_string(), &num, rf(x - 14.0, y - 10.0, x + 14.0, y + 10.0), ink, CENTER, false);
         }
-        let t = GetLocalTime();
+        let (t, _) = widgets::hora_do_widget("relogio");
         let mn = t.wMinute as f32 + t.wSecond as f32 / 60.0;
         let hr = (t.wHour % 12) as f32 + mn / 60.0;
         let pi = std::f32::consts::PI;
@@ -2275,6 +2296,35 @@ fn frame() {
     let slide_busy;
     // Tahoe (seção 53): abre deslizando em ~0,30 s (out-expo) e fecha em ~0,20 s; Reduzir Movimento: na hora
     let th = liquid::on();
+    if th && comum::liquido::ligado() && !anim::reduce_motion() {
+        // o painel entra na mola de posição do popup (0,36 / 0,80) e sai na de fechar (0,30 / 0,95)
+        if !st.liq_vivo {
+            st.liq_slide = comum::liquido::Spring::new(st.slide);
+            st.liq_vivo = true;
+        }
+        let (alvo, tune) = if st.closing { (1.0, comum::liquido::Tuning::new(0.30, 0.95)) } else { (0.0, comum::liquido::Tuning::new(0.36, 0.80)) };
+        let mexe = st.liq_slide.step_within(alvo, tune, dt.max(1.0 / 480.0), 0.0005);
+        st.slide = st.liq_slide.value;
+        if st.closing && (!mexe || st.slide > 0.999) {
+            st.liq_vivo = false;
+            hide();
+            return;
+        }
+        let mut busy = advance(dt);
+        paint();
+        if !busy && !mexe {
+            busy = !settled();
+        }
+        if !busy && !mexe {
+            ui::frame_clock(st.wnd, WM_NC_FRAME, false);
+            unsafe {
+                let _ = KillTimer(st.wnd, T_ANIM);
+            }
+            st.running = false;
+        }
+        return;
+    }
+    st.liq_vivo = false;
     if st.closing {
         let d = if anim::reduce_motion() {
             0.001
@@ -2562,6 +2612,38 @@ fn widgets_menu(r: RectF, widget: i32) {
     }
     animate();
 }
+/// o deslize para o lado em andamento: (grupo, notificação, soma da roda, quando chegou o último pedaço)
+static DESLIZE: Global<(i32, i32, f32, u32)> = Global::new((-1, -1, 0.0, 0));
+/// issue #135: antes o deslize não fazia nada na Central (e às vezes o gesto do Windows a fechava). Agora, somando uns
+/// três dentes de roda para qualquer lado em cima do mesmo cartão (num gesto só), ele é limpo; numa pilha fechada,
+/// o grupo todo, como o ✕
+fn deslize(p: Ponto, d: f32) {
+    let st = n();
+    let agora = unsafe { GetTickCount() };
+    let inside = |h: &&Hit| p.x >= h.r.left && p.x < h.r.right && p.y >= h.r.top && p.y < h.r.bottom;
+    let Some(card) = st.hits.iter().rev().filter(inside).find(|h| h.group >= 0 && h.note >= 0 && matches!(h.act, Act::Card | Act::Stack)).cloned() else {
+        *DESLIZE.get() = (-1, -1, 0.0, 0);
+        return;
+    };
+    let ds = DESLIZE.get();
+    if ds.0 != card.group || ds.1 != card.note || agora.wrapping_sub(ds.3) > 400 {
+        *ds = (card.group, card.note, 0.0, agora);
+    }
+    ds.2 += d;
+    ds.3 = agora;
+    if ds.2.abs() < 360.0 {
+        return;
+    }
+    *ds = (-1, -1, 0.0, agora);
+    let Some(g) = st.groups.get(card.group as usize).cloned() else { return };
+    if g.notes.len() > 1 && !st.expanded.contains(&g.aumid) {
+        clear_group(card.group);
+    } else if let Some(nt) = g.notes.get(card.note as usize) {
+        remove_ids(&[nt.id]);
+    }
+    st.hover.clear();
+    animate();
+}
 fn hit_at(p: Ponto) -> Option<Hit> {
     let inside = |h: &&Hit| p.x >= h.r.left && p.x < h.r.right && p.y >= h.r.top && p.y < h.r.bottom;
     let hits = &n().hits;
@@ -2719,6 +2801,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_TIMER => {
             if w.0 == T_TICK && st.open {
+                let t = GetLocalTime();
+                SetTimer(h, T_TICK, 1000 - u32::from(t.wMilliseconds) + 5, None);
                 paint();
             }
             if w.0 == T_ANIM {
@@ -2786,8 +2870,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
+            comum::liquido::rolar_em(h, -((w.0 >> 16) as u16 as i16) as f32 / 120.0 * 60.0); // a luz do vidro gira (rust-glass)
             st.scroll_target -= ((w.0 >> 16) as u16 as i16) as f32 / 120.0 * 60.0;
             animate();
+            return LRESULT(0);
+        }
+        WM_MOUSEHWHEEL => {
+            // issue #135: deslizar para o lado (dois dedos no touchpad) em cima de uma notificação a limpa, como no Mac
+            if st.open {
+                let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) }; // a roda manda o ponto da tela
+                let _ = comum::windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut sp);
+                let k = ui::scale(h);
+                deslize(pt(sp.x as f32 / k, sp.y as f32 / k), ((w.0 >> 16) as u16 as i16) as f32);
+            }
             return LRESULT(0);
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -3588,6 +3683,9 @@ pub fn banner_visible() -> bool {
     ban_any_in()
 }
 pub fn toggle() {
+    if crate::liquid::system1() {
+        return; // System 1: o Mac de 1984 não tinha este painel (nada moderno no tema)
+    }
     let _m = crate::desempenho::Abrir::new("notificacoes");
     let st = n();
     if st.open {
@@ -3621,7 +3719,7 @@ pub fn toggle() {
         WIN_ANTES.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);
         let _ = SetForegroundWindow(st.wnd);
         let _ = SetFocus(st.wnd);
-        SetTimer(st.wnd, T_TICK, 1000, None);
+        SetTimer(st.wnd, T_TICK, 1000 - u32::from(GetLocalTime().wMilliseconds) + 5, None);
     }
     animate();
 }

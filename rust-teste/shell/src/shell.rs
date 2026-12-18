@@ -88,6 +88,27 @@ pub fn log_abrir(caminho: &str) {
         log_grava();
     });
 }
+/// abre um log que vai crescendo entre as execuções (o motor do papel dinâmico abre e fecha muitas vezes); passou de
+/// 1 MB, recomeça
+pub fn log_anexar(caminho: &str) {
+    if std::fs::metadata(caminho).map(|m| m.len() > 1024 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(caminho);
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(caminho) {
+        *log_().arq.lock().unwrap() = Some(f);
+        LOG_ABERTO.store(true, std::sync::atomic::Ordering::Release);
+    }
+    std::thread::spawn(|| loop {
+        {
+            let l = log_();
+            let mut g = l.fila.lock().unwrap();
+            while g.is_empty() {
+                g = l.cv.wait(g).unwrap();
+            }
+        }
+        log_grava();
+    });
+}
 fn log_grava() {
     let s = std::mem::take(&mut *log_().fila.lock().unwrap());
     if s.is_empty() {
@@ -128,9 +149,57 @@ macro_rules! log {
 static SETTINGS: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
 struct Grav {
     mapa: Option<BTreeMap<String, String>>,
-    ocupado: bool,
+    writing: Option<BTreeMap<String, String>>,
 }
-static GRAV: Mutex<Grav> = Mutex::new(Grav { mapa: None, ocupado: false });
+impl Grav {
+    // Merge failed writes behind edits queued during I/O, including same-key edits.
+    fn finish_write(&mut self, succeeded: bool) {
+        if let Some(mut failed) = self.writing.take().filter(|_| !succeeded) {
+            if let Some(newer) = self.mapa.take() {
+                failed.extend(newer);
+            }
+            self.mapa = Some(failed);
+        }
+    }
+
+    fn pending_changes(&self) -> BTreeMap<String, String> {
+        let mut changes = self.writing.clone().unwrap_or_default();
+        if let Some(queued) = &self.mapa {
+            changes.extend(queued.clone());
+        }
+        changes
+    }
+}
+
+#[test]
+fn reload_keeps_newest_local_changes() {
+    let g = Grav {
+        writing: Some(BTreeMap::from([("x".into(), "old".into()), ("y".into(), "keep".into())])),
+        mapa: Some(BTreeMap::from([("x".into(), "latest".into())])),
+    };
+    let pending = g.pending_changes();
+    assert_eq!(pending["x"], "latest");
+    assert_eq!(pending["y"], "keep");
+}
+
+#[test]
+fn failed_write_preserves_unsaved_keys_and_newer_edits() {
+    let mut g = Grav {
+        writing: Some(BTreeMap::from([("x".into(), "old".into()), ("y".into(), "keep".into())])),
+        mapa: Some(BTreeMap::from([("x".into(), "latest".into())])),
+    };
+    g.finish_write(false);
+    assert!(g.writing.is_none());
+    let retry = g.mapa.take().unwrap();
+    assert_eq!(retry["x"], "latest");
+    assert_eq!(retry["y"], "keep");
+    g.writing = Some(retry);
+    g.mapa = Some(BTreeMap::from([("z".into(), "pending".into())]));
+    g.finish_write(true);
+    assert_eq!(g.pending_changes(), BTreeMap::from([("z".into(), "pending".into())]));
+}
+
+static GRAV: Mutex<Grav> = Mutex::new(Grav { mapa: None, writing: None });
 static GRAV_CV: Condvar = Condvar::new();
 /// muda a cada troca de ajuste (set_setting, releitura do arquivo, foto): para memorizar o que deriva dos ajustes
 pub static GERACAO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -189,11 +258,13 @@ fn settings_path() -> std::path::PathBuf {
 /// espera a gravação na fila (até 3 s)
 pub fn espera_ajustes() {
     let g = GRAV.lock().unwrap();
-    let _ = GRAV_CV.wait_timeout_while(g, std::time::Duration::from_secs(3), |g| g.mapa.is_some() || g.ocupado);
+    GRAV_CV.notify_all(); // interrupt retry backoff before a flush
+    let _ = GRAV_CV.wait_timeout_while(g, std::time::Duration::from_secs(3), |g| g.mapa.is_some() || g.writing.is_some());
 }
 /// o valor vale na hora; o arquivo segue logo depois, numa thread (várias mudanças seguidas viram uma gravação só)
 pub fn set_setting(key: &str, value: &str) {
-    SETTINGS.write().unwrap().insert(key.to_string(), value.to_string());
+    let mut settings = SETTINGS.write().unwrap();
+    settings.insert(key.to_string(), value.to_string());
     GERACAO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if foto() {
         return; // a foto nunca grava o ajustes.txt da pessoa
@@ -202,34 +273,70 @@ pub fn set_setting(key: &str, value: &str) {
     // inteiro da memória apagava as linhas postas no arquivo depois de o Shell ler (à mão, por outro app ou por uma
     // versão mais nova) e as que só a outra edição conhece
     GRAV.lock().unwrap().mapa.get_or_insert_with(BTreeMap::new).insert(key.to_string(), value.to_string());
+    drop(settings);
     static UMA_VEZ: std::sync::Once = std::sync::Once::new();
     UMA_VEZ.call_once(|| {
-        std::thread::spawn(|| loop {
-            let m = {
+        std::thread::spawn(|| {
+            let mut delay_ms = 250;
+            loop {
+                let m = {
+                    let mut g = GRAV.lock().unwrap();
+                    while g.mapa.is_none() {
+                        g = GRAV_CV.wait(g).unwrap();
+                    }
+                    let pending = g.mapa.take().unwrap();
+                    g.writing = Some(pending.clone());
+                    pending
+                };
+                let result = ajustes::atualizar(&settings_path(), |all| all.extend(m));
                 let mut g = GRAV.lock().unwrap();
-                while g.mapa.is_none() {
-                    g = GRAV_CV.wait(g).unwrap();
+                g.finish_write(result.is_ok());
+                if let Err(e) = result {
+                    if delay_ms == 250 {
+                        log!("ajustes: falha ao gravar ajustes.txt ({e}), tentando novamente");
+                    }
+                    // New edits and explicit flushes can wake the worker sooner.
+                    let _wait = GRAV_CV.wait_timeout(g, std::time::Duration::from_millis(delay_ms)).unwrap();
+                    delay_ms = (delay_ms * 2).min(30_000);
+                } else {
+                    delay_ms = 250;
+                    GRAV_CV.notify_all();
                 }
-                g.ocupado = true;
-                g.mapa.take().unwrap()
-            };
-            if let Err(e) = ajustes::atualizar_ou(&settings_path(), || SETTINGS.read().unwrap().clone(), |tudo| tudo.extend(m)) {
-                log!("ajustes: não foi possível gravar ajustes.txt ({e})");
             }
-            GRAV.lock().unwrap().ocupado = false;
-            GRAV_CV.notify_all();
         });
     });
     GRAV_CV.notify_all();
 }
-/// relê o ajustes.txt do zero (uma linha tirada do arquivo volta ao padrão)
+pub(crate) struct SettingsRead {
+    generation: u64,
+    values: BTreeMap<String, String>,
+}
+
+pub(crate) fn read_settings() -> Option<SettingsRead> {
+    // Snapshot local edits before reading. A pending write may finish while
+    // reading the old file, and the latest queued value must win either way.
+    let generation = geracao();
+    let pending = {
+        let g = GRAV.lock().unwrap();
+        g.pending_changes()
+    };
+    let mut values = ajustes::ler(&settings_path()).ok()?;
+    values.extend(pending);
+    Some(SettingsRead { generation, values })
+}
+
+pub(crate) fn apply_settings(read: SettingsRead) -> bool {
+    let mut settings = SETTINGS.write().unwrap();
+    if geracao() != read.generation { return false; }
+    *settings = read.values;
+    GERACAO.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
 pub fn load_settings() {
-    espera_ajustes();
-    let Ok(novo) = ajustes::ler(&settings_path()) else { return };
-    *SETTINGS.write().unwrap() = novo;
-    GERACAO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if !read_settings().is_some_and(apply_settings) { return; }
     crate::backdrop::reload();
-    crate::anim::REDUCE_MOTION.store(setting("reduzir_movimento", "0") == "1", Ordering::Relaxed);
+    crate::anim::REDUCE_MOTION.store(setting("reduzir_movimento", "0") == "1" || crate::liquid::system1_ajuste(), Ordering::Relaxed); // System 1: sem animação
 }
 /// modo foto: os ajustes da pessoa lidos uma vez, com trocas só na memória
 pub fn settings_foto(trocas: &[(&str, &str)]) {

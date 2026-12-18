@@ -36,7 +36,7 @@ impl Estado {
 
 fn estado() -> Estado {
     let e = est();
-    if !e.loaded && !e.lendo {
+    if !e.loaded && !e.lendo && !crate::indexando_busca() {
         if crate::modo_foto() {
             le_agora();
             return est();
@@ -441,8 +441,8 @@ pub fn adicionar(p: &mut Page, version: &str) {
     p.groups.push(g0(pausa_rows));
     let n = e.historico.len();
     p.groups.push(g0(vec![
-        link_v("Histórico de Atualizações", || crate::paginas::push_page("Histórico de Atualizações", historico), 0xE81C, C_GRAY, move || if n > 0 { n.to_string() } else { String::new() }),
-        link("Opções Avançadas", || push_page("Opções Avançadas", opcoes), 0xE713, C_GRAY),
+        link_subpagina_v("Histórico de Atualizações", "Histórico de Atualizações", historico, 0xE81C, C_GRAY, move || if n > 0 { n.to_string() } else { String::new() }),
+        link_subpagina("Opções Avançadas", "Opções Avançadas", opcoes, 0xE713, C_GRAY),
         wc::so_windows("Programa Windows Insider", "ms-settings:windowsinsider", "Vincule sua conta Microsoft e escolha um canal no Windows."),
     ]));
     if !e.ultima_instalacao.is_empty() {

@@ -1,4 +1,4 @@
-//! "Abrir o Ajustes do WacOS no lugar das Configurações do Windows" (ajustes_no_lugar_windows=1, desligado por padrão).
+//! "Abrir o Ajustes do WacOS no lugar das Configurações do Windows" (ajustes_no_lugar_windows, ligado por padrão desde 18/12/2026).
 //! Com ele ligado:
 //!  - os links ms-settings: que o próprio Shell abre (Spotlight, Central, barra de menus, notificações) vão direto
 //!    para o nosso Ajustes, na página equivalente (shell::abrir);
@@ -25,7 +25,7 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use crate::{log, shell};
 
 pub fn ligado() -> bool {
-    shell::setting("ajustes_no_lugar_windows", "0") == "1"
+    shell::setting("ajustes_no_lugar_windows", "1") == "1"
 }
 
 static PERMITIR_ATE: AtomicU64 = AtomicU64::new(0);

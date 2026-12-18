@@ -443,6 +443,13 @@ fn start_timer(preset: Preset) {
     write_lines(&app.file.with_extension("timers.txt"), &lines);
 }
 
+/// um timer pedido de fora (0 = nenhum)
+fn timer_pedido(segundos: u32) {
+    if (1..=timer::MAX_SECONDS).contains(&segundos) {
+        start_timer(Preset { seconds: segundos, ..Default::default() });
+    }
+}
+
 fn show_timer(view: TimerView) {
     let app = a();
     app.tm_view = view;
@@ -1517,6 +1524,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 a().tab = w_.0 as i32;
                 a().tm_hover = None;
+                timer_pedido(l.0 as u32);
                 let _ = comum::windows::Win32::Graphics::Gdi::InvalidateRect(h, None, false);
             }
             return LRESULT(0);
@@ -1813,6 +1821,8 @@ fn main() {
     if aba >= 0 {
         a().tab = aba;
     }
+    // "temporizador=300": já começa um timer de 5 minutos (o Spotlight com a Ilha desligada)
+    let segundos = cmd.split_once("temporizador=").and_then(|(_, n)| n.split_whitespace().next()).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
     MSG_ABA.store(reg_msg("WacOSRelogioAba"), std::sync::atomic::Ordering::Relaxed);
     if !tem_arg("--foto") {
         // uma janela só, como no Mac (e na Calculadora): já aberto, troca para a aba pedida e traz para a frente
@@ -1820,7 +1830,7 @@ fn main() {
             let _one = comum::windows::Win32::System::Threading::CreateMutexW(None, true, w!("WacOSRelogioUmaJanela"));
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 if let Ok(w) = FindWindowW(w!("RelogioJanela"), PCWSTR::null()) {
-                    let _ = PostMessageW(w, reg_msg("WacOSRelogioAba"), WPARAM(aba.max(0) as usize), LPARAM(0));
+                    let _ = PostMessageW(w, reg_msg("WacOSRelogioAba"), WPARAM(aba.max(0) as usize), LPARAM(segundos as isize));
                     if IsIconic(w).as_bool() {
                         let _ = ShowWindow(w, SW_RESTORE);
                     }
@@ -1833,6 +1843,7 @@ fn main() {
     }
     load();
     load_recent_timers();
+    timer_pedido(segundos);
     update_clock_formats();
     ao_trocar_tema(update_clock_formats);
     set_bar_wanted(52.0);

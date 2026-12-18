@@ -3,7 +3,10 @@
 //! sai da tela, uma thread lê os blocos dela pela UI Automation (eltTile1..N: "Copying N items from X to Y", "44%
 //! complete", tempo e itens restantes, botões) e nós desenhamos a janela do Mac, todas as operações empilhadas numa só,
 //! com o (x) de parar e a pausa (os botões apertam os da original: Invoke). Perguntas no meio (substituir, pular...)
-//! aparecem na própria janela do Windows: ela volta para a tela até a resposta. `progresso_mac=0` desliga.
+//! viram o alerta do Mac (alertas::perguntar): "o arquivo está aberto em outro programa", "acesso negado à pasta de
+//! destino", caminho comprido demais, disco cheio e as outras interrupções (o texto do eltInterruptDescription, os
+//! botões eltInterrupt*Btn, a caixa "fazer isto para todos"); a resposta aperta o botão do bloco (Invoke). Com outro
+//! alerta na tela, ou se a resposta não pegar em 3 s, a janela do Windows volta. `progresso_mac=0` desliga.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -99,6 +102,11 @@ struct Tile {
     conflito: bool,
     /// "The destination already has a file named "x"" (para tirar o nome)
     conflito_texto: String,
+    /// outra interrupção (arquivo aberto, acesso negado, caminho comprido, disco cheio...): o texto, os botões (id,
+    /// nome, com o foco) e as caixas de seleção (id, nome, marcada)
+    perg_texto: String,
+    perg_btns: Vec<(String, String, bool)>,
+    perg_checks: Vec<(String, String, bool)>,
 }
 struct WinSnap {
     h: isize,
@@ -123,7 +131,8 @@ struct Row {
 struct Cmd {
     win: isize,
     tile: String,
-    button: &'static str,
+    /// o id do botão do bloco; "toggle:<id>" muda a caixa de seleção
+    button: String,
 }
 #[derive(Default)]
 struct Shared {
@@ -230,12 +239,21 @@ unsafe fn run_cmd(uia: &IUIAutomation, c: &Cmd) {
         return;
     }
     let Ok(root) = uia.ElementFromHandle(hw(c.win)) else { return };
-    let mut b = find_by_id(uia, &root, &c.tile).and_then(|t| find_by_id(uia, &t, c.button));
+    if let Some(id) = c.button.strip_prefix("toggle:") {
+        // a caixa "fazer isto para todos" de uma interrupção
+        if let Some(e) = find_by_id(uia, &root, &c.tile).and_then(|t| find_by_id(uia, &t, id)) {
+            if let Ok(t) = e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                let _ = t.Toggle();
+            }
+        }
+        return;
+    }
+    let mut b = find_by_id(uia, &root, &c.tile).and_then(|t| find_by_id(uia, &t, &c.button));
     // "Parar" na pergunta de substituir: o bloco do conflito não tem o eltCancelButton. Procura na janela toda e, sem
     // ele, fecha a janela do Windows (fechar = cancelar a operação)
     let parar = c.button == "eltCancelButton";
     if b.is_none() && parar {
-        b = find_by_id(uia, &root, c.button);
+        b = find_by_id(uia, &root, &c.button);
     }
     if let Some(b) = &b {
         invoke(b);
@@ -285,6 +303,14 @@ unsafe fn read(uia: &IUIAutomation, cache: &IUIAutomationCacheRequest, all: &IUI
                         cur.conflito = true;
                     }
                     "IdTileKeepDest" | "IdTileDecideForEach" => cur.interrupted = true,
+                    "eltInterruptDescription" => {
+                        cur.interrupted = true;
+                        cur.perg_texto = name;
+                    }
+                    _ if ty == UIA_CheckBoxControlTypeId && !name.is_empty() => {
+                        let on = e.GetCachedPropertyValue(UIA_ToggleToggleStatePropertyId).ok().and_then(|v| i32::try_from(&v).ok()) == Some(1);
+                        cur.perg_checks.push((id.clone(), name, on));
+                    }
                     // a frase com o nome do arquivo em conflito
                     _ if ty == UIA_TextControlTypeId && (name.contains('"') || name.contains('“')) => cur.conflito_texto = name,
                     // qualquer outro botão é uma pergunta (substituir, pular...): quem responde é a janela do Windows
@@ -293,6 +319,9 @@ unsafe fn read(uia: &IUIAutomation, cache: &IUIAutomationCacheRequest, all: &IUI
                         cur.interrupted = true;
                         if ditos.insert(format!("{id}|{name}")) {
                             log!("progresso: botão de pergunta id='{id}' nome='{name}'");
+                        }
+                        if !name.is_empty() && !cur.conflito {
+                            cur.perg_btns.push((id.clone(), name, e.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false)));
                         }
                     }
                     _ => {}
@@ -311,7 +340,7 @@ fn worker() {
         let mut all = None;
         if let Some(u) = &uia {
             if let Ok(c) = u.CreateCacheRequest() {
-                for p in [UIA_NamePropertyId, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId] {
+                for p in [UIA_NamePropertyId, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_ToggleToggleStatePropertyId] {
                     let _ = c.AddProperty(p);
                 }
                 cache = Some(c);
@@ -341,8 +370,8 @@ fn worker() {
         CoUninitialize();
     }
 }
-fn command(win: isize, tile: &str, button: &'static str) {
-    sh(|x| x.cmds.push(Cmd { win, tile: tile.to_string(), button }));
+fn command(win: isize, tile: &str, button: &str) {
+    sh(|x| x.cmds.push(Cmd { win, tile: tile.to_string(), button: button.to_string() }));
     unsafe {
         let _ = SetEvent(HANDLE(WAKE.load(Ordering::SeqCst) as *mut _));
     }
@@ -953,6 +982,90 @@ fn pergunta_do_mac(sn: &WinSnap) -> bool {
     log!("progresso: conflito \"{nome}\" no alerta do Mac");
     true
 }
+/// as outras interrupções da cópia (o arquivo está aberto em outro programa, acesso negado à pasta de destino, caminho
+/// comprido demais, disco cheio...) no alerta do Mac: o texto do Windows, os botões do bloco (o que tem o foco é o
+/// padrão, o eltInterruptCancelBtn é o cancelar) e a caixa "fazer isto para todos". A resposta aperta o botão do bloco
+/// na janela do Windows, que continua fora da tela. Cada interrupção pergunta uma vez; com outro alerta na tela, ou se
+/// a resposta não pegar em 3 s, a janela do Windows volta, como antes
+fn repetidas() -> &'static mut HashMap<String, u32> {
+    static R: Global<Option<HashMap<String, u32>>> = Global::new(None);
+    let m = R.get().get_or_insert_with(HashMap::new);
+    if m.len() > 200 {
+        m.clear();
+    }
+    m
+}
+fn pergunta_generica(sn: &WinSnap) -> bool {
+    let Some(t) = sn.tiles.iter().find(|x| x.interrupted && !x.conflito && !x.perg_btns.is_empty()) else { return false };
+    if shell::setting("alertas_mac", "1") == "0" {
+        return false;
+    }
+    let nomes: Vec<&str> = t.perg_btns.iter().map(|b| b.1.as_str()).collect();
+    let chave = format!("{}|{}|{}|{}|{}", sn.h, t.id, t.perg_texto, t.item, nomes.join("|"));
+    if let Some(&quando) = perguntados().get(&chave) {
+        // aberta agora, ou respondida há pouco (a janela do Windows ainda reagindo): espera
+        if quando == 0 || unsafe { GetTickCount() }.wrapping_sub(quando) < 1500 {
+            return true;
+        }
+        // a mesma pergunta de novo (Tentar Novamente e o arquivo continua aberto): pergunta outra vez, até 3 vezes;
+        // depois, a janela do Windows volta (a resposta não está pegando)
+        let n = repetidas().entry(chave.clone()).or_insert(0);
+        *n += 1;
+        if *n > 2 {
+            return false;
+        }
+        perguntados().remove(&chave);
+    }
+    // "A ação não pode ser concluída porque...\n\nFeche o arquivo e tente de novo.": o 1º parágrafo é o título
+    let texto = t.perg_texto.replace("\r\n", "\n");
+    let (titulo, mut info) = match texto.split_once("\n\n") {
+        Some((a, b)) => (a.trim().to_string(), b.trim().to_string()),
+        None => (texto.trim().to_string(), String::new()),
+    };
+    let titulo = if titulo.is_empty() { t.group.clone() } else { titulo };
+    if !t.item.is_empty() && !titulo.contains(&t.item) && !info.contains(&t.item) {
+        info = if info.is_empty() { format!("“{}”", t.item) } else { format!("“{}”\n\n{info}", t.item) };
+    }
+    let p = alertas::Pergunta {
+        titulo,
+        info,
+        botoes: t.perg_btns.iter().map(|b| alertas::tira_e(&b.1)).collect(),
+        padrao: t.perg_btns.iter().position(|b| b.2).unwrap_or(0),
+        cancelar: t.perg_btns.iter().position(|b| b.0 == "eltInterruptCancelBtn"),
+        opcoes: t.perg_checks.iter().map(|c| alertas::Opcao { texto: c.1.clone(), marcado: c.2, radio: false }).collect(),
+        icone: format!("doc:{}", t.item),
+        ..Default::default()
+    };
+    let (win, tile, ch) = (t.win, t.id.clone(), chave.clone());
+    let ids: Vec<String> = t.perg_btns.iter().map(|b| b.0.clone()).collect();
+    let checks: Vec<(String, bool)> = t.perg_checks.iter().map(|c| (c.0.clone(), c.2)).collect();
+    let ok = alertas::perguntar(
+        p,
+        HWND::default(),
+        None,
+        Box::new(move |idx, marc| {
+            perguntados().insert(ch, unsafe { GetTickCount() }.max(1));
+            for (j, (id, ini)) in checks.iter().enumerate() {
+                if marc.get(j).is_some_and(|m| m != ini) {
+                    command(win, &tile, &format!("toggle:{id}"));
+                }
+            }
+            if let Some(id) = usize::try_from(idx).ok().and_then(|i| ids.get(i)) {
+                command(win, &tile, id);
+            }
+        }),
+        None,
+    );
+    if !ok {
+        return false;
+    }
+    if perguntados().len() > 200 {
+        perguntados().clear();
+    }
+    perguntados().insert(chave, 0);
+    log!("progresso: interrupção \"{}\" no alerta do Mac ({} botões)", t.perg_texto.lines().next().unwrap_or(""), t.perg_btns.len());
+    true
+}
 fn on_snap(snap: Vec<WinSnap>) {
     let st = s();
     let mut rows = Vec::new();
@@ -982,8 +1095,8 @@ fn on_snap(snap: Vec<WinSnap>) {
         } else if st.sem_blocos.get(&sn.h).is_some_and(|v| *v != 0) {
             st.sem_blocos.remove(&sn.h);
         }
-        if sn.interrupted && pergunta_do_mac(sn) {
-            hide_original(h); // Substituir ou Ignorar: alerta do Mac
+        if sn.interrupted && (pergunta_do_mac(sn) || pergunta_generica(sn)) {
+            hide_original(h); // Substituir ou Ignorar, arquivo aberto, acesso negado...: alerta do Mac
         } else if sn.interrupted {
             show_original(h, true); // outra pergunta: responde na janela do Windows
         } else {

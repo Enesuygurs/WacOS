@@ -10,7 +10,7 @@ Write-Host "WacOS - desinstalar`n"
 if (-not (Pergunta "Remover o WacOS de $dest?")) { exit }
 
 # as chamadas do Windows (fechar o Shell, devolver as janelas, cursor) são feitas pelo próprio WacOSShell.exe (modo
-# ajudante, src\shell\ajudante.cpp), sem C# embutido no script (o antivírus estranhava)
+# ajudante, rust-teste\shell\src\ajudante.rs), sem C# embutido no script (o antivírus estranhava)
 # um WacOSShell.exe que já tem o modo ajudante (os antigos abririam o Shell em vez de ajudar)
 function Ajudante([string[]]$lista) {
     foreach ($e in $lista) {
@@ -58,6 +58,49 @@ if ($antes -match '=(.+)$') {
     if ($v -eq 'x') { Remove-ItemProperty $adv -Name MMTaskbarEnabled -ErrorAction SilentlyContinue } else { Set-ItemProperty $adv -Name MMTaskbarEnabled -Value ([int]$v) -Type DWord }
     (Get-Content $cfgAj -Encoding utf8) | Where-Object { $_ -notmatch '^barra_windows_monitores_antes=' } | Set-Content $cfgAj -Encoding utf8
     Write-Host 'Barra do Windows nos outros monitores devolvida.'
+}
+
+# telas do Windows escondidas (esconder_telas_windows) e o "parou de funcionar" (crash_mac, DontShowUI): o Shell devolve
+# ao sair; se não devolveu (caiu, foi fechado à força), devolve aqui. A mesma tabela de
+# rust-teste\comum\src\telas_windows.rs (mudou lá, mude aqui); antes_<id>=x quer dizer que o valor não existia
+$advTw = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+$telasWin = @{
+    'snap_flyout'      = @($advTw, 'EnableSnapAssistFlyout')
+    'snap_bar'         = @($advTw, 'EnableSnapBar')
+    'gamebar_captura'  = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR', 'AppCaptureEnabled')
+    'gamebar_dvr'      = @('HKCU:\System\GameConfigStore', 'GameDVR_Enabled')
+    'gamebar_controle' = @('HKCU:\Software\Microsoft\GameBar', 'UseNexusForGameBarEnabled')
+    'widgets_botao'    = @($advTw, 'TaskbarDa')
+    'copilot_politica' = @('HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot', 'TurnOffWindowsCopilot')
+    'copilot_botao'    = @($advTw, 'ShowCopilotButton')
+    'prtsc_recorte'    = @('HKCU:\Control Panel\Keyboard', 'PrintScreenKeyForSnippingEnabled')
+    'wer_dontshowui'   = @('HKCU:\Software\Microsoft\Windows\Windows Error Reporting', 'DontShowUI')
+}
+if (Test-Path $cfgAj) {
+    $linhasAj = @(Get-Content $cfgAj -Encoding utf8)
+    $voltaram = 0
+    foreach ($l in $linhasAj) {
+        if ($l -match '^antes_([a-z_]+)=(.*)$' -and $telasWin.ContainsKey($Matches[1])) {
+            $chaveTw, $nomeTw = $telasWin[$Matches[1]]; $v = $Matches[2].Trim()
+            try {
+                if ($v -eq 'x') { Remove-ItemProperty $chaveTw -Name $nomeTw -ErrorAction SilentlyContinue }
+                elseif ($v -match '^\d+$') {
+                    if (-not (Test-Path $chaveTw)) { New-Item $chaveTw -Force | Out-Null }
+                    Set-ItemProperty $chaveTw -Name $nomeTw -Value ([int64]$v) -Type DWord
+                }
+                $voltaram++
+            } catch { Write-Host "Não foi possível devolver $nomeTw." }
+        }
+    }
+    if ($voltaram -gt 0) {
+        $linhasAj | Where-Object { -not ($_ -match '^antes_([a-z_]+)=' -and $telasWin.ContainsKey($Matches[1])) } | Set-Content $cfgAj -Encoding utf8
+        try {
+            Add-Type -Namespace WacOS -Name AvisoAjustes -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, string l, uint f, uint t, out UIntPtr r);'
+            $res = [UIntPtr]::Zero
+            foreach ($t in 'TraySettings', 'Policy', 'WindowsThemeElement') { [void][WacOS.AvisoAjustes]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, $t, 2, 2000, [ref]$res) }
+        } catch {}
+        Write-Host "Telas do Windows e relatório de erros devolvidos como eram antes ($voltaram valores)."
+    }
 }
 
 Unregister-ScheduledTask -TaskName 'WacOS' -Confirm:$false -ErrorAction SilentlyContinue

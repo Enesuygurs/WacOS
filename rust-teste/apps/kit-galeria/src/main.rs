@@ -63,6 +63,11 @@ fn paint() {
     kit::progresso(r_prog(), a().prog);
     kit::campo_busca(rf(204.0, 216.0, 404.0, 242.0), "", &tr("Buscar"), false);
     kit::cartao(rf(24.0, 250.0, 404.0, 282.0), 10.0);
+    // "Animações líquidas": o girador e o medidor do rust-glass dentro do cartão
+    if comum::liquido::ligado() {
+        kit::girador(pt(44.0, 266.0), 18.0);
+        kit::medidor(pt(384.0, 266.0), 26.0, a().prog, "", rgb(52, 199, 89, 1.0));
+    }
     end_paint();
 }
 

@@ -515,7 +515,7 @@ fn pintar() {
     // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
     // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
     // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
-    let mo = anim::panel_in(anim::now() - st.aberto_em);
+    let mo = anim::painel_barra(anim::now() - st.aberto_em);
     let Some(dc) = ui::gpu_begin(&mut st.g.s, wpx, hpx, k) else { return };
     unsafe { pintar_em(&dc, mo.fade) };
     ui::gpu_end(&mut st.g.s);
@@ -555,6 +555,11 @@ fn fechar() {
     }
     ui::frame_clock(st.g.wnd, WM_IA_QUADRO, false);
     som::glass_hide(&st.g);
+    // apaga a imagem velha enquanto a janela está escondida, como no painel do Wi-Fi: ela guardava o painel inteiro e o
+    // vidro com opacidade total, e o DWM podia mostrá-los por um quadro na próxima abertura (o painel "abre, fecha e abre
+    // de novo")
+    ui::gpu_limpa(&mut st.g.s);
+    crate::backdrop::fade(st.g.back, 0.0, 1.0, 0.0, 0.0);
     st.resumo = None;
     menubar::redesenhar(); // o destaque do item sai
 }
@@ -573,7 +578,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_IA_QUADRO => {
             ui::frame_ack(h, WM_IA_QUADRO);
             pintar();
-            if anim::panel_in(anim::now() - st.aberto_em).done {
+            if anim::painel_barra(anim::now() - st.aberto_em).done {
                 ui::frame_clock(h, WM_IA_QUADRO, false);
             }
             LRESULT(0)

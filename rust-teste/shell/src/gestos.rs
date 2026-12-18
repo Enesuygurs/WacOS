@@ -24,17 +24,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
+use comum::windows::Win32::Graphics::Gdi::IntersectRect;
 use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use comum::windows::Win32::System::Registry::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::GetCurrentThreadId;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{anim, apps, espaco_slide, jogo, launchpad, log, mesa, missioncontrol, shell};
+use crate::{anim, apps, espaco_slide, jogo, launchpad, log, mesa, missioncontrol, shell, ui};
 
 mod pinca;
 use pinca::{Action, Motion, Pinch};
@@ -48,6 +49,7 @@ static INPUT_TID: AtomicU32 = AtomicU32::new(0);
 static INPUT_STARTING: AtomicBool = AtomicBool::new(false);
 static LAST_ON: AtomicBool = AtomicBool::new(false);
 static CFG_3_HORIZ: AtomicBool = AtomicBool::new(false);
+static CFG_EXPOSE_CYCLE: AtomicBool = AtomicBool::new(false);
 static CFG_SCRUB: AtomicBool = AtomicBool::new(false);
 static CFG_TARGET_FINGERS: AtomicUsize = AtomicUsize::new(3);
 static CFG_REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
@@ -204,6 +206,67 @@ impl HorizTracker {
             return (false, 0.0, false);
         }
         (false, dx_step * Self::GAIN_X, false)
+    }
+}
+
+#[derive(Default)]
+struct ExposeSwipe {
+    tracker: HorizTracker,
+    pending_dx: Option<Arc<Mutex<Option<f32>>>>,
+}
+
+fn expose_motion_allowed() -> bool {
+    CFG_EXPOSE_CYCLE.load(Ordering::Acquire)
+        && !CFG_REDUCE_MOTION.load(Ordering::Acquire)
+        && !PAUSED.load(Ordering::Relaxed)
+        && missioncontrol::is_app_expose_open()
+}
+
+impl ExposeSwipe {
+    fn begin(&mut self, dx: f32) {
+        self.pending_dx = Some(Arc::new(Mutex::new(None)));
+        let mon = ui::cursor_monitor_rect(); // #748: o monitor do cursor
+        shell::na_interface(Box::new(move || {
+            if expose_motion_allowed() {
+                missioncontrol::expose_begin(mon, dx);
+            }
+        }));
+    }
+
+    fn update(&self, dx: f32) {
+        let Some(pending_dx) = &self.pending_dx else { return };
+        let mut pending = pending_dx.lock().unwrap();
+        let should_post = pending.is_none();
+        *pending = Some(pending.unwrap_or_default() + dx);
+        drop(pending);
+        if should_post {
+            let pending_dx = Arc::clone(pending_dx);
+            shell::na_interface(Box::new(move || {
+                let dx = pending_dx.lock().unwrap().take().unwrap_or_default();
+                if expose_motion_allowed() {
+                    missioncontrol::expose_update(dx);
+                }
+            }));
+        }
+    }
+
+    fn finish(&mut self, cancel: bool) {
+        let vel = self.tracker.vel_x;
+        self.tracker.reset();
+        self.post_end(vel, cancel);
+    }
+
+    fn post_end(&mut self, vel: f32, cancel: bool) {
+        if self.pending_dx.take().is_some() {
+            // Já há uma tarefa para o último delta, enfileirada antes desta.
+            shell::na_interface(Box::new(move || {
+                if cancel || !expose_motion_allowed() {
+                    missioncontrol::expose_cancel();
+                } else {
+                    missioncontrol::expose_end(vel);
+                }
+            }));
+        }
     }
 }
 
@@ -550,6 +613,7 @@ struct InputState {
     tracker: CentroidTracker,
     horiz_3: HorizTracker,
     horiz_4: HorizTracker,
+    expose: ExposeSwipe,
     mc_swipe_fired: bool,
     pinch: Pinch,
 }
@@ -563,6 +627,7 @@ struct TrocaState {
     ordem: Vec<String>,
     pos: usize,
     ult_gesto: u32,
+    monitor: Option<RECT>,
 }
 static TROCA: comum::Global<Option<TrocaState>> = comum::Global::new(None);
 fn troca_s() -> &'static mut TrocaState {
@@ -715,7 +780,9 @@ fn ensure_input_thread(need: bool) {
                 let _ = KillTimer(wnd, T_SCRUB_END);
                 let _ = DestroyWindow(wnd);
                 INP.with(|cell| {
-                    *cell.borrow_mut() = InputState::default();
+                    let mut st = cell.borrow_mut();
+                    st.expose.finish(true);
+                    *st = InputState::default();
                 });
             }
             INPUT_TID.store(0, Ordering::Release);
@@ -745,15 +812,17 @@ pub fn sync() {
     let quer_slide = shell::setting("espaco_slide", "0") == "1";
     let ws_anims = anim::workspace_anims();
     let quer_pinca = shell::setting("gestos_pinca", "0") == "1" && !shell::so_dock();
+    let (need_3_ptp_suppress, need_4_ptp_suppress, want_input) =
+        sync_config(quer_3_horiz, quer_scrub, quer_slide && ws_anims, reduce_motion, target);
+    let expose_cycle = need_3_ptp_suppress && shell::setting("gestos_expose_apps", "0") == "1";
     CFG_PINCH.store(quer_pinca, Ordering::Release);
     CFG_3_HORIZ.store(quer_3_horiz, Ordering::Release);
+    CFG_EXPOSE_CYCLE.store(expose_cycle, Ordering::Release);
     CFG_SCRUB.store(quer_scrub, Ordering::Release);
     CFG_TARGET_FINGERS.store(target, Ordering::Release);
     CFG_REDUCE_MOTION.store(reduce_motion, Ordering::Release);
     CFG_SLIDE.store(quer_slide, Ordering::Release);
     CFG_SPACE_ANIMS.store(ws_anims, Ordering::Release);
-    let (need_3_ptp_suppress, need_4_ptp_suppress, want_input) =
-        sync_config(quer_3_horiz, quer_scrub, quer_slide && ws_anims, reduce_motion, target);
     // A pinça sozinha não desliga os deslizes nativos do Windows.
     let quer = (want_input || quer_pinca) && tem_touchpad();
     if quer {
@@ -858,6 +927,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
         st.frame_rem = 0;
         st.swipe.reset();
         st.down_swipe.reset();
+        st.expose.finish(false);
         if st.horiz_4.scrubbing {
             let vel = st.horiz_4.vel_x;
             st.horiz_4.reset();
@@ -895,6 +965,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
             st.frame_rem = 0;
             st.swipe.reset();
             st.down_swipe.reset();
+            st.expose.finish(true);
             if st.horiz_4.scrubbing {
                 let vel = st.horiz_4.vel_x;
                 st.horiz_4.reset();
@@ -1013,6 +1084,9 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     let (sx, sy) = st.contatos.values().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
     let c = if n > 0 { (sx / n as f32, sy / n as f32) } else { (0.0, 0.0) };
     let mc_open = missioncontrol::is_open();
+    let expose_cycle = CFG_EXPOSE_CYCLE.load(Ordering::Acquire) && missioncontrol::is_app_expose_open();
+    let expose_motion = expose_cycle && !reduce_motion;
+    let expose_instant = expose_cycle && reduce_motion;
 
     // Com o slide 1:1 ou a visão geral ativa, nem todo detector recebe o
     // quadro de soltura. Não deixe o Exposé bloquear a próxima pinça.
@@ -1024,7 +1098,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     // Antes do primeiro deslocamento do centro, dê à pinça a chance de
     // reservar o gesto. Nunca interrompa uma animação que já está em curso.
     if CFG_PINCH.load(Ordering::Acquire) && !mc_open
-        && !st.horiz_4.scrubbing && !st.horiz_3.scrubbing && !st.tracker.scrubbing
+        && !st.horiz_4.scrubbing && !st.horiz_3.scrubbing && !st.tracker.scrubbing && !st.expose.tracker.scrubbing
         && !st.down_swipe.vert_done && !st.swipe.horiz_fired && !st.swipe.vert_done
     {
         let motion = st.pinch.update(&st.contatos);
@@ -1032,6 +1106,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
             st.horiz_4.reset();
             st.horiz_3.reset();
             st.tracker.reset();
+            st.expose.tracker.reset();
             st.swipe.reset();
             st.down_swipe.reset();
             if !st.wnd.0.is_null() {
@@ -1044,6 +1119,26 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
         }
     } else {
         st.pinch.reset();
+    }
+
+    if st.expose.tracker.scrubbing {
+        let (_, dx, ended) = st.expose.tracker.update(n, c.0, c.1, 3, now_ms);
+        if n == 3 && !st.wnd.0.is_null() {
+            let _ = SetTimer(st.wnd, T_SCRUB_END, 220, None);
+        }
+        if !expose_motion {
+            // Termina na interface, mas continua consumindo o contato até soltar.
+            st.expose.post_end(0.0, true);
+        } else if dx.abs() > 1e-5 {
+            st.expose.update(dx);
+        }
+        if ended {
+            if !st.wnd.0.is_null() {
+                let _ = KillTimer(st.wnd, T_SCRUB_END);
+            }
+            st.expose.finish(false);
+        }
+        return;
     }
 
     // Priority 1: Active 4-finger Spaces 1:1 horizontal slide
@@ -1188,7 +1283,46 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
         }
     }
 
-    let horiz_dom = if !slide_on {
+    if expose_motion {
+        if st.swipe.vert_done || st.down_swipe.vert_done {
+            // O gesto para baixo que abriu o Exposé ainda pode estar no touchpad.
+            st.swipe.feed(n, c, false, now_ms);
+            st.down_swipe.feed_for(n, CFG_TARGET_FINGERS.load(Ordering::Acquire), c, false, now_ms);
+        } else {
+            let (start, dx, _) = st.expose.tracker.update(n, c.0, c.1, 3, now_ms);
+            if start {
+                st.tracker.reset();
+                st.swipe.reset();
+                st.down_swipe.reset();
+                if !st.wnd.0.is_null() {
+                    let _ = SetTimer(st.wnd, T_SCRUB_END, 220, None);
+                }
+                st.expose.begin(dx);
+                return;
+            }
+        }
+    } else {
+        st.expose.tracker.reset();
+    }
+
+    if expose_instant && quer_scrub {
+        let action = st.swipe.feed(n, c, false, now_ms);
+        if n == 3 && (st.swipe.horiz_fired || st.swipe.horiz_dominant(c)) && !st.wnd.0.is_null() {
+            let _ = SetTimer(st.wnd, T_SCRUB_END, 220, None);
+        }
+        if let SwipeAction::Horiz(dir) = action {
+            st.tracker.reset();
+            st.down_swipe.reset();
+            queue_expose_cycle(dir);
+            return;
+        }
+    }
+
+    let horiz_dom = if expose_motion {
+        n == 3 && st.expose.tracker.is_horiz_leaning(c.0, c.1)
+    } else if expose_instant {
+        n == 3 && st.swipe.horiz_dominant(c)
+    } else if !slide_on {
         quer_3_horiz && n == 3 && !st.tracker.scrubbing && !mc_open && st.swipe.horiz_dominant(c)
     } else {
         !mc_open && ((n == 3 && quer_3_horiz && (st.horiz_3.is_horiz_leaning(c.0, c.1) || st.swipe.horiz_dominant(c))) || (n == 4 && space_slide_on && st.horiz_4.is_horiz_leaning(c.0, c.1)))
@@ -1225,6 +1359,7 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
                 st.down_swipe.reset();
                 st.horiz_3.reset();
                 st.horiz_4.reset();
+                st.expose.tracker.reset();
                 flush_scrub_begin_and_dy(dy);
             } else if ended {
                 if !st.wnd.0.is_null() {
@@ -1246,17 +1381,31 @@ unsafe fn relatorio(st: &mut InputState, dev_key: isize, rep: &[u8]) {
     } else if n == 0 && !st.wnd.0.is_null() {
         let _ = KillTimer(st.wnd, T_SCRUB_END);
     }
-    if slide_on {
+    if slide_on && !expose_instant {
         if let SwipeAction::Vert(cima) = st.swipe.feed(n, c, true, now_ms) {
+            st.expose.tracker.reset();
             shell::na_interface(Box::new(move || vertical(cima)));
         }
     } else {
         match st.swipe.feed(n, c, true, now_ms) {
+            SwipeAction::Horiz(dir) if expose_instant => queue_expose_cycle(dir),
             SwipeAction::Horiz(dir) if !mc_open => shell::na_interface(Box::new(move || troca(dir))),
-            SwipeAction::Vert(cima) => shell::na_interface(Box::new(move || vertical(cima))),
+            SwipeAction::Vert(cima) => {
+                st.expose.tracker.reset();
+                shell::na_interface(Box::new(move || vertical(cima)));
+            }
             _ => {}
         }
     }
+}
+
+fn queue_expose_cycle(dir: i32) {
+    let mon = ui::cursor_monitor_rect(); // #748: o monitor do cursor
+    shell::na_interface(Box::new(move || {
+        if CFG_EXPOSE_CYCLE.load(Ordering::Acquire) {
+            missioncontrol::cycle_app(dir, mon);
+        }
+    }));
 }
 
 // Só a thread da interface pode consultar as janelas e executar estas ações.
@@ -1327,6 +1476,20 @@ pub(crate) fn ordem_de_uso() -> Vec<String> {
     }
     v
 }
+pub(crate) fn ordem_no_monitor(mon: RECT) -> Vec<String> {
+    let all = ordem_de_uso();
+    let local: Vec<String> = all.iter().filter(|id| {
+        apps::find_by_id(id).is_some_and(|app| app.wins.iter().any(|win| unsafe {
+            if win.minimized {
+                return false;
+            }
+            let mut rect = RECT::default();
+            let mut overlap = RECT::default();
+            GetWindowRect(win.hwnd, &mut rect).is_ok() && IntersectRect(&mut overlap, &rect, &mon).as_bool()
+        }))
+    }).cloned().collect();
+    if local.len() >= 2 { local } else { all }
+}
 pub fn should_reset_sequence(elapsed_ms: u32, empty: bool, fg_matches: bool) -> bool {
     elapsed_ms > 3000 || empty || (elapsed_ms > 350 && !fg_matches)
 }
@@ -1351,13 +1514,12 @@ fn troca(dir: i32) {
     let frente = apps::of_window(root).or_else(|| apps::of_window(fg)).map(|a| a.id.clone());
     // sequência nova: passou tempo, ou o usuário trocou de app por outro caminho no meio (com 350 ms de folga pro async)
     let elapsed = agora.wrapping_sub(st.ult_gesto);
-    let nova = should_reset_sequence(elapsed, st.ordem.is_empty(), frente.as_ref() == st.ordem.get(st.pos));
+    let mon = ui::cursor_monitor_rect();
+    let nova = st.monitor != Some(mon) || should_reset_sequence(elapsed, st.ordem.is_empty(), frente.as_ref() == st.ordem.get(st.pos));
     if nova {
-        st.ordem = ordem_de_uso();
-        st.pos = frente.as_ref().and_then(|f| st.ordem.iter().position(|x| x == f)).unwrap_or(0);
-        if frente.is_none() && !st.ordem.is_empty() {
-            st.pos = usize::MAX;
-        }
+        st.monitor = Some(mon);
+        st.ordem = ordem_no_monitor(mon);
+        st.pos = frente.as_ref().and_then(|f| st.ordem.iter().position(|x| x == f)).unwrap_or(usize::MAX);
     }
     st.ult_gesto = agora;
     let Some(alvo) = wrap_step(st.pos, dir, st.ordem.len()) else {
@@ -1381,18 +1543,8 @@ fn vertical(cima: bool) {
         missioncontrol::toggle();
         return;
     }
-    unsafe {
-        let fg = GetForegroundWindow();
-        let root = if fg.0.is_null() { HWND::default() } else { GetAncestor(fg, GA_ROOTOWNER) };
-        apps::refresh();
-        if !root.0.is_null() && !apps::is_shell_window(root) {
-            if let Some(a) = apps::of_window(root) {
-                let (id, nome) = (apps::expose_id_of(&a.id, &a.exe), a.name.clone());
-                log!("gestos: três dedos para baixo -> Exposé de {nome}");
-                missioncontrol::toggle_app(&id, &nome);
-            }
-        }
-    }
+    log!("gestos: três dedos para baixo -> Exposé do app");
+    missioncontrol::toggle_front_app();
 }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
@@ -1435,6 +1587,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             st.frame_rem = 0;
             st.swipe.reset();
             st.down_swipe.reset();
+            st.expose.finish(false);
             if st.horiz_4.scrubbing {
                 let vel = st.horiz_4.vel_x;
                 st.horiz_4.reset();
@@ -1467,6 +1620,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let mut st = cell.borrow_mut();
             st.devs.clear();
             st.pinch.reset();
+            st.expose.finish(true);
         });
     }
     DefWindowProcW(h, m, w_, l)

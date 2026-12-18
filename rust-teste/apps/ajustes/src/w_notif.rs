@@ -62,6 +62,9 @@ fn apps() -> Option<Vec<(String, String)>> {
     if let Some(l) = APPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return Some(l.clone());
     }
+    if crate::indexando_busca() {
+        return None;
+    }
     if crate::modo_foto() {
         return Some(le_agora().into_iter().take(8).collect());
     }
@@ -143,6 +146,7 @@ pub fn grupos() -> Vec<Group> {
     ], "", ""));
     let mut gr = g(vec![], "Notificações dos Aplicativos", "");
     match apps() {
+        None if crate::indexando_busca() => {}
         None => gr.rows.push(note("Lendo os aplicativos…")),
         Some(l) => {
             // como no Mac: a lista diz o estado e cada app abre a página dele

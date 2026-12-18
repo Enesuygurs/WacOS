@@ -107,7 +107,7 @@ fn escolher_exe() -> Option<String> {
 }
 /// a linha que leva à página (vai no grupo Janelas do Experimental)
 pub fn linha() -> Row {
-    link_v("Apps sem os botões do Mac", || push_page("Apps sem os botões do Mac", pagina), 0xE8BB, C_GRAY, || {
+    link_subpagina_v("Apps sem os botões do Mac", "Apps sem os botões do Mac", pagina, 0xE8BB, C_GRAY, || {
         let n = lista().len();
         if n == 0 { tr("Nenhum") } else { n.to_string() }
     })

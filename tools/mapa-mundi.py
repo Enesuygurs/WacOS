@@ -1,4 +1,4 @@
-# Gera src/relogio/mapa_mundi.inc: a máscara dos continentes do Relógio Mundial do macOS 27, tirada da captura
+# Gera rust-teste/apps/relogio/mapa_mundi.inc: a máscara dos continentes do Relógio Mundial do macOS 27, tirada da captura
 # Clock (512 Pixels, 2x). O mapa é equirretangular: largura = 360° (de -180 à esquerda), altura = do polo norte
 # (90°) até ~-85,8° (a Antártica cortada embaixo, como no Mac). Texto, pontos das cidades e a curva dia/noite
 # da captura saem com abertura/fechamento morfológico.
@@ -15,7 +15,7 @@ im = im.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))   # ti
 im = im.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))   # fecha os buracos do texto e da curva
 W, H = 768, 375
 small = np.array(im.resize((W, H), Image.BOX)) > 127
-fn = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src', 'relogio', 'mapa_mundi.inc')
+fn = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'rust-teste', 'apps', 'relogio', 'mapa_mundi.inc')
 bits = np.packbits(small, axis=1)            # 96 bytes por linha
 with open(fn, 'w', encoding='utf-8') as f:
     f.write('// gerado por tools/mapa-mundi.py: continentes (1 = terra), %d x %d, 1 bit por ponto, da esquerda (bit 7)\n' % (W, H))

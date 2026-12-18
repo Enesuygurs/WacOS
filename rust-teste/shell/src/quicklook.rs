@@ -309,7 +309,7 @@ fn m_playing() -> bool {
 fn m_seek(sec: f64) {
     let Some(mp) = s().mp.clone() else { return };
     let len = m_len();
-    let sec = if len > 0.0 { sec.clamp(0.0, len - 0.05) } else { sec.max(0.0) };
+    let sec = comum::media_seek_position(sec, len);
     let v = PROPVARIANT::from((sec * 1e7) as i64);
     unsafe {
         let _ = mp.SetPosition(&POS100NS, &v);

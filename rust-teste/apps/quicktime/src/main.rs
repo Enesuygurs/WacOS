@@ -103,7 +103,7 @@ fn len() -> f64 {
 fn seek(s: f64) {
     let Some(m) = a().mp.clone() else { return };
     let l = len();
-    let s = s.clamp(0.0, if l > 0.0 { l - 0.05 } else { s.max(0.0) });
+    let s = comum::media_seek_position(s, l);
     let v = PROPVARIANT::from((s * 1e7) as i64);
     unsafe {
         let _ = m.SetPosition(&POS100NS, &v);

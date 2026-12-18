@@ -562,11 +562,7 @@ pub fn toggle() {
         }
         return;
     }
-    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
-    }
-    st.mon = mi.rcMonitor;
+    st.mon = ui::cursor_monitor_rect();
     reload();
     wallpaper();
     unsafe {

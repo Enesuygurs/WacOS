@@ -265,7 +265,11 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             return LRESULT(1);
         }
         if m == zoom && zoom != 0 {
-            if w_.0 == 1 && (!zoomed(h) || (!i.zoomed && !comum::ampliacao::cantos_ao_maximizar())) {
+            if w_.0 == 1 && !zoomed(h) {
+                return LRESULT(1);
+            }
+            if w_.0 == 1 && !i.zoomed && !comum::ampliacao::cantos_ao_maximizar() {
+                fix_oversize(i);
                 return LRESULT(1);
             }
             // w = 1: o app (ou o Windows) maximizou; vira o "ampliar" com cantos. w = 0: alternar (Win+↑/↓ do Shell)
@@ -602,12 +606,9 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 let mm = &mut *(l.0 as *mut MINMAXINFO);
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
                 if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-                    let dpi = GetDpiForWindow(h);
-                    let bx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                    let by = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                    let (wa, mon) = (mi.rcWork, mi.rcMonitor);
-                    mm.ptMaxPosition = POINT { x: wa.left - mon.left - bx, y: wa.top - mon.top - by };
-                    mm.ptMaxSize = POINT { x: (wa.right - wa.left) + 2 * bx, y: (wa.bottom - wa.top) + 2 * by };
+                    let r = area_maximizada(h, mi.rcWork);
+                    mm.ptMaxPosition = POINT { x: r.left - mi.rcMonitor.left, y: r.top - mi.rcMonitor.top };
+                    mm.ptMaxSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
                 }
                 r
             }
@@ -694,7 +695,19 @@ fn cria_fabricas() {
         if let Some(t) = &tf_tool {
             centro(t);
         }
-        *FAB.get() = Some(Fab { d2d, dw, tf, tf_leo, tf_tool });
+        let tf_s1 = cjk::format(&dw, comum::tema::FONTE_SYSTEM1, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, 12.0, "pt-br");
+        if let Some(t) = &tf_s1 {
+            centro(t);
+        }
+        let tf_integrada = cjk::format(&dw, "Segoe UI", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 12.0, "pt-br");
+        if let Some(t) = &tf_integrada {
+            let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = t.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+            let ellipsis = dw.CreateEllipsisTrimmingSign(t).ok();
+            let _ = t.SetTrimming(&trimming, ellipsis.as_ref());
+        }
+        *FAB.get() = Some(Fab { d2d, dw, tf, tf_integrada, tf_leo, tf_tool, tf_s1 });
     }
 }
 pub fn attach(h: HWND, mode: i32) {
@@ -723,6 +736,7 @@ pub fn attach(h: HWND, mode: i32) {
             return;
         }
         i.custom = mode == 2;
+        i.aceita_integrada = mode == 1 && !i.tool && !own_app() && unified_bar(h) == 0;
         i.recusa = i.custom; // só desenha sobre uma barra própria depois de medir espaço para os botões
         let phoenix = i.custom && jogos::discord_phoenix(&class_name(h), &exe_name());
         i.phoenix = phoenix;

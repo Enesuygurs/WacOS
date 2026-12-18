@@ -124,6 +124,7 @@ pub fn transparencia_efeitos() -> Page {
                     set_setting("liquid_glass", "0");
                     set_setting("golden_gate", "0");
                     set_setting("leopard", "0");
+                    set_setting("system1", "0");
                 } else {
                     set_setting("liquid_estilo", if k == 1 { "nitido" } else { "tingido" });
                     set_setting("liquid_glass", "1");
@@ -139,6 +140,7 @@ pub fn transparencia_efeitos() -> Page {
             set_setting("golden_gate", "0");
         } else {
             set_setting("leopard", "0");
+            set_setting("system1", "0");
         }
         rebuild();
     }, "O vidro do macOS Tahoe: pouco fosco e mais vivo, com brilho nas bordas e cantos mais redondos.");
@@ -148,7 +150,19 @@ pub fn transparencia_efeitos() -> Page {
     real.enabled = liquid && !reduce && !leve_on;
     // o vidro real desenhado por um shader do Direct3D 11 (backdrop_gpu.rs no Shell); falhou, volta sozinho ao de sempre
     let mut gpu = toggle("Vidro pela GPU (DirectX)", is1("vidro_gpu", "0"), flag_set_rb("vidro_gpu"), "Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.");
-    gpu.enabled = liquid && !reduce && !leve_on && setting("vidro_real", "1") == "1";
+    gpu.enabled = liquid && setting("vidro_fosco", "0") != "1" && !reduce && !leve_on && setting("vidro_real", "1") == "1";
+    // vidro_lente: o material do rust-glass no shader (arco-íris contínuo, borda escura com a cor do corpo, fio com a cor do conteúdo)
+    let mut lente = toggle("Lente líquida", is1("vidro_lente", "1"), flag_set_rb("vidro_lente"), "Vidro pela GPU com a ótica do rust-glass: a borda separa as cores num arco-íris contínuo, a linha escura do contorno pega a cor do que está atrás e o fio de luz ganha a cor do conteúdo. Liga o vidro pela GPU junto.");
+    lente.enabled = gpu.enabled;
+    // vidro_animacoes: as interações do rust-glass (molas, lente nos botões, luz do toque, gotas, menus que crescem)
+    let mut liquidas = toggle("Animações líquidas", is1("vidro_animacoes", "1"), |v| {
+        set_setting("vidro_animacoes", if v { "1" } else { "0" });
+        comum::liquido::set_ligado(v);
+        rebuild();
+    }, "Molas, o botão dos controles que vira lente e estica, a luz do toque, gotas que se fundem e menus que crescem de onde foram abertos, como no rust-glass. Desligado, as animações de antes.");
+    liquidas.enabled = liquid;
+    let mut frosted = toggle("Vidro fosco", is1("vidro_fosco", "0"), flag_set_rb("vidro_fosco"), "Desfoque mais suave e ajuste de saturação e brilho nos modos Claro e Escuro. Desligado, usa o Liquid Glass padrão.");
+    frosted.enabled = liquid;
     let mut refr = slider("Refração nas bordas", 0.0, 1.0, || num("liquid_refracao", "0.6"), set_num2("liquid_refracao"), "Nenhum", "Forte");
     refr.enabled = liquid && !reduce;
     refr.has_def = true;
@@ -214,12 +228,12 @@ pub fn transparencia_efeitos() -> Page {
         }
     }
     if liquid && !reduce && leve_on {
-        p.groups.push(g(vec![mat, lg, real, gpu, note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, gpu, lente, liquidas, note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), frosted, refr, fio, redo], "Vidro", sub));
     } else if reduce {
         // issue #140: as opções de vidro ficam cinza; aqui diz por quê
-        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, gpu, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, gpu, lente, liquidas, frosted, refr, fio, redo], "Vidro", sub));
     } else {
-        p.groups.push(g(vec![mat, lg, real, gpu, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, gpu, lente, liquidas, frosted, refr, fio, redo], "Vidro", sub));
     }
     let red = toggle("Reduzir transparência", is1("reduzir_transparencia", "0"), flag_set_rb("reduzir_transparencia"), "Deixa o vidro quase opaco (e desliga o Liquid Glass).");
     let mut tint = slider("Transparência do vidro", 0.0, 1.0, || num("vidro_tinta", "0.5"), set_num2("vidro_tinta"), "Transparente", "Opaco");
@@ -319,6 +333,10 @@ pub fn inteligencia() -> Page {
     });
     let mut rows = vec![rp];
     let mut nota = String::new();
+    if prov == 0 && crate::golden() {
+        // macOS 27: sem a Siri, o Spotlight volta à cápsula do macOS 26 (shell/src/spotlight.rs, mod liquid)
+        nota = tr("Com a Siri desligada, o Spotlight volta ao estilo do macOS Tahoe: a cápsula com a lupa, sem o microfone e sem perguntas à Siri.");
+    }
     if prov > 0 {
         let pv = &provs[prov];
         if pv.fmt == siri::Formato::Cli {

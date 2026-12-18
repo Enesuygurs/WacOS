@@ -165,27 +165,14 @@ fn tk(k: TK, s: &str, v: f64, hidden: bool) -> Tok {
 struct Unit {
     name: String,
     sym: String,
-    f: f64,
 }
 struct Cat {
     name: String,
     units: Vec<Unit>,
 }
 fn cats() -> Vec<Cat> {
-    let u = |n: &str, s: &str, f: f64| Unit { name: tr(n), sym: s.to_string(), f };
-    let ut = |n: &str, s: &str, f: f64| Unit { name: tr(n), sym: tr(s), f };
-    let c = |n: &str, units: Vec<Unit>| Cat { name: tr(n), units };
-    vec![
-        c("Comprimento", vec![u("Metros", "m", 1.0), u("Quilômetros", "km", 1000.0), u("Centímetros", "cm", 0.01), u("Milímetros", "mm", 0.001), u("Milhas", "mi", 1609.344), u("Jardas", "yd", 0.9144), u("Pés", "ft", 0.3048), u("Polegadas", "in", 0.0254), u("Milhas Náuticas", "nmi", 1852.0)]),
-        c("Massa", vec![u("Quilogramas", "kg", 1.0), u("Gramas", "g", 0.001), u("Miligramas", "mg", 1e-6), u("Toneladas", "t", 1000.0), u("Libras", "lb", 0.45359237), u("Onças", "oz", 0.028349523125), u("Stones", "st", 6.35029318)]),
-        c("Temperatura", vec![u("Celsius", "°C", 0.0), u("Fahrenheit", "°F", 0.0), u("Kelvin", "K", 0.0)]),
-        c("Volume", vec![u("Litros", "L", 1.0), u("Mililitros", "mL", 0.001), u("Metros Cúbicos", "m³", 1000.0), u("Galões (EUA)", "gal", 3.785411784), u("Quartos (EUA)", "qt", 0.946352946), ut("Xícaras (EUA)", "xíc.", 0.2365882365), u("Onças Fluidas (EUA)", "fl oz", 0.0295735295625), ut("Colheres de Sopa", "c. sopa", 0.01478676478125)]),
-        c("Área", vec![u("Metros Quadrados", "m²", 1.0), u("Quilômetros Quadrados", "km²", 1e6), u("Hectares", "ha", 1e4), u("Acres", "ac", 4046.8564224), u("Pés Quadrados", "ft²", 0.09290304), u("Centímetros Quadrados", "cm²", 1e-4)]),
-        c("Velocidade", vec![u("Quilômetros por Hora", "km/h", 1.0 / 3.6), u("Metros por Segundo", "m/s", 1.0), u("Milhas por Hora", "mph", 0.44704), u("Nós", "kn", 1852.0 / 3600.0)]),
-        c("Tempo", vec![u("Segundos", "s", 1.0), u("Minutos", "min", 60.0), u("Horas", "h", 3600.0), u("Dias", "d", 86400.0), ut("Semanas", "sem", 604800.0), ut("Anos", "anos", 31557600.0)]),
-        c("Dados", vec![u("Bytes", "B", 1.0), u("Bits", "bit", 0.125), u("Kilobytes", "KB", 1e3), u("Megabytes", "MB", 1e6), u("Gigabytes", "GB", 1e9), u("Terabytes", "TB", 1e12), u("Kibibytes", "KiB", 1024.0), u("Mebibytes", "MiB", 1048576.0), u("Gibibytes", "GiB", 1073741824.0)]),
-        c("Ângulo", vec![u("Graus", "°", 1.0), u("Radianos", "rad", 180.0 / PI), u("Grados", "grad", 0.9)]),
-    ]
+    let un = |u: &unidades::Unidade| Unit { name: tr(u.nome), sym: u.simbolo() };
+    unidades::CATEGORIAS.iter().map(|c| Cat { name: tr(c.nome), units: c.unidades.iter().map(un).collect() }).collect()
 }
 
 #[derive(Clone)]
@@ -436,19 +423,21 @@ fn gamma(x: f64) -> f64 {
     (2.0 * PI).sqrt() * t.powf(x + 0.5) * (-t).exp() * s
 }
 fn func(f: &str, x: f64) -> f64 {
-    let rad = a().rad;
+    func_in_units(f, x, a().rad)
+}
+
+fn func_in_units(f: &str, x: f64, rad: bool) -> f64 {
     let to_rad = if rad { 1.0 } else { PI / 180.0 };
     let from_rad = if rad { 1.0 } else { 180.0 / PI };
-    let mut r = match f {
-        "sin" => (x * to_rad).sin(),
-        "cos" => (x * to_rad).cos(),
-        "tan" => {
-            if !rad && (x.abs() - 90.0) % 180.0 == 0.0 {
-                f64::NAN
-            } else {
-                (x * to_rad).tan()
-            }
+    if !rad {
+        if let Some(result) = degree_axis(f, x) {
+            return result;
         }
+    }
+    match f {
+        "sin" => trig_snap(x * to_rad, (x * to_rad).sin()),
+        "cos" => trig_snap(x * to_rad, (x * to_rad).cos()),
+        "tan" => trig_snap(x * to_rad, (x * to_rad).tan()),
         "asin" => x.asin() * from_rad,
         "acos" => x.acos() * from_rad,
         "atan" => x.atan() * from_rad,
@@ -478,11 +467,52 @@ fn func(f: &str, x: f64) -> f64 {
         "⁻¹" => 1.0 / x,
         "%" => x / 100.0,
         _ => f64::NAN,
-    };
-    if r.is_finite() && r.abs() < 1e-15 {
-        r = 0.0;
     }
-    r
+}
+
+/// sin/cos/tan perto de um múltiplo de π: o erro do f64 (sin(π) = 1.2e-16) vira 0. Só quando o ângulo não é
+/// minúsculo, para sin(1e-20) continuar 1e-20; as outras funções não passam por aqui
+fn trig_snap(angle: f64, r: f64) -> f64 {
+    if r.is_finite() && r.abs() < 1e-15 && angle.abs() >= 1.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
+fn degree_axis(function: &str, value: f64) -> Option<f64> {
+    let turns = value % 360.0;
+    let axis = match turns.abs() {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        _ => return None,
+    };
+    // + 0.0: sin(-180°) dá 0, não -0
+    let sin = axis.0 * if turns < 0.0 { -1.0 } else { 1.0 } + 0.0;
+    let cos = axis.1;
+    match function {
+        "sin" => Some(sin),
+        "cos" => Some(cos),
+        "tan" if cos == 0.0 => Some(f64::NAN),
+        "tan" => Some(0.0),
+        _ => None,
+    }
+}
+
+#[test]
+fn keeps_small_scientific_results_and_exact_degree_axes() {
+    assert_eq!(degree_axis("sin", 180.0), Some(0.0));
+    assert_eq!(degree_axis("sin", -90.0), Some(-1.0));
+    assert!(degree_axis("sin", -180.0).unwrap().is_sign_positive());
+    assert_eq!(func_in_units("sin", PI, true), 0.0);
+    assert_eq!(degree_axis("cos", 270.0), Some(0.0));
+    assert!(degree_axis("tan", 450.0).unwrap().is_nan());
+    assert!(degree_axis("sin", -1e-20).is_none());
+    assert!(func_in_units("exp10", -20.0, false) > 0.0);
+    assert!(func_in_units("²", 1e-10, false) > 0.0);
+    assert!(func_in_units("sin", -1e-20, false) < 0.0);
 }
 fn yroot(x: f64, y: f64) -> f64 {
     if x < 0.0 && y.abs() % 2.0 == 1.0 {
@@ -663,6 +693,9 @@ fn current_value() -> f64 {
 // ---------------------------------------------------------------------------
 // texto com sobrescritos e subscritos
 fn font(size: f32, wt: DWRITE_FONT_WEIGHT, serif: bool, fam: i32) -> IDWriteTextFormat {
+    // minimizada (cliente 0x0) o tamanho calculado da tela sai <= 0 ou NaN e o DirectWrite recusa: o unwrap derrubava
+    // a Calculadora ao voltar do Dock no modo Científica (GitHub #353)
+    let size = if size.is_finite() { size.max(1.0) } else { 1.0 };
     let key = ((size * 20.0).round() as i32, wt.0, serif, fam);
     if let Some(f) = a().fonts.get(&key) {
         return f.clone();
@@ -2498,20 +2531,7 @@ unsafe fn draw_std_display(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pa
 }
 fn convert_value(v: f64) -> f64 {
     let a = a();
-    if a.conv_cat == 2 {
-        let k = match a.conv_from {
-            0 => v + 273.15,
-            1 => (v - 32.0) * 5.0 / 9.0 + 273.15,
-            _ => v,
-        };
-        return match a.conv_to {
-            0 => k - 273.15,
-            1 => (k - 273.15) * 9.0 / 5.0 + 32.0,
-            _ => k,
-        };
-    }
-    let c = &a.cats[a.conv_cat];
-    v * c.units[a.conv_from].f / c.units[a.conv_to].f
+    unidades::converte(a.conv_cat, a.conv_from, a.conv_to, v)
 }
 unsafe fn draw_convert(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &Pal) {
     let dark = a().dark;
@@ -2689,6 +2709,9 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
 fn render() {
     unsafe {
         let h = a().hwnd;
+        if IsIconic(h).as_bool() {
+            return; // minimizada: nada a desenhar (e o cliente 0x0 não serve para medir nada)
+        }
         if a().rt.is_none() {
             let mut rc = RECT::default();
             let _ = GetClientRect(h, &mut rc);

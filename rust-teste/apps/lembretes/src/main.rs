@@ -113,6 +113,10 @@ fn list_color(i: i32) -> Cor {
     c[i.rem_euclid(10) as usize]
 }
 
+thread_local! {
+    static SAVE_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn save() {
     let a = a();
     let mut out = vec!["# Lembretes do WacOS (L = lista, R = lembrete)".to_string()];
@@ -122,13 +126,52 @@ fn save() {
     for r in &a.rems {
         out.push(format!("R\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.id, r.list, if r.done { 1 } else { 0 }, r.due, esc(&r.title), esc(&r.notes), if r.flag { 1 } else { 0 }, r.repeat, r.parent, r.dia));
     }
-    write_lines(&a.file, &out);
+    // Lists and reminders are both referenced by id (list, parent), so none are renumbered.
+    let written = write_store(&a.file, &out, &[]);
+    let failed = written == StoreWrite::Failed;
+    if written == StoreWrite::Merged {
+        post(wnd(), WM_STORE_RELOAD, 0, 0);
+    }
+    if !failed {
+        a.last_write = std::fs::metadata(&a.file).and_then(|m| m.modified()).ok();
+    }
+    SAVE_FAILED.with(|flag| flag.set(failed));
+    if failed {
+        message_box(&tr("Não foi possível salvar o documento."), &tr("Lembretes"), MB_OK | MB_ICONERROR);
+    }
 }
-fn load() {
+fn valid_record(line: &str) -> bool {
+    if line.trim().is_empty() || line.starts_with('#') {
+        return true;
+    }
+    let mut fields = line.split('\t');
+    let kind = fields.next().unwrap_or_default();
+    let required = match kind {
+        "L" => 4, "R" => 8,
+        _ => return false,
+    };
+    let Some(key) = fields.next() else { return false };
+    key.parse::<i32>().is_ok_and(|id| id < i32::MAX) && fields.count() >= required - 2
+}
+
+#[test]
+fn truncated_record_cannot_replace_live_data() {
+    assert!(valid_record("# metadata"));
+    assert!(!valid_record("L\t1"));
+    assert!(!valid_record("L\t2147483647\t\t\t\t\t\t\t\t\t\t"));
+}
+
+fn load(initial: bool) -> bool {
     let a = a();
+    let Ok(lines) = read_store(&a.file, initial) else { return false };
+    // Reject a truncated row before replacing any live records.
+    if !lines.iter().all(|line| valid_record(line)) {
+        return false;
+    }
+    store_loaded(&a.file, &lines);
     a.lists.clear();
     a.rems.clear();
-    for line in read_lines(&a.file) {
+    for line in lines {
         let f = split(&line);
         let ni = |i: usize| f[i].parse::<i32>().unwrap_or(0);
         if f.len() >= 4 && f[0] == "L" {
@@ -157,6 +200,7 @@ fn load() {
     if a.sel >= 0 && !a.lists.iter().any(|l| l.id == a.sel) {
         a.sel = a.lists[0].id;
     }
+    true
 }
 fn find_list(id: i32) -> Option<&'static mut List> {
     a().lists.iter_mut().find(|l| l.id == id)
@@ -505,7 +549,9 @@ fn paint_golden() {
 }
 
 fn paint() {
-    if !begin_paint() {
+    // wm_paint ainda valida a região com BeginPaint/EndPaint. Desenhar no
+    // alvo minimizado fazia a memória crescer a cada atualização de 20 s.
+    if unsafe { IsIconic(wnd()).as_bool() } || !begin_paint() {
         return;
     }
     a().hits.clear();
@@ -1078,7 +1124,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_PAINT => return wm_paint(h, paint),
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
-                on_size(l);
+                if w_.0 != SIZE_MINIMIZED as usize {
+                    on_size(l);
+                }
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
@@ -1097,6 +1145,14 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            WM_STORE_RELOAD => {
+                // Another program added records that the last save kept: show them.
+                if app2d::s().field.h.0.is_null() && !SAVE_FAILED.with(|flag| flag.get()) {
+                    load(false);
+                }
+                invalidate();
+                return LRESULT(0);
+            }
             x if x == WM_APP + 10 => {
                 new_reminder(w_.0 as i32);
                 return LRESULT(0);
@@ -1104,13 +1160,16 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_TIMER => {
                 if w_.0 == 1 {
                     let mt = std::fs::metadata(&a().file).and_then(|m| m.modified()).ok();
-                    if app2d::s().field.h.0.is_null() && mt.is_some() && mt != a().last_write {
-                        if a().last_write.is_some() {
-                            load();
-                        }
+                    if app2d::s().field.h.0.is_null() && !SAVE_FAILED.with(|flag| flag.get())
+                        && mt.is_some() && mt != a().last_write && load(false)
+                    {
                         a().last_write = mt;
                     }
-                    invalidate();
+                    // Continue lendo o arquivo mesmo minimizado. Ao restaurar,
+                    // on_size invalida a janela com as dimensões atuais.
+                    if !IsIconic(h).as_bool() {
+                        invalidate();
+                    }
                 }
                 return LRESULT(0);
             }
@@ -1220,9 +1279,18 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         new_reminder(0);
                     }
                 } else if ctrl && w_.0 == 'W' as usize {
-                    let _ = DestroyWindow(h);
+                    let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
                 return LRESULT(0);
+            }
+            WM_CLOSE => {
+                if SAVE_FAILED.with(|flag| flag.get()) {
+                    save();
+                    if SAVE_FAILED.with(|flag| flag.get()) {
+                        return LRESULT(0);
+                    }
+                }
+                return DefWindowProcW(h, m, w_, l);
             }
             WM_DESTROY => {
                 PostQuitMessage(0);
@@ -1242,7 +1310,10 @@ fn main() {
     if let Some(p) = arg_valor("--dados") {
         a().file = p.into();
     }
-    load();
+    if !load(true) {
+        message_box(&tr("Não foi possível abrir o arquivo."), &tr("Lembretes"), MB_OK | MB_ICONERROR);
+        return;
+    }
     a().sel = a().lists[0].id;
     if a().rems.iter().any(|r| !r.done && is_today(r)) {
         a().sel = S_TODAY;

@@ -24,6 +24,8 @@ pub struct Estado {
     pub aqua: bool,
     pub liquid: bool,
     pub leopard: bool,
+    /// System 1 (system1=1 sem liquid_glass): o Macintosh de 1984 em preto e branco; vale antes do Leopard
+    pub system1: bool,
 }
 
 struct Cache {
@@ -31,7 +33,7 @@ struct Cache {
     ultimo_check: u32,
     escrita: Option<std::time::SystemTime>,
 }
-static C: Global<Cache> = Global::new(Cache { st: Estado { grafite: false, aqua: false, liquid: false, leopard: false }, ultimo_check: 0, escrita: None });
+static C: Global<Cache> = Global::new(Cache { st: Estado { grafite: false, aqua: false, liquid: false, leopard: false, system1: false }, ultimo_check: 0, escrita: None });
 
 fn reler(c: &mut Cache) {
     let Some(p) = crate::ajustes::caminho_padrao() else { return };
@@ -46,16 +48,17 @@ fn reler(c: &mut Cache) {
     let liquid = v("liquid_glass").starts_with('1');
     let golden = v("golden_gate").starts_with('1');
     let leo = v("leopard").starts_with('1');
-    c.st = Estado { grafite: v("destaque").starts_with("grafite"), aqua: liquid && golden, liquid, leopard: leo && !liquid };
+    let s1 = v("system1").starts_with('1') && !liquid;
+    c.st = Estado { grafite: v("destaque").starts_with("grafite"), aqua: liquid && golden, liquid, leopard: leo && !liquid && !s1, system1: s1 };
 }
 
 static FORCADO: Global<Option<Estado>> = Global::new(None);
 /// SEMAFORO_SEM_ESPERA do C++ (a DLL das janelas, que roda na thread da janela dos outros programas): o tema vem de
 /// fora (uma thread dela relê o arquivo) e ler() nunca espera o disco. Bits: 1 ligado, 2 grafite, 4 aqua, 8 liquid,
-/// 16 leopard.
+/// 16 leopard, 32 system1.
 static EXTERNO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub fn definir_externo(e: Estado) {
-    let b = 1 | (e.grafite as u8) << 1 | (e.aqua as u8) << 2 | (e.liquid as u8) << 3 | (e.leopard as u8) << 4;
+    let b = 1 | (e.grafite as u8) << 1 | (e.aqua as u8) << 2 | (e.liquid as u8) << 3 | (e.leopard as u8) << 4 | (e.system1 as u8) << 5;
     EXTERNO.store(b, std::sync::atomic::Ordering::SeqCst);
 }
 /// lê o ajustes.txt agora (quem chama está fora da interface: a thread da DLL)
@@ -75,7 +78,7 @@ pub fn ler(force: bool) -> Estado {
     }
     let b = EXTERNO.load(std::sync::atomic::Ordering::SeqCst);
     if b & 1 != 0 {
-        return Estado { grafite: b & 2 != 0, aqua: b & 4 != 0, liquid: b & 8 != 0, leopard: b & 16 != 0 };
+        return Estado { grafite: b & 2 != 0, aqua: b & 4 != 0, liquid: b & 8 != 0, leopard: b & 16 != 0, system1: b & 32 != 0 };
     }
     let c = C.get();
     let agora = unsafe { GetTickCount() };
@@ -97,6 +100,9 @@ pub fn liquid() -> bool {
 }
 pub fn leopard() -> bool {
     ler(false).leopard
+}
+pub fn system1() -> bool {
+    ler(false).system1
 }
 
 /// semaforos_direita=1 no ajustes.txt do Shell: os três botões da janela no canto DIREITO da barra, na ordem do
@@ -206,8 +212,38 @@ pub unsafe fn draw_mac27(rt: &ID2D1RenderTarget, k: usize, c: Ponto, r: f32, dar
     }
 }
 
+/// System 1: a caixa de fechar quadrada de 11 pt (centro `c`) no lugar dos três botões, com um vão branco em volta; o X
+/// aparece com o mouse em cima. Inativa, a janela do Mac de 1984 não mostrava a caixa
+pub unsafe fn caixa_system1(rt: &ID2D1RenderTarget, c: Ponto, ativa: bool, hover: bool, br: &ID2D1SolidColorBrush) {
+    if !ativa {
+        return;
+    }
+    let (x0, y0) = ((c.x - 5.5).round(), (c.y - 5.5).round());
+    br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+    rt.FillRectangle(&rf(x0 - 2.0, y0 - 1.0, x0 + 13.0, y0 + 12.0), br);
+    br.SetColor(&col(0.0, 0.0, 0.0, 1.0));
+    rt.DrawRectangle(&rf(x0 + 0.5, y0 + 0.5, x0 + 10.5, y0 + 10.5), br, 1.0, None);
+    if hover {
+        rt.DrawLine(crate::pt(x0 + 3.0, y0 + 3.0), crate::pt(x0 + 8.0, y0 + 8.0), br, 1.0, None);
+        rt.DrawLine(crate::pt(x0 + 3.0, y0 + 8.0), crate::pt(x0 + 8.0, y0 + 3.0), br, 1.0, None);
+    }
+}
 /// O brilho do botão (Golden Gate / Leopard) sobre o círculo já pintado com `fill`
 pub unsafe fn gloss(rt: &ID2D1RenderTarget, c: Ponto, r: f32, fill: &ID2D1SolidColorBrush) {
+    // "Animações líquidas": o botão do semáforo responde ao toque como os do rust-glass: incha, estica para o dedo e
+    // acende onde tocou (todos os apps chamam o gloss depois de pintar cada botão)
+    if let Some((g, luz)) = crate::kit::aperto_em_vidro(rt, crate::rf(c.x - r, c.y - r, c.x + r, c.y + r)) {
+        let gc = crate::pt((g.left + g.right) / 2.0, (g.top + g.bottom) / 2.0);
+        let (gw, gh) = ((g.right - g.left) / 2.0, (g.bottom - g.top) / 2.0);
+        if (gw - r).abs() > 0.05 || (gh - r).abs() > 0.05 || (gc.x - c.x).abs() > 0.05 || (gc.y - c.y).abs() > 0.05 {
+            rt.FillEllipse(&crate::ell(gc, gw, gh), fill);
+        }
+        if luz > 0.003 {
+            if let Ok(b) = rt.CreateSolidColorBrush(&crate::col(1.0, 1.0, 1.0, (luz * 3.0).min(0.45)), None) {
+                rt.FillEllipse(&crate::ell(gc, gw, gh), &b);
+            }
+        }
+    }
     if !(aqua() || leopard()) {
         return;
     }

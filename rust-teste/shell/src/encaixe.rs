@@ -517,6 +517,98 @@ pub fn stop() {
     }
 }
 /// Win+← / Win+→: metade esquerda/direita da tela do monitor da janela
+/// atalhos próprios (Ajustes > Teclado): metades, quartos, centro e preencher, na área de trabalho da tela da janela
+pub fn encaixar(h: HWND, modo: &str) {
+    unsafe {
+        if h.0.is_null() || !IsWindow(h).as_bool() {
+            return;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let a = mi.rcWork;
+        let mut sr = RECT::default();
+        let _ = GetWindowRect(h, &mut sr);
+        let (cx, cy) = ((a.left + a.right) / 2, (a.top + a.bottom) / 2);
+        let t = match modo {
+            "esquerda" => RECT { left: a.left, top: a.top, right: cx, bottom: a.bottom },
+            "direita" => RECT { left: cx, top: a.top, right: a.right, bottom: a.bottom },
+            "cima_esq" => RECT { left: a.left, top: a.top, right: cx, bottom: cy },
+            "cima_dir" => RECT { left: cx, top: a.top, right: a.right, bottom: cy },
+            "baixo_esq" => RECT { left: a.left, top: cy, right: cx, bottom: a.bottom },
+            "baixo_dir" => RECT { left: cx, top: cy, right: a.right, bottom: a.bottom },
+            "maximizar" => a,
+            "centro" => {
+                // o tamanho de antes de ampliar, se ampliada
+                let mut base = sr;
+                if IsZoomed(h).as_bool() {
+                    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    if GetWindowPlacement(h, &mut wp).is_ok() {
+                        base = wp.rcNormalPosition;
+                    }
+                }
+                let w = (base.right - base.left).min(a.right - a.left);
+                let hh = (base.bottom - base.top).min(a.bottom - a.top);
+                let (x, y) = (cx - w / 2, cy - hh / 2);
+                RECT { left: x, top: y, right: x + w, bottom: y + hh }
+            }
+            _ => return,
+        };
+        apply(h, if modo == "maximizar" { 2 } else { 1 }, t, sr);
+    }
+}
+/// atalhos próprios: leva a janela para a próxima tela (da esquerda para a direita), na mesma posição relativa
+pub fn proxima_tela(h: HWND) {
+    unsafe extern "system" fn junta(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        (*(l.0 as *mut Vec<HMONITOR>)).push(m);
+        TRUE
+    }
+    unsafe {
+        if h.0.is_null() || !IsWindow(h).as_bool() {
+            return;
+        }
+        let mut mons: Vec<HMONITOR> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(junta), LPARAM(&mut mons as *mut _ as isize));
+        if mons.len() < 2 {
+            return;
+        }
+        let work = |m: HMONITOR| {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(m, &mut mi);
+            mi.rcWork
+        };
+        mons.sort_by_key(|m| {
+            let r = work(*m);
+            (r.left, r.top)
+        });
+        let atual = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let i = mons.iter().position(|m| *m == atual).unwrap_or(0);
+        let (s, d) = (work(atual), work(mons[(i + 1) % mons.len()]));
+        let zoomed = IsZoomed(h).as_bool();
+        if zoomed {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        let (w0, h0) = (r.right - r.left, r.bottom - r.top);
+        let (w, hh) = (w0.min(d.right - d.left), h0.min(d.bottom - d.top));
+        let frac = |pos: i32, ini: i32, tam: i32, obj: i32| if tam > obj { ((pos - ini) as f32 / (tam - obj) as f32).clamp(0.0, 1.0) } else { 0.5 };
+        let fx = frac(r.left, s.left, s.right - s.left, w0);
+        let fy = frac(r.top, s.top, s.bottom - s.top, h0);
+        let x = d.left + ((d.right - d.left - w) as f32 * fx).round() as i32;
+        let y = d.top + ((d.bottom - d.top - hh) as f32 * fy).round() as i32;
+        let _ = SetWindowPos(h, None, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+        if zoomed {
+            let _ = ShowWindow(h, SW_MAXIMIZE);
+        }
+        st_esquece(h);
+    }
+}
+/// a janela saiu do encaixe (foi para outra tela): o próximo arrasto não a devolve ao tamanho de antes
+fn st_esquece(h: HWND) {
+    let st = s();
+    st.before.remove(&(h.0 as isize));
+    st.tiled.remove(&(h.0 as isize));
+}
 pub fn half(h: HWND, right: bool) {
     unsafe {
         if h.0.is_null() || !IsWindow(h).as_bool() {

@@ -82,6 +82,46 @@ mod tiling {
     pub const Y_FS: f32 = 182.0;
     pub const T_ALT: usize = 1;
 
+    // O painel pode abrir sem nunca receber WM_MOUSEMOVE ou WM_MOUSELEAVE.
+    // Dá tempo de atravessar o espaço entre o verde e o painel.
+    fn dentro_do_menu(p: POINT, verde: POINT, r: RECT, sc: f32) -> bool {
+        let margem = (12.0 * sc).round() as i32;
+        let painel = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        painel || ((p.x - verde.x).abs() <= margem && p.y >= verde.y - margem && p.y <= r.top.max(verde.y + margem))
+    }
+
+    fn saiu_do_menu(desde: &mut Option<std::time::Instant>, fora: bool, agora: std::time::Instant) -> bool {
+        if !fora {
+            *desde = None;
+            return false;
+        }
+        agora.duration_since(*desde.get_or_insert(agora)) >= std::time::Duration::from_millis(250)
+    }
+
+    #[test]
+    fn verde_painel_e_intervalo() {
+        let r = RECT { left: -500, top: 100, right: -40, bottom: 500 };
+        let verde = POINT { x: -420, y: 65 };
+        for p in [verde, POINT { x: -410, y: 95 }, POINT { x: -80, y: 450 }] {
+            assert!(dentro_do_menu(p, verde, r, 2.0));
+        }
+        assert!(!dentro_do_menu(POINT { x: -320, y: 65 }, verde, r, 2.0));
+        assert!(!dentro_do_menu(POINT { x: 0, y: 310 }, verde, r, 2.0));
+    }
+
+    #[test]
+    fn saida_continua_sem_entrar_no_painel() {
+        let mut desde = None;
+        let t = std::time::Instant::now();
+        let mut saiu = |fora, ms| saiu_do_menu(&mut desde, fora, t + std::time::Duration::from_millis(ms));
+        assert!(!saiu(true, 0));
+        assert!(!saiu(true, 200));
+        assert!(!saiu(false, 220));
+        assert!(!saiu(true, 300));
+        assert!(!saiu(true, 549));
+        assert!(saiu(true, 550));
+    }
+
     #[derive(Default)]
     pub struct T {
         pub wnd: HWND,
@@ -90,6 +130,9 @@ mod tiling {
         pub glass: bool,
         pub alt: bool,
         pub sub: bool,
+        pub verde: POINT,
+        pub fora_desde: Option<std::time::Instant>,
+        pub devolver_foco: bool,
         /// 0..3 paleta 1, 4..7 paleta 2, 8 Tela Cheia
         pub hover: i32,
         pub s: ui::GpuSurface,
@@ -246,6 +289,7 @@ mod tiling {
             return;
         }
         unsafe {
+            st.fora_desde = None;
             let _ = KillTimer(st.wnd, T_ALT);
             let _ = ShowWindow(st.wnd, SW_HIDE);
             let _ = ShowWindow(st.back, SW_HIDE);
@@ -269,6 +313,21 @@ mod tiling {
             }
             WM_TIMER => {
                 if w.0 == T_ALT {
+                    if !IsWindowVisible(h).as_bool() {
+                        return LRESULT(0);
+                    }
+                    let mut p = POINT::default();
+                    let fora = !st.sub && GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0
+                        && GetCursorPos(&mut p).is_ok() && !dentro_do_menu(p, st.verde, win_rect(h), ui::scale(h));
+                    if saiu_do_menu(&mut st.fora_desde, fora, std::time::Instant::now()) {
+                        let alvo = st.target;
+                        let devolver = st.devolver_foco && GetForegroundWindow() == h && IsWindowVisible(alvo).as_bool() && !IsIconic(alvo).as_bool();
+                        hide();
+                        if devolver {
+                            let _ = SetForegroundWindow(alvo);
+                        }
+                        return LRESULT(0);
+                    }
                     // ⌥ apertado troca as paletas (como no Mac)
                     let alt = GetAsyncKeyState(VK_MENU.0 as i32) < 0;
                     if alt != st.alt {
@@ -376,6 +435,10 @@ mod tiling {
         }
         let st = t();
         st.target = target;
+        // ShellMenuVerde recebe a posição do ponteiro deslocada 14 px para baixo.
+        st.verde = POINT { x: p.x, y: p.y - 14 };
+        st.fora_desde = None;
+        st.devolver_foco = unsafe { GetForegroundWindow() == target };
         st.hover = -1;
         st.sub = false;
         unsafe {

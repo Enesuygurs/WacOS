@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Tinta</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#f4efe6}canvas{display:block;width:100vw;height:100vh}</style></head><body>
+<script src="../comum.js"></script><script>
+// tinta na água: o cursor deixa um rastro colorido que se espalha e some devagar; o clique pinga uma gota grande
+let gotas = [], hue = 0, ultimo = null, auto = 0;
+rodar((t, dt) => {
+  const g = W.g, w = W.w, h = W.h, s = devicePixelRatio;
+  g.fillStyle = 'rgba(244,239,230,0.035)'; g.fillRect(0, 0, w, h);
+  hue = (hue + dt * 25) % 360;
+  let x, y;
+  if (W.temMouse) { x = W.mx; y = W.my; } else { auto += dt; x = w / 2 + Math.sin(auto * 0.7) * w * 0.32 + Math.sin(auto * 1.9) * w * 0.05; y = h / 2 + Math.sin(auto * 1.1) * h * 0.28; }
+  if (ultimo) { const d = Math.hypot(x - ultimo[0], y - ultimo[1]); for (let k = 0; k < d; k += 12 * s) { const f = k / d; gotas.push({ x: ultimo[0] + (x - ultimo[0]) * f, y: ultimo[1] + (y - ultimo[1]) * f, r: 6 * s, cresce: 40 * s, h: hue, a: 0.22 }); } }
+  ultimo = [x, y];
+  for (const c of W.cliques) gotas.push({ x: c.x, y: c.y, r: 10 * s, cresce: 260 * s, h: (hue + 180) % 360, a: 0.5 });
+  g.globalCompositeOperation = 'multiply';
+  for (const p of gotas) {
+    p.r += p.cresce * dt; p.cresce *= 0.97; p.a *= 0.985;
+    const gr = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+    gr.addColorStop(0, `hsla(${p.h},70%,55%,${p.a})`); gr.addColorStop(1, `hsla(${p.h},70%,55%,0)`);
+    g.fillStyle = gr; g.beginPath(); g.arc(p.x, p.y, p.r, 0, 7); g.fill();
+  }
+  g.globalCompositeOperation = 'source-over';
+  gotas = gotas.filter(p => p.a > 0.01).slice(-400);
+});
+</script></body></html>
