@@ -1570,6 +1570,65 @@ struct Geo {
     icon: f32,
     top: f32,
     left: f32,
+    /// o centro do nome, abaixo do centro do ícone
+    lab: f32,
+}
+/// Sequoia: a grade do Launchpad medida no macOS 15 (1x) em cada resolução: largura, altura, passo das colunas, passo
+/// das linhas, corpo do ícone, pé do corpo do ícone da primeira linha e topo do nome. O Mac não escala a grade pela
+/// altura: o ícone para em 104 e as colunas seguem a largura (a 2560 × 1440 são 252, e não 288)
+const GRADE_MAC: [(f32, f32, f32, f32, f32, f32, f32); 14] = [
+    (1280.0, 800.0, 157.0, 119.0, 56.0, 137.0, 152.0),
+    (1366.0, 768.0, 169.0, 112.0, 50.0, 132.0, 146.0),
+    (1440.0, 900.0, 180.0, 138.0, 70.0, 152.0, 168.0),
+    (1536.0, 864.0, 176.0, 131.0, 64.0, 147.0, 162.0),
+    (1600.0, 900.0, 184.0, 138.0, 70.0, 152.0, 168.0),
+    (1680.0, 1050.0, 195.0, 166.0, 90.0, 176.0, 194.0),
+    (1920.0, 1080.0, 215.0, 174.0, 96.0, 166.0, 202.0),
+    (1920.0, 1200.0, 215.0, 192.0, 104.0, 184.0, 222.0),
+    (2048.0, 1152.0, 196.0, 187.0, 104.0, 177.0, 215.0),
+    (2560.0, 1080.0, 252.0, 174.0, 96.0, 166.0, 202.0),
+    (2560.0, 1440.0, 252.0, 237.0, 104.0, 234.0, 272.0),
+    (2560.0, 1600.0, 252.0, 257.0, 104.0, 278.0, 316.0),
+    (2880.0, 1620.0, 285.0, 268.0, 104.0, 275.0, 313.0),
+    (3440.0, 1440.0, 341.0, 246.0, 104.0, 236.0, 274.0),
+];
+/// interpolação linear numa lista de (x, valor) ordenada por x (fora dela, o valor da ponta)
+fn interp(pts: &[(f32, f32)], x: f32) -> f32 {
+    let mut v: Vec<(f32, f32)> = pts.to_vec();
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    v.dedup_by(|a, b| {
+        let igual = (a.0 - b.0).abs() < 0.5;
+        if igual {
+            b.1 = (a.1 + b.1) / 2.0;
+        }
+        igual
+    });
+    if x <= v[0].0 {
+        return v[0].1;
+    }
+    for j in 1..v.len() {
+        if x <= v[j].0 {
+            let (a, c) = (v[j - 1], v[j]);
+            return a.1 + (c.1 - a.1) * (x - a.0) / (c.0 - a.0);
+        }
+    }
+    v[v.len() - 1].1
+}
+/// a grade do Sequoia para a tela w × h: (passo das colunas, passo das linhas, corpo do ícone, centro do ícone da
+/// primeira linha, centro do nome abaixo do centro do ícone). Resolução medida: os valores dela; senão, interpolados
+/// (as colunas pela largura, o resto pela altura)
+fn grade_mac(w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
+    let t = |e: &(f32, f32, f32, f32, f32, f32, f32)| {
+        let centro = e.5 - e.4 / 2.0;
+        // o topo das letras de 12 fica 4,5 acima do meio delas
+        (e.2, e.3, e.4, centro, e.6 + 4.5 - centro)
+    };
+    if let Some(e) = GRADE_MAC.iter().find(|e| (e.0 - w).abs() < 1.0 && (e.1 - h).abs() < 1.0) {
+        return t(e);
+    }
+    let por_h = |f: &dyn Fn(&(f32, f32, f32, f32, f32)) -> f32| interp(&GRADE_MAC.iter().map(|e| (e.1, f(&t(e)))).collect::<Vec<_>>(), h);
+    let col = interp(&GRADE_MAC.iter().map(|e| (e.0, e.2)).collect::<Vec<_>>(), w);
+    (col, por_h(&|v| v.1), por_h(&|v| v.2), por_h(&|v| v.3), por_h(&|v| v.4))
 }
 fn layout() -> Geo {
     let st = s();
@@ -1586,7 +1645,12 @@ fn layout() -> Geo {
     let step = 216.0 * k;
     // launchpad_icones (issue #40): 1 grande (padrão), 0,85 médio, 0,7 pequeno; a grade fica
     let tam = shell::setting("launchpad_icones", "1").replace(',', ".").parse::<f32>().unwrap_or(1.0).clamp(0.6, 1.0);
-    Geo { w, h, k, step, row_step: 166.0 * k, icon: 108.0 * k * tam, top: (if liquid::on() { 178.0 } else { 140.0 }) * k, left: w / 2.0 - step * (COLS - 1) as f32 / 2.0 }
+    if busca_seq() {
+        // o corpo do ícone do Mac ocupa 0,805 do quadro (824 de 1024)
+        let (col, lin, corpo, topo, lab) = grade_mac(w, h);
+        return Geo { w, h, k, step: col, row_step: lin, icon: corpo / 0.805 * tam, top: topo, left: w / 2.0 - col * (COLS - 1) as f32 / 2.0, lab };
+    }
+    Geo { w, h, k, step, row_step: 166.0 * k, icon: 108.0 * k * tam, top: (if liquid::on() { 178.0 } else { 140.0 }) * k, left: w / 2.0 - step * (COLS - 1) as f32 / 2.0, lab: 67.0 * k }
 }
 fn cell_center(g: &Geo, k: usize) -> Ponto {
     pt(g.left + (k % COLS) as f32 * g.step, g.top + (k / COLS) as f32 * g.row_step)
@@ -1697,7 +1761,8 @@ fn make_formats(k: f32) {
     if st.fmt_k == k && st.tf.is_some() {
         return;
     }
-    let label = ui::format(14.0 * k, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    // Sequoia: o nome em 12 fixo, como no Mac ("App Store" tem 60 de largura em qualquer resolução)
+    let label = ui::format(if busca_seq() { 12.0 } else { 14.0 * k }, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
     unsafe {
         let dots = ui::dw().CreateEllipsisTrimmingSign(&label).ok();
         let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -2124,7 +2189,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                         br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
                         dc.FillRoundedRectangle(&comum::rr(dr, a * 0.24, a * 0.24), &br);
                     }
-                    let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
+                    let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + g.lab - 10.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + g.lab + 10.0 * g.k);
                     let nome = dados().pastas.get(pk).map(|p| p.nome.clone()).unwrap_or_default();
                     txt(&nome, &tf_label, rf(lr.left, lr.top + 1.0, lr.right, lr.bottom + 1.0), col(0.0, 0.0, 0.0, 0.35));
                     txt(&nome, &tf_label, lr, col(1.0, 1.0, 1.0, 0.96));
@@ -2186,7 +2251,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                 if let Some(zz) = volta_t {
                     dc.SetTransform(&zz);
                 }
-                let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
+                let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + g.lab - 10.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + g.lab + 10.0 * g.k);
                 let nome = nome_de(&st.all[ai]);
                 if liquid::leopard() {
                     // Mac OS X: Lucida negrito com a sombra escura do Lion
@@ -2388,7 +2453,7 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
             br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
             dc.FillRoundedRectangle(&comum::rr(dr, art * 0.2, art * 0.2), br);
         }
-        let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + 57.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + 77.0 * g.k);
+        let lr = rf(c.x - g.step / 2.0 + 6.0, c.y + g.lab - 10.0 * g.k, c.x + g.step / 2.0 - 6.0, c.y + g.lab + 10.0 * g.k);
         let n = nome_de(&st.all[ai]);
         br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
         dc.DrawText(&w(&n), tf_label, &rf(lr.left, lr.top + 1.0, lr.right, lr.bottom + 1.0), br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
