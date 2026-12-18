@@ -269,6 +269,9 @@ struct C {
     k_last_x: [f32; 2],
     k_hover: [f32; 2],
     hover: Ponto,
+    /// Sequoia: os módulos que mostram a seta (">") com o mouse em cima e qual está com o mouse agora (0 = nenhum)
+    mods_seq: Vec<(i32, RectF)>,
+    zona_seq: i32,
     k_frame: f64,
     preview: Vec<String>,
     drag_id: String,
@@ -340,6 +343,8 @@ fn c() -> &'static mut C {
         k_last_x: [-1.0; 2],
         k_hover: [0.0; 2],
         hover: pt(-1.0, -1.0),
+        mods_seq: Vec::new(),
+        zona_seq: 0,
         k_frame: 0.0,
         preview: Vec::new(),
         drag_id: String::new(),
@@ -2029,6 +2034,20 @@ fn paint() {
     }
     veil_opacity(mo.fade);
 }
+/// a seta das opções do Sequoia: 5 × 9 com a ponta a 10,5 da borda direita, branca a 36 % no escuro (medida no macOS 15)
+unsafe fn seta_opcoes(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, direita: f32, cy: f32) {
+    let x = direita - 11.0;
+    let Ok(pg) = ui::d2d().CreatePathGeometry() else { return };
+    let Ok(sk) = pg.Open() else { return };
+    sk.BeginFigure(pt(x - 4.5, cy - 4.5), D2D1_FIGURE_BEGIN_HOLLOW);
+    sk.AddLine(pt(x, cy));
+    sk.AddLine(pt(x - 4.5, cy + 4.5));
+    sk.EndFigure(D2D1_FIGURE_END_OPEN);
+    let _ = sk.Close();
+    let ss = ui::d2d().CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() }, None).ok();
+    br.SetColor(&if ui::dark() { col(1.0, 1.0, 1.0, 0.36) } else { col(0.0, 0.0, 0.0, 0.36) });
+    dc.DrawGeometry(&pg, br, 1.4, ss.as_ref());
+}
 unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     let cs = c();
     let st = snapshot();
@@ -2099,8 +2118,19 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         dc.DrawRoundedRectangle(&comum::rr(rf(1.5, 1.5, PW - 1.5, ph - 1.5), r_ - 1.0, r_ - 1.0), &br, 1.0, None);
     }
     cs.hits.clear();
+    cs.mods_seq.clear();
     let blue = ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0));
     let hit = |id: HitId, r: RectF| c().hits.push(Hit { id, r, arg: -1 });
+    // Sequoia: com o mouse em cima, o módulo mostra a seta das opções (">") a 12 da borda direita (medido no macOS 15)
+    let com_seta = !leo && !liquid::on();
+    let seta = |id: i32, r: RectF, cy: f32| {
+        if com_seta {
+            c().mods_seq.push((id, r));
+            if c().zona_seq == id {
+                seta_opcoes(dc, &br, r.right, cy);
+            }
+        }
+    };
     // conectividade
     let conn = rf(M, M, M + COL, M + CONN_H);
     tile(dc, &br, &p, conn);
@@ -2133,6 +2163,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         text(dc, &br, &row.5, rf(cc.x + 21.5, cy, conn.right - 6.0, cy + 14.0), &tf_small, p.text2);
         hit(row.0, rf(cc.x - 16.0, cy - 16.0, cc.x + 16.0, cy + 16.0));
         hit(row.1, rf(cc.x + 18.0, cy - 18.0, conn.right, cy + 18.0));
+        seta(1 + i as i32, rf(conn.left, cy - 20.0, conn.right, cy + 20.0), cy - 1.0);
     }
     // Foco
     let x2 = M + COL + G;
@@ -2141,6 +2172,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     circle(dc, &br, &p, pt(focus.left + 23.5, (focus.top + focus.bottom) / 2.0), 13.0, st.focus, "moon.fill", 0xE708, col(0.37, 0.36, 0.90, 1.0));
     text(dc, &br, &tr("Foco"), rf(focus.left + 45.0, focus.top, focus.right - 6.0, focus.bottom), &tf_bold, p.text);
     hit(HitId::Focus, focus);
+    seta(4, focus, (focus.top + focus.bottom) / 2.0);
     // Organizador Visual e Espelhar Tela
     let sw = (COL - G) / 2.0;
     let mc = rf(x2, M + BLOCK + G, x2 + sw, M + CONN_H);
@@ -2176,6 +2208,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     if st.bright >= 0.0 {
         hit(HitId::Bright, bt);
     }
+    seta(5, disp, disp.top + 14.5);
     // Som e a saída de áudio
     y += BLOCK + G;
     let snd = rf(M, y, PW - M, y + BLOCK);
@@ -2188,6 +2221,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     let oc = pt(snd.right - 24.0, (vt.top + vt.bottom) / 2.0);
     circle(dc, &br, &p, oc, 13.0, false, "airplay.audio", 0xE7F5, blue);
     hit(HitId::Output, rf(oc.x - 16.0, oc.y - 16.0, oc.x + 16.0, oc.y + 16.0));
+    seta(6, snd, snd.top + 14.5);
     // Tocando agora
     y += BLOCK + G;
     let med = rf(M, y, PW - M, y + BLOCK);
@@ -4085,6 +4119,8 @@ fn run_extra(id: &str) {
 fn hide_now() {
     let cs = c();
     cs.closing = false;
+    cs.zona_seq = 0;
+    cs.hover = pt(-1.0, -1.0);
     cs.detail = None;
     cs.editing = false;
     unsafe {
@@ -4547,6 +4583,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         }
         WM_MOUSELEAVE => {
             cs.hover = pt(-1.0, -1.0);
+            if cs.zona_seq != 0 {
+                cs.zona_seq = 0;
+                if !tahoe() {
+                    paint();
+                }
+            }
             if tahoe() {
                 paint();
                 ui::frame_clock(h, WM_CC_FRAME, true);
@@ -4593,6 +4635,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                     }
                 }
                 return LRESULT(0);
+            }
+            if !tahoe() && cs.drag.is_none() && w.0 & 1 == 0 {
+                // Sequoia: a seta aparece no módulo com o mouse em cima; só redesenha quando o módulo muda
+                if cs.hover.x < 0.0 {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut t);
+                }
+                cs.hover = p;
+                let z = cs.mods_seq.iter().find(|m| inside(&m.1, p)).map_or(0, |m| m.0);
+                if z != cs.zona_seq {
+                    cs.zona_seq = z;
+                    paint();
+                }
             }
             if tahoe() {
                 if cs.hover.x < 0.0 {
