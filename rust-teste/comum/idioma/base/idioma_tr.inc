@@ -89,7 +89,7 @@
 { L"Aplicativos", L"Uygulamalar" },
 { L"Mostrar Menos", L"Daha Az Göster" },
 { L"Mostrar Mais", L"Daha Fazla Göster" },
-{ L"Nenhum resultado", L"Sonuç Yok" },
+{ L"Nenhum resultado", L"Hiç Sonuç Yok" },
 { L"Buscar apps", L"Uygulama ara" },
 { L"Buscar", L"Ara" },
 { L"Carregando apps…", L"Uygulamalar yükleniyor…" },
