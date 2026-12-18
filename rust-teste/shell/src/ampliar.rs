@@ -569,7 +569,12 @@ pub(crate) fn canto_na_maximizada() -> bool {
 }
 /// o raio que o DWM dá às janelas (o mesmo de comum::cantos_dwm::raio_do_tema), em pixels
 pub(crate) fn raio_janela(h: HWND) -> f32 {
-    (if liquid::on() { 16.0 } else { 10.0 }) * dpi_of(h) / 96.0
+    (if liquid::on() { 16.0 } else if canto_sequoia() { 10.0 } else { 12.0 }) * dpi_of(h) / 96.0
+}
+/// os 10 pt do Sequoia (o mesmo da DLL, corner_radius): só no tema Sequoia e sem os cantos pelo DWM, cujo ajudante
+/// instalado continua com 12; Leopard e System 1 também ficam com 12
+pub(crate) fn canto_sequoia() -> bool {
+    !liquid::on() && !liquid::leopard() && !liquid::system1() && shell::setting("cantos_dwm", "0") != "1"
 }
 /// Foto da janela no retângulo `vis` (tela), com os botões e o título, numa camada nova (ainda sem movimento).
 /// bar: cor da barra a usar (a segunda foto, da janela escondida, vem com a barra preta); a == 0: lê da foto
@@ -579,7 +584,7 @@ fn make_layer(l: &mut Layer, h: HWND, vis: RECT, flags: i32, w: &mut u32, hh: &m
     let src = RECT { left: vis.left - wr.left, top: vis.top - wr.top, right: vis.right - wr.left, bottom: vis.bottom - wr.top };
     let dpi = dpi_of(h);
     let zoomed = unsafe { IsZoomed(h).as_bool() } && !canto_na_maximizada();
-    let Some((mut px, fw, fh)) = fotojanela::window(h, src, if zoomed { 0.0 } else { (if liquid::on() { 12.0 } else { 10.0 }) * dpi / 96.0 }) else { return false };
+    let Some((mut px, fw, fh)) = fotojanela::window(h, src, if zoomed { 0.0 } else { (if canto_sequoia() { 10.0 } else { 12.0 }) * dpi / 96.0 }) else { return false };
     if fw == 0 || fh == 0 {
         return false;
     }

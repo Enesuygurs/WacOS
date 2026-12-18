@@ -981,18 +981,19 @@ pub(crate) fn capture_raw(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32, f3
         }
         let mut r = if st.a.maxed { 0.0 } else { 8.0 * dpi as f32 / 96.0 };
         if cantos_dwm_ativos() {
-            // cantos do Mac pelo DWM (cantos_dwm=1): a janela de verdade tem o raio do tema (16 pt no Liquid Glass, 10 no
+            // cantos do Mac pelo DWM (cantos_dwm=1): a janela de verdade tem o raio do tema (16 pt no Liquid Glass, 12 no
             // resto), também maximizada quando "Arredondar também as janelas maximizadas" está ligado. A foto usa o mesmo
             // raio, senão o canto troca de forma no começo e no fim do gênio (o mesmo do ampliar.rs, commit 59a068a9)
             if !st.a.maxed || crate::ampliar::canto_na_maximizada() {
                 r = crate::ampliar::raio_janela(h);
             }
         } else if !st.a.maxed {
-            // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 10 pt (16 no Tahoe)
+            // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 10 pt no Sequoia (16 no Tahoe, 12 no
+            // Leopard e no System 1)
             let mut b = (h, false);
             let _ = EnumWindows(Some(canto_cb), LPARAM(&mut b as *mut _ as isize));
             if b.1 {
-                r = (if liquid::on() { 16.0 } else { 10.0 }) * dpi as f32 / 96.0;
+                r = crate::ampliar::raio_janela(h);
             }
         }
         px.iter_mut().for_each(|c_| *c_ |= 0xFF00_0000);

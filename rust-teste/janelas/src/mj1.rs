@@ -2255,9 +2255,15 @@ pub fn tema_tahoe_f(force: bool) -> bool {
 pub fn tema_tahoe() -> bool {
     tema_tahoe_f(false)
 }
-/// Tahoe e Golden Gate: 16 pt; Sequoia: 10 pt (medido numa captura do macOS Sequoia: o canto da janela é um arco de 10 pt)
+/// Tahoe e Golden Gate: 16 pt; Sequoia: 10 pt (medido numa captura do macOS Sequoia: o canto da janela é um arco de 10 pt);
+/// Leopard e System 1 continuam com 12
 pub fn corner_radius(h: HWND) -> i32 {
-    ((if tema_tahoe() { 16.0 } else { 10.0 }) * scale(h)).round() as i32
+    ((if tema_tahoe() { 16.0 } else if canto_sequoia() { 10.0 } else { 12.0 }) * scale(h)).round() as i32
+}
+/// os 10 pt do Sequoia: só no tema Sequoia e sem os cantos pelo DWM. O ajudante dos cantos já instalado continua com o
+/// raio da versão dele (12 fora do Tahoe), e a moldura tem de acompanhar o canto que o DWM recorta
+pub fn canto_sequoia() -> bool {
+    !tema_tahoe() && !G_CANTOS_DWM.load(Ordering::SeqCst) && !semaforo::leopard() && !semaforo::system1()
 }
 /// o raio com que o DWM arredonda a janela: 8 px do Windows, ou o do tema com o ajudante de cantos ligado
 /// (cantos_dwm=1; o mesmo de comum::cantos_dwm::raio_do_tema)
