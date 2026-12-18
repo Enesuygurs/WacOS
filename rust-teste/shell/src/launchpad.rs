@@ -1817,11 +1817,11 @@ unsafe fn desenhar_busca_seq(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush,
     };
     let meio = (sr.left + sr.right) / 2.0 - (20.0 + tw) / 2.0 - 7.0;
     let ox = meio + (sr.left - meio) * p;
-    // lupa: aro de 9 com o centro a 11 da origem e 10 do topo, cabo até (17, 16)
+    // lupa: aro de 9 com o centro a 11 da origem e 10 do topo, cabo até (17,5, 16,5)
     br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
     let (cx, cy) = (ox + 11.0, sr.top + 10.0);
-    dc.DrawEllipse(&ell(pt(cx, cy), 3.8, 3.8), br, 1.3, None);
-    dc.DrawLine(pt(cx + 2.8, cy + 2.8), pt(ox + 17.0, sr.top + 16.0), br, 1.5, None);
+    dc.DrawEllipse(&ell(pt(cx, cy), 3.75, 3.75), br, 1.5, None);
+    dc.DrawLine(pt(cx + 2.8, cy + 2.8), pt(ox + 17.5, sr.top + 16.5), br, 1.7, None);
     let x0 = ox + 27.0;
     let sobra = (x0 + tw - x1).max(0.0);
     *IME_CURSOR.get() = (if vazio { x0 } else { (x0 + tw).min(x1) }, sr.top, sr.bottom);
