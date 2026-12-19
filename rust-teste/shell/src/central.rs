@@ -4886,7 +4886,16 @@ pub fn ilha_brilho(v: f32) {
     }
 }
 /// o item Foco da barra de menus: o Não Perturbe está ligado (as notificações do Windows silenciadas)?
+/// o estado pedido por último (foco_definir) e quando: o Windows leva 2–3 s para refletir a mudança e, até lá, a barra
+/// e os menus mostravam o estado antigo
+static FOCO_PEDIDO: Global<Option<(bool, u32)>> = Global::new(None);
 pub fn foco_ligado() -> bool {
+    if let Some((v, t)) = *FOCO_PEDIDO.get() {
+        if unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(t) < 6000 {
+            return v;
+        }
+        *FOCO_PEDIDO.get() = None;
+    }
     !toasts_do_windows_ligados() || assistente_ligado()
 }
 /// o Assistente de Foco do Windows está ligado (pelo WacOS, pelo Windows ou por uma regra automática dele)?
@@ -4904,6 +4913,7 @@ fn assistente_ligado() -> bool {
 }
 /// o item Foco da barra de menus liga ou desliga o Não Perturbe (o mesmo registro da Central de Controle)
 pub fn foco_definir(on: bool) {
+    *FOCO_PEDIDO.get() = Some((on, unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() }));
     aplica_foco(on);
     if on {
         shell::set_setting("foco_modo", "0");

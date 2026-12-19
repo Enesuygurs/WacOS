@@ -2338,7 +2338,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         // como no Mac: sempre, só com o Foco ligado ("ativo") ou nunca
         "barra_foco" => match shell::setting("barra_foco", "1").as_str() {
             "1" => true,
-            "ativo" => st.foco,
+            // o estado na hora (a leitura de fundo do status só chega segundos depois)
+            "ativo" => central::foco_ligado(),
             _ => false,
         },
         _ => false,
@@ -2420,8 +2421,16 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             }
             "barra_foco" => {
                 let bx = slot(larg_sym("moon.fill", 14.0, 15.0), Kind::Foco, 0, &mut r);
+                // Sequoia: com o Foco desligado, a lua fica apagada (cerca de 1/4 da opacidade, medido no macOS 15)
+                let apagada = tema_seq() && !central::foco_ligado();
+                if apagada {
+                    br.SetOpacity(0.25);
+                }
                 if !sym("moon.fill", bx, 14.0) {
                     glyph(0xE708, bx);
+                }
+                if apagada {
+                    br.SetOpacity(1.0);
                 }
             }
             "barra_siri" => {

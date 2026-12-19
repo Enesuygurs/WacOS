@@ -1445,7 +1445,7 @@
 { L"Estas opções só mudam a prévia do WacOS (Esc para fechar). O bloqueio do Windows com Win+L não usa estas opções.", L"Bu seçenekler yalnızca WacOS önizlemesini değiştirir (Esc ile kapanır). Win+L ile Windows kilitlendiğinde bu seçenekler kullanılmaz." },
 { L"Visual da Tela Bloqueada do WacOS", L"WacOS Kilit Ekranı Görünümü" },
 { L"Voltar ao papel de parede da mesa", L"Masaüstü duvar kâğıdına dön" },
-{ L"Por 1 hora", L"1 saat boyunca" },
+{ L"Por 1 hora", L"1 saat" },
 { L"Até esta noite", L"Bu akşama kadar" },
 { L"Até amanhã de manhã", L"Yarın sabaha kadar" },
 { L"Nenhum App Usando Energia Significativa", L"Önemli Miktarda Enerji Kullanan Uygulama Yok" },

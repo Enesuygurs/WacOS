@@ -142,6 +142,8 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
             crate::central::foto(w, if extra.is_empty() || extra == "editar" { None } else { Some(extra) }, extra == "editar");
         } else if nome == "boot" {
             crate::boot::foto(w, h, extra.parse::<f32>().unwrap_or(0.4));
+        } else if nome == "foco" {
+            crate::foco_barra::foto(w, extra); // --painel=foco[:ligado][:dnd|hora|noite|ajustes][:aN]
         } else if nome == "sobre" {
             crate::sobre::foto(w, h);
         } else if nome == "novidades" {

@@ -31,6 +31,18 @@ const AJ_H: f32 = 28.0; // "Ajustes de Foco…"
 const FUNDO: f32 = 5.0;
 const R_CIRC: f32 = 11.0;
 const INDIGO: Cor = Cor { r: 0.37, g: 0.36, b: 0.90, a: 1.0 };
+// Sequoia (macOS 15, medido em pt a partir da borda de fora): 299 de largura; título numa faixa de 43; o círculo de 26
+// com o centro a 20,5 do separador; desligado, só "Ajustes de Foco…" embaixo (119 no total); ligado, "Ativado" embaixo
+// do título, as durações numa faixa mais escura de ponta a ponta (54, entre duas linhas inteiras) e 177 no total
+const S_LARG: f32 = 299.0;
+const S_M: f32 = 15.0;
+const S_TXT: f32 = 49.0;
+const S_TIT: f32 = 43.0;
+const S_DND: f32 = 41.0;
+const S_FAIXA: f32 = 54.0;
+const S_R: f32 = 13.0;
+const S_ALT_DESLIGADO: f32 = 119.0;
+const S_ALT_LIGADO: f32 = 177.0;
 const WM_FB_FRAME: u32 = WM_APP + 94;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,6 +63,10 @@ struct S {
     closed_at: u32,
     hover: Option<Alvo>,
     hits: Vec<(Alvo, RectF)>,
+    // Sequoia: a troca do Não Perturbe anima a altura (as durações abrem e fecham), como no macOS 15
+    troca_at: f64,
+    troca_de: f32,
+    troca_para: f32,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -74,7 +90,47 @@ fn colors() -> Pal {
 fn raio() -> f32 {
     crate::som::menu_r()
 }
+/// o Sequoia segue o menu do macOS 15 medido (ver paint_seq); os outros temas ficam com o desenho anterior
+/// modo foto: o estado do Não Perturbe escolhido na linha de comando (em vez do do Windows)
+static FOTO_LIGADO: Global<Option<bool>> = Global::new(None);
+fn ligado() -> bool {
+    (*FOTO_LIGADO.get()).unwrap_or_else(central::foco_ligado)
+}
+fn seq() -> bool {
+    comum::tema::sequoia() && !comum::tema::system1() && !liquid::on()
+}
+fn larg() -> f32 {
+    if seq() {
+        S_LARG
+    } else {
+        LARG
+    }
+}
+// a troca leva 300 ms, rápida no começo e lenta no fim (medido quadro a quadro no macOS 15)
+const TROCA_MS: f64 = 300.0;
+fn troca_t() -> f64 {
+    ((anim::now() - s().troca_at) / TROCA_MS).clamp(0.0, 1.0)
+}
+/// 0 = o desenho desligado, 1 = o ligado; no meio da troca, o caminho entre os dois
+fn prog() -> f32 {
+    let st = s();
+    if st.troca_at > 0.0 && troca_t() < 1.0 {
+        let e = 1.0 - (1.0 - troca_t() as f32).powi(3);
+        return st.troca_de + (st.troca_para - st.troca_de) * e;
+    }
+    if ligado() {
+        1.0
+    } else {
+        0.0
+    }
+}
+fn lerp(a: f32, b: f32, p: f32) -> f32 {
+    a + (b - a) * p
+}
 fn altura() -> f32 {
+    if seq() {
+        return lerp(S_ALT_DESLIGADO, S_ALT_LIGADO, prog()).round();
+    }
     TITULO_H + 1.0 + SEP_GAP + DND_H + 2.0 * LINHA_H + SEP_GAP + 1.0 + SEP_GAP + AJ_H + FUNDO
 }
 fn sc() -> f32 {
@@ -92,7 +148,118 @@ fn layer(dc: &ID2D1DeviceContext, op: f32) {
     unsafe { dc.PushLayer(&lp, None) };
 }
 
+unsafe fn paint_seq(dc: &ID2D1DeviceContext, fade: f32) {
+    let st = s();
+    let (mw, h, r) = (S_LARG, altura(), raio());
+    let dark = ui::dark();
+    // o fundo é o mesmo vidro do menu do Som (no Mac os dois são o mesmo material); por cima, as cores medidas no
+    // macOS 15 (sobre o fundo 4B no escuro e C6 no claro) como transparências: linhas, faixa das durações, realce (na
+    // faixa, outro), o círculo desligado com o mouse, a borda de dentro, o texto, o "Ativado" e a lua
+    let g = |v: u32| col(v as f32 / 255.0, v as f32 / 255.0, v as f32 / 255.0, 1.0);
+    let hex = |v: u32| col(((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0, 1.0);
+    let w_ = |a: f32| col(1.0, 1.0, 1.0, a);
+    let k_ = |a: f32| col(0.0, 0.0, 0.0, a);
+    let (linha, faixa, realce_c, realce_faixa, circ_hover, borda, txt, txt2, lua_off, lua_on) = if dark {
+        (w_(0.19), w_(0.11), w_(0.19), w_(0.22), w_(0.39), w_(0.20), g(0xED), g(0xC7), g(0xEA), hex(0x5E5CE6))
+    } else {
+        (k_(0.125), k_(0.066), k_(0.125), k_(0.135), k_(0.25), w_(0.05), g(0x1E), g(0x47), g(0x2E), hex(0x5856D6))
+    };
+    let Ok(br) = dc.CreateSolidColorBrush(&txt, None) else { return };
+    let rt: ID2D1RenderTarget = dc.cast().unwrap();
+    let all = rf(0.0, 0.0, mw, h);
+    // na foto, o vidro desenhado como o do menu do Som
+    if ui::foto().is_some() {
+        backdrop::foto_vidro(dc, all, r, colors().tint);
+    }
+    layer(dc, fade);
+    if !st.glass && ui::foto().is_none() {
+        br.SetColor(&if dark { col(0.17, 0.17, 0.18, 0.80) } else { col(0.965, 0.965, 0.965, 0.80) });
+        dc.FillRoundedRectangle(&rr(all, r, r), &br);
+    }
+    st.hits.clear();
+    let px = 1.0 / sc();
+    let sep = |x0: f32, x1: f32, y: f32| {
+        br.SetColor(&linha);
+        dc.FillRectangle(&rf(x0, y, x1, y + px), &br);
+    };
+    let left = DWRITE_TEXT_ALIGNMENT_LEADING;
+    let tf_tit = ui::format(13.0, DWRITE_FONT_WEIGHT_BOLD, false, left);
+    let tf = ui::format(13.0, DWRITE_FONT_WEIGHT_NORMAL, false, left);
+    let tf_sub = ui::format(11.0, DWRITE_FONT_WEIGHT_REGULAR, false, left);
+    // o realce: 8 pt para dentro de cada lado, cantos de 6; a área do clique é a linha inteira
+    let mut realce = |a: Alvo, linha_r: RectF, top: f32, bottom: f32, c: Cor| {
+        st.hits.push((a, linha_r));
+        if st.hover == Some(a) {
+            br.SetColor(&c);
+            dc.FillRoundedRectangle(&rr(rf(8.0, top, mw - 8.0, bottom), 6.0, 6.0), &br);
+        }
+    };
+    let on = ligado();
+    let ate: u64 = shell::setting("foco_ate", "0").parse().unwrap_or(0);
+    let p = prog();
+    // o título: desligado, no meio da faixa; ligado, sobe e "Ativado" aparece embaixo dele
+    text(dc, &br, &tr("Foco"), rf(S_M, lerp(1.0, 7.0, p), mw - S_M, lerp(S_TIT + 1.0, 24.0, p)), &tf_tit, txt);
+    if p > 0.0 {
+        text(dc, &br, &tr("Ativado"), rf(S_M, 25.0, mw - S_M, 40.0), &tf_sub, col(txt2.r, txt2.g, txt2.b, p));
+    }
+    let mut y = S_TIT;
+    sep(S_M, mw - S_M + 1.0, y);
+    y += 1.0;
+    // o Não Perturbe (realce de 32, 5 abaixo da linha): ligado, o círculo branco com a lua índigo; desligado, o
+    // círculo da cor das linhas (muda na hora, sem esperar a animação)
+    realce(Alvo::Dnd, rf(0.0, y, mw, y + S_DND), y + 5.0, y + 37.0, realce_c);
+    let (cx, cy) = (S_M + S_R, y + 20.5);
+    // desligado, com o mouse em cima o círculo fica mais forte (91 sobre 4B no escuro, 94 sobre C6 no claro)
+    let circ_off = if st.hover == Some(Alvo::Dnd) { circ_hover } else { linha };
+    br.SetColor(&if on { g(0xFF) } else { circ_off });
+    dc.FillEllipse(&ell(pt(cx, cy), S_R, S_R), &br);
+    br.SetColor(&if on { lua_on } else { lua_off });
+    let bb: ID2D1Brush = br.cast().unwrap();
+    let _ = comum::simbolo::draw(&rt, "moon.fill", rf(cx - 7.5, cy - 7.5, cx + 7.5, cy + 7.5), &bb);
+    if on && ate > 0 {
+        text(dc, &br, &tr("Não Perturbe"), rf(S_TXT, cy - 16.0, mw - S_M, cy + 1.0), &tf, txt);
+        text(dc, &br, &format!("{} {}", tr("Até"), menubar::foco_hora(ate)), rf(S_TXT, cy + 1.0, mw - S_M, cy + 15.0), &tf_sub, txt2);
+    } else {
+        text(dc, &br, &tr("Não Perturbe"), rf(S_TXT, cy - 9.0, mw - S_M, cy + 11.0), &tf, txt);
+    }
+    y += S_DND;
+    // a linha de cima da faixa: desligado, o separador recuado 1 abaixo; ligado, a linha inteira
+    let ly = lerp(y + 1.0, y, p);
+    sep(lerp(S_M, 0.0, p), lerp(mw - S_M + 1.0, mw, p), ly);
+    // a linha de baixo acompanha a borda de baixo (33 acima dela desligado, 37 ligado); entre as duas, a faixa
+    let yb = h - lerp(33.0, 37.0, p);
+    if p > 0.0 && yb > ly + 1.0 {
+        let (f0, f1) = (ly + 1.0, yb);
+        br.SetColor(&faixa);
+        dc.FillRectangle(&rf(0.0, f0, mw, f1), &br);
+        dc.PushAxisAlignedClip(&rf(0.0, f0, mw, f1), D2D1_ANTIALIAS_MODE_ALIASED);
+        let (_, manha) = menubar::foco_fim_noite();
+        for (a, t, c) in [(Alvo::Hora, "Por 1 hora", 16.0), (Alvo::Noite, if manha { "Até amanhã de manhã" } else { "Até esta noite" }, 38.0)] {
+            let yc = y + 1.0 + c;
+            if p >= 1.0 {
+                realce(a, rf(0.0, yc - 11.0, mw, yc + 11.0), yc - 11.0, yc + 11.0, realce_faixa);
+            }
+            // os nomes clareiam junto com a abertura, como no Mac
+            text(dc, &br, &tr(t), rf(S_TXT, yc - 11.0, mw - S_M, yc + 11.0), &tf, col(txt.r, txt.g, txt.b, p));
+        }
+        dc.PopAxisAlignedClip();
+        sep(0.0, mw, yb);
+    }
+    // "Ajustes de Foco…": o realce de 22 a 5 do separador desligado, a 9 da linha ligado
+    let ya = yb + 1.0 + lerp(5.0, 9.0, p);
+    realce(Alvo::Ajustes, rf(0.0, yb + 1.0, mw, h), ya, ya + 22.0, realce_c);
+    text(dc, &br, &tr("Ajustes de Foco…"), rf(S_M, ya, mw - S_M, ya + 22.0), &tf, txt);
+    // a borda: a escura de fora e a clara de dentro (6F no escuro, C9 no claro)
+    br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.12) });
+    dc.DrawRoundedRectangle(&rr(rf(0.5, 0.5, mw - 0.5, h - 0.5), r, r), &br, 1.0, None);
+    br.SetColor(&borda);
+    dc.DrawRoundedRectangle(&rr(rf(1.5, 1.5, mw - 1.5, h - 1.5), r - 1.0, r - 1.0), &br, 1.0, None);
+    dc.PopLayer();
+}
 unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
+    if seq() {
+        return paint_seq(dc, fade);
+    }
     let st = s();
     let (mw, h, r) = (LARG, altura(), raio());
     let p = colors();
@@ -174,7 +341,18 @@ fn paint() {
         return;
     }
     let k = sc();
-    let (wpx, hpx) = ((LARG * k).round() as i32, (altura() * k).round() as i32);
+    let (wpx, hpx) = ((larg() * k).round() as i32, (altura() * k).round() as i32);
+    // Sequoia: a altura muda ao ligar/desligar o Não Perturbe (as durações só aparecem ligado)
+    if seq() {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(st.wnd, &mut rc);
+            if rc.bottom - rc.top != hpx {
+                let _ = SetWindowPos(st.back, None, 0, 0, wpx, hpx, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(st.wnd, None, 0, 0, wpx, hpx, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
     let mo = anim::painel_barra(anim::now() - st.open_at);
     let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
     unsafe { paint_on(&dc, mo.fade) };
@@ -215,8 +393,16 @@ fn alvo_em(x: f32, y: f32) -> Option<Alvo> {
 fn escolhe(a: Alvo) {
     match a {
         Alvo::Dnd => {
+            let st = s();
+            let de = prog();
             shell::set_setting("foco_ate", "0");
             central::foco_definir(!central::foco_ligado());
+            if seq() {
+                st.troca_de = de;
+                st.troca_para = if central::foco_ligado() { 1.0 } else { 0.0 };
+                st.troca_at = anim::now();
+                ui::frame_clock(st.wnd, WM_FB_FRAME, true);
+            }
             paint();
         }
         Alvo::Hora | Alvo::Noite => {
@@ -248,7 +434,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_FB_FRAME => {
             ui::frame_ack(h, WM_FB_FRAME);
             paint();
-            if anim::painel_barra(anim::now() - st.open_at).done {
+            if anim::painel_barra(anim::now() - st.open_at).done && (st.troca_at == 0.0 || troca_t() >= 1.0) {
                 ui::frame_clock(h, WM_FB_FRAME, false);
             }
             LRESULT(0)
@@ -338,6 +524,30 @@ pub fn create(hi: HINSTANCE) -> bool {
     apps::ours().push(st.back);
     true
 }
+/// modo foto: --painel=foco[:ligado][:dnd|hora|noite|ajustes] (o menu aberto embaixo do item, com o realce na linha)
+pub fn foto(tela_w: f32, extra: &str) {
+    let st = s();
+    let partes: Vec<&str> = extra.split(':').collect();
+    *FOTO_LIGADO.get() = Some(partes.contains(&"ligado"));
+    st.open = true;
+    st.open_at = anim::now() - 10_000.0;
+    st.hover = partes.iter().find_map(|p| match *p {
+        "dnd" => Some(Alvo::Dnd),
+        "hora" => Some(Alvo::Hora),
+        "noite" => Some(Alvo::Noite),
+        "ajustes" => Some(Alvo::Ajustes),
+        _ => None,
+    });
+    // ":aN": no meio da troca para ligado, N% da animação (para comparar com os quadros do Mac)
+    if let Some(n) = partes.iter().find_map(|p| p.strip_prefix('a').and_then(|v| v.parse::<f64>().ok())) {
+        st.troca_de = 0.0;
+        st.troca_para = 1.0;
+        st.troca_at = anim::now() - TROCA_MS * n / 100.0;
+    }
+    let k = ui::foto_scale();
+    st.s.foto_pos = (((tela_w - 300.0) * k).round(), (menubar::bar_pt() * k).round());
+    paint();
+}
 pub fn is_open() -> bool {
     s().open
 }
@@ -359,9 +569,10 @@ pub fn toggle(item: RECT) {
         let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: item.left, y: item.bottom }, MONITOR_DEFAULTTONEAREST), &mut mi);
     }
     let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: item.left, y: item.bottom }, MONITOR_DEFAULTTONEAREST) });
-    let (w_, h) = ((LARG * k).round() as i32, (altura() * k).round() as i32);
+    let (w_, h) = ((larg() * k).round() as i32, (altura() * k).round() as i32);
     let x = item.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
-    let mut y = item.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;
+    // Sequoia: colado na barra (medido no macOS 15)
+    let mut y = item.bottom + ((if liquid::on() { 3.0 } else if seq() { 0.0 } else { 1.0 }) * k).round() as i32;
     if menubar::embaixo() {
         y = mi.rcMonitor.top.max(item.top - h - (6.0 * k).round() as i32);
     }
