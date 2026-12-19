@@ -1195,7 +1195,9 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
         let _ = DwmSetWindowAttribute(l.wnd, DWMWINDOWATTRIBUTE(34), &border as *const _ as *const _, 4);
         let glass = l.glass;
         let (wnd, back) = (l.wnd, l.back);
-        l.liq = glass && comum::liquido::ligado() && !crate::liquid::system1() && !crate::liquid::leopard();
+        // a abertura do rust-glass só existe com o Liquid Glass: no Sequoia o vidro de trás (com a margem da sombra)
+        // ficava vazio e aparecia como um quadrado preto em volta do menu
+        l.liq = glass && backdrop::liquid() && comum::liquido::ligado() && !crate::liquid::system1() && !crate::liquid::leopard();
         if l.liq {
             // a origem do popup do rust-glass: o botão que abriu (item da barra de menus ou a linha do menu de cima) ou,
             // num menu de contexto, 18 × 18 em volta do ponteiro; fica dentro da janela do menu (a parte de fora
