@@ -2438,6 +2438,17 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
             }
         }
         if i as i32 == st.edit_idx && !st.edit.0.is_null() {
+            if sel_sequoia() {
+                // Sequoia: o anel de foco do campo de renomear (3 pt na cor de destaque, translúcido), por fora do campo
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(st.edit, &mut rc);
+                let mut pts = [POINT { x: rc.left, y: rc.top }, POINT { x: rc.right, y: rc.bottom }];
+                MapWindowPoints(None, GetParent(st.edit).unwrap_or_default(), &mut pts);
+                let (ox, oy) = (pts[0].x as f32, pts[0].y as f32);
+                let (w_, h_) = ((pts[1].x - pts[0].x) as f32, (pts[1].y - pts[0].y) as f32);
+                br.SetColor(&renome_cores(ui::dark()).0);
+                rt.FillRoundedRectangle(&comum::rr(rf(ox - 3.0 * k, oy - 3.0 * k, ox + w_ + 3.0 * k, oy + h_ + 3.0 * k), 4.0 * k, 4.0 * k), &br);
+            }
             continue;
         }
         let it = &st.items[i];
@@ -3337,16 +3348,95 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
     if m == WM_CHAR && (wp.0 == 13 || wp.0 == 27) {
         return LRESULT(0);
     }
+    if sel_sequoia() && m == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if sel_sequoia() && m == WM_PAINT {
+        pinta_campo(h);
+        return LRESULT(0);
+    }
     if m == WM_KILLFOCUS {
         if let Some(p) = primary() {
             let _ = PostMessageW(p.h, WM_MS_ENDEDIT, WPARAM(1), LPARAM(0));
         }
     }
     let r = CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(s().edit_old), h, m, wp, l);
+    if sel_sequoia() && matches!(m, WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_LBUTTONDBLCLK | EM_SETSEL | WM_SETFOCUS | WM_KILLFOCUS) {
+        // o EDIT do Windows desenha a seleção direto, com a cor do sistema: redesenha por cima com as cores do Mac
+        let _ = InvalidateRect(h, None, false);
+        let _ = UpdateWindow(h);
+    }
     if matches!(m, WM_CHAR | WM_KEYDOWN | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO | WM_SETTEXT) {
         ajusta_campo(); // o campo cresce e encolhe com o nome, como no Finder do Mac
     }
     r
+}
+/// Sequoia: as cores do campo de renomear, medidas no Finder do macOS 15 (escuro, destaque vermelho) e derivadas da cor de
+/// destaque: (anel de foco, borda fina, seleção do texto, fundo, texto)
+fn renome_cores(dark: bool) -> (Cor, u32, u32, u32, u32) {
+    let a = fundo_nome_sel(dark);
+    let mix = |c: f32, o: f32, t: f32| c + (o - c) * t;
+    let anel = Cor { r: mix(a.r, 1.0, 0.2), g: mix(a.g, 1.0, 0.2), b: mix(a.b, 1.0, 0.2), a: 0.6 };
+    let rgb = |r: f32, g: f32, b: f32| ((b.clamp(0.0, 1.0) * 255.0).round() as u32) << 16 | ((g.clamp(0.0, 1.0) * 255.0).round() as u32) << 8 | (r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if dark {
+        let borda = rgb(mix(a.r, 1.0, 0.3) * 0.9, mix(a.g, 1.0, 0.3) * 0.9, mix(a.b, 1.0, 0.3) * 0.9);
+        let sel = rgb(a.r * 0.45 + 0.172, a.g * 0.45 + 0.248, a.b * 0.45 + 0.248);
+        (anel, borda, sel, 0x001E_1E1E, 0x00FF_FFFF)
+    } else {
+        let borda = rgb(mix(a.r, 1.0, 0.3), mix(a.g, 1.0, 0.3), mix(a.b, 1.0, 0.3));
+        let sel = rgb(mix(a.r, 1.0, 0.6), mix(a.g, 1.0, 0.6), mix(a.b, 1.0, 0.6));
+        (anel, borda, sel, 0x00FF_FFFF, 0x0000_0000)
+    }
+}
+/// Sequoia: desenha o campo de renomear (borda fina, seleção na cor de destaque, texto), no lugar do desenho do EDIT
+unsafe fn pinta_campo(h: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let dc = BeginPaint(h, &mut ps);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(h, &mut rc);
+    let (_, borda, sel, fundo, texto) = renome_cores(ui::dark());
+    let pf = CreateSolidBrush(COLORREF(fundo));
+    FillRect(dc, &rc, pf);
+    let _ = DeleteObject(pf);
+    let n = GetWindowTextLengthW(h).max(0) as usize;
+    let mut buf = vec![0u16; n + 1];
+    let n = GetWindowTextW(h, &mut buf) as usize;
+    let txt = &buf[..n];
+    let old = SelectObject(dc, s().edit_font);
+    let pos = |i: usize| -> (i32, i32) {
+        let v = SendMessageW(h, EM_POSFROMCHAR, WPARAM(i), LPARAM(0)).0 as u32;
+        ((v & 0xFFFF) as i16 as i32, (v >> 16) as i16 as i32)
+    };
+    let fim_x = |i: usize| -> i32 {
+        if i < n {
+            pos(i).0
+        } else if n > 0 {
+            let mut sz = SIZE::default();
+            let _ = GetTextExtentPoint32W(dc, &txt[n - 1..n], &mut sz);
+            pos(n - 1).0 + sz.cx
+        } else {
+            rc.right / 2
+        }
+    };
+    let (mut a, mut b) = (0u32, 0u32);
+    SendMessageW(h, EM_GETSEL, WPARAM(&mut a as *mut u32 as usize), LPARAM(&mut b as *mut u32 as isize));
+    let (a, b) = (a.min(b) as usize, a.max(b) as usize);
+    if b > a && GetFocus() == h {
+        let ps_ = CreateSolidBrush(COLORREF(sel));
+        FillRect(dc, &RECT { left: fim_x(a), top: 1, right: fim_x(b), bottom: rc.bottom - 1 }, ps_);
+        let _ = DeleteObject(ps_);
+    }
+    if n > 0 {
+        let (x0, y0) = pos(0);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(texto));
+        let _ = TextOutW(dc, x0, y0, txt);
+    }
+    let pb = CreateSolidBrush(COLORREF(borda));
+    FrameRect(dc, &rc, pb);
+    let _ = DeleteObject(pb);
+    SelectObject(dc, old);
+    let _ = EndPaint(h, &ps);
 }
 /// (centro x, topo, largura máxima) do campo de renomear, em px do pai
 static CAMPO: Mutex<(i32, i32, i32)> = Mutex::new((0, 0, 0));
@@ -3369,8 +3459,10 @@ fn ajusta_campo() {
         let _ = GetTextExtentPoint32W(dc, &txt, &mut sz);
         SelectObject(dc, old);
         ReleaseDC(st.edit, dc);
-        let ww = (sz.cx + (14.0 * k) as i32).clamp((36.0 * k) as i32, maxw.max((36.0 * k) as i32));
-        let hh = (sz.cy + (3.0 * k) as i32).max((16.0 * k) as i32);
+        let seq = sel_sequoia();
+        // Sequoia (medido no macOS 15): o campo só 2 pt além do texto de cada lado e 15 de altura, sem cantos arredondados
+        let ww = if seq { (sz.cx + (5.0 * k) as i32).clamp((20.0 * k) as i32, maxw.max((20.0 * k) as i32)) } else { (sz.cx + (14.0 * k) as i32).clamp((36.0 * k) as i32, maxw.max((36.0 * k) as i32)) };
+        let hh = if seq { (sz.cy).max((15.0 * k) as i32) } else { (sz.cy + (3.0 * k) as i32).max((16.0 * k) as i32) };
         // onde o campo estava (no pai): encolhendo, a área que ele deixa precisa ser redesenhada, senão sobravam pontos
         let mut antes = RECT::default();
         let _ = GetWindowRect(st.edit, &mut antes);
@@ -3380,7 +3472,25 @@ fn ajusta_campo() {
         let antes = RECT { left: pts[0].x - 2, top: pts[0].y - 2, right: pts[1].x + 2, bottom: pts[1].y + 2 };
         let _ = SetWindowPos(st.edit, None, cx - ww / 2, top, ww, hh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
         let rad = (5.0 * k).round() as i32;
-        let _ = SetWindowRgn(st.edit, CreateRoundRectRgn(0, 0, ww + 1, hh + 1, rad, rad), true);
+        if seq {
+            // o campo justo ao texto: sem as margens do EDIT, e a rolagem interna volta ao começo (crescendo depois do
+            // caractere digitado, o EDIT ficava rolado e o texto e o cursor pulavam para um lado)
+            SendMessageW(st.edit, EM_SETMARGINS, WPARAM(3), LPARAM(0));
+        }
+        // só quando o tamanho muda (Shift+setas não podem perder o lado da seleção)
+        if seq && (antes.right - antes.left - 4 != ww || antes.bottom - antes.top - 4 != hh) {
+            let (mut a, mut b) = (0u32, 0u32);
+            SendMessageW(st.edit, EM_GETSEL, WPARAM(&mut a as *mut u32 as usize), LPARAM(&mut b as *mut u32 as isize));
+            SendMessageW(st.edit, EM_SETSEL, WPARAM(0), LPARAM(0));
+            SendMessageW(st.edit, EM_SCROLLCARET, WPARAM(0), LPARAM(0));
+            SendMessageW(st.edit, EM_SETSEL, WPARAM(a as usize), LPARAM(b as isize));
+        }
+        if seq {
+            let _ = SetWindowRgn(st.edit, None, true);
+        } else {
+            let _ = SetWindowRgn(st.edit, CreateRoundRectRgn(0, 0, ww + 1, hh + 1, rad, rad), true);
+        }
+        let antes = if seq { RECT { left: antes.left - (5.0 * k) as i32, top: antes.top - (5.0 * k) as i32, right: antes.right + (5.0 * k) as i32, bottom: antes.bottom + (5.0 * k) as i32 } } else { antes };
         let _ = InvalidateRect(pai, Some(&antes), false);
         let _ = RedrawWindow(st.edit, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
     }
@@ -3418,7 +3528,8 @@ fn begin_edit_at(idx: i32) {
         st.edit_idx = idx;
         SendMessageW(st.edit, WM_SETFONT, WPARAM(st.edit_font.0 as usize), LPARAM(1));
         // do tamanho do nome (ajusta_campo), não da célula inteira; no máximo a largura da célula com folga
-        *CAMPO.lock().unwrap() = (x + ww / 2, lb.top as i32 - (1.0 * k) as i32, ww + (24.0 * k) as i32);
+        let topo = if sel_sequoia() { lb.top + 2.0 * k } else { lb.top - k };
+        *CAMPO.lock().unwrap() = (x + ww / 2, topo as i32, ww + (24.0 * k) as i32);
         let _ = hh;
         ajusta_campo();
         st.edit_old = SetWindowLongPtrW(st.edit, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
