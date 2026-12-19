@@ -1438,6 +1438,14 @@ pub fn accent() -> Cor {
     let c = ACCENTS.iter().find(|(n, _)| *n == d).map(|x| x.1).unwrap_or(0x007AFF);
     col(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0)
 }
+/// o destaque dos módulos da Central de Controle e dos menus de som/bateria: no Sequoia, com o grafite, o macOS 15 mantém
+/// o azul (007AFF/0A84FF medidos), em vez do cinza dos menus
+pub fn destaque_painel(padrao: Cor) -> Cor {
+    if comum::tema::sequoia() && !comum::tema::system1() && shell::setting("destaque", "azul") == "grafite" {
+        return padrao;
+    }
+    destaque_ou(padrao)
+}
 /// a cor de destaque escolhida nos Ajustes; com o azul (ou multicor) fica o azul próprio de cada lugar
 pub fn destaque_ou(padrao: Cor) -> Cor {
     let d = shell::setting("destaque", "azul");

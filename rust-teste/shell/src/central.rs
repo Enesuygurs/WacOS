@@ -2092,7 +2092,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         dc.DrawRoundedRectangle(&comum::rr(rf(1.5, 1.5, PW - 1.5, ph - 1.5), r_ - 1.0, r_ - 1.0), &br, 1.0, None);
     }
     cs.hits.clear();
-    let blue = ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0));
+    let blue = ui::destaque_painel(col(0.04, 0.52, 1.0, 1.0));
     let hit = |id: HitId, r: RectF| c().hits.push(Hit { id, r, arg: -1 });
     // conectividade
     let conn = rf(M, M, M + COL, M + CONN_H);
@@ -2943,7 +2943,7 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         col(tom, tom, tom, 0.72)
     };
     let tint = tahoe_tint();
-    let blue = ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0));
+    let blue = ui::destaque_painel(col(0.04, 0.52, 1.0, 1.0));
     let real = backdrop::real();
     let grow = press_grow();
     let em_foto = cs.foto.is_some();
@@ -3597,7 +3597,7 @@ fn gal_paint() {
                 text(&dc, &br, &tr(ct.name), rf(cx - cw / 2.0 + 2.0, cy + 30.0, cx + cw / 2.0 - 2.0, cy + 62.0), &tf_label, tx2);
                 if inn {
                     let m = pt(shape.right - 4.0, shape.top + 4.0);
-                    br.SetColor(&ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)));
+                    br.SetColor(&ui::destaque_painel(col(0.04, 0.52, 1.0, 1.0)));
                     dc.FillEllipse(&ell(m, 8.0, 8.0), &br);
                     br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
                     draw_polyline(&dc, &br, &[pt(m.x - 3.5, m.y), pt(m.x - 1.0, m.y + 2.5), pt(m.x + 3.5, m.y - 2.5)], 1.6, false, None);
@@ -3612,7 +3612,7 @@ fn gal_paint() {
         dc.FillRectangle(&rf(SW_ + 8.0, GH - FOOT, GW - 8.0, GH - FOOT + 1.0), &br);
         text(&dc, &br, &tr("Clique ou arraste um controle para a Central de Controle."), rf(SW_ + 22.0, GH - FOOT, GW - 90.0, GH - 4.0), &tf_foot, tx2);
         let ok = rf(GW - 78.0, GH - FOOT + 10.0, GW - 18.0, GH - 12.0);
-        br.SetColor(&ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)));
+        br.SetColor(&ui::destaque_painel(col(0.04, 0.52, 1.0, 1.0)));
         dc.FillRoundedRectangle(&comum::rr(ok, 13.0, 13.0), &br);
         text(&dc, &br, &tr("OK"), ok, &tf_btn, col(1.0, 1.0, 1.0, 1.0));
         g.hits.push((2, 0, ok));

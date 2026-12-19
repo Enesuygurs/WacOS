@@ -799,7 +799,7 @@ pub(crate) fn glass_hide(g: &Glass) {
 const BLUE: Cor = Cor { r: 0.04, g: 0.52, b: 1.0, a: 1.0 };
 /// o azul dos controles, ou a cor de destaque escolhida nos Ajustes (como os controles do Mac)
 fn azul() -> Cor {
-    ui::destaque_ou(BLUE)
+    ui::destaque_painel(BLUE)
 }
 pub(crate) struct Pal {
     pub(crate) tint: Cor,

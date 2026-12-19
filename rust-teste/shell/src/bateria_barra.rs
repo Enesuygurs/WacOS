@@ -283,7 +283,7 @@ unsafe fn paint_seq(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, mw: f32,
     st.ajustes = rf(5.0, l.ajustes - 15.5, mw - 5.0, l.ajustes + 6.5);
     let mut c = p.text;
     if st.hover {
-        br.SetColor(&ui::destaque_ou(col(0.04, 0.40, 0.95, 1.0)));
+        br.SetColor(&ui::destaque_painel(col(0.04, 0.40, 0.95, 1.0)));
         dc.FillRoundedRectangle(&rr(st.ajustes, 4.0, 4.0), br);
         c = col(1.0, 1.0, 1.0, 1.0);
     }
