@@ -111,6 +111,11 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
     }
     // --mesa: os ícones da Área de Trabalho (lê a pasta e o mesa.txt, nunca grava)
     if args.iter().any(|a| a == "--mesa") {
+        // --mesa-sel=<nome>[:inativa]: esse ícone selecionado (com a mesa na frente ou, com ":inativa", atrás de outra janela)
+        if let Some(v) = val(args, "--mesa-sel=") {
+            let (nome, inativa) = v.strip_suffix(":inativa").map(|n| (n, true)).unwrap_or((v, false));
+            crate::mesa::foto_sel(nome, !inativa);
+        }
         crate::mesa::foto((w * sc).round() as i32, (h * sc).round() as i32, sc);
     }
     // os widgets da mesa (casas e tamanhos do ajustes.txt, tempo do tempo.json; só leitura): --painel=widgets[:todos]

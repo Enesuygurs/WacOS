@@ -2320,6 +2320,35 @@ fn ensure_format() {
         }
     }
 }
+/// Sequoia: a seleção dos ícones como no Finder do macOS 15 (os outros temas ficam como estavam)
+fn sel_sequoia() -> bool {
+    comum::tema::sequoia() && !liquid::on() && !liquid::leopard() && !liquid::system1()
+}
+/// a mesa está na frente? atrás de outra janela, o nome selecionado fica cinza (como no Mac)
+fn mesa_ativa() -> bool {
+    if let Some((_, ativa)) = &*FOTO_SEL.get() {
+        return *ativa;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    !fg.0.is_null() && s().mons.iter().any(|m| m.h == fg)
+}
+/// o fundo do nome selecionado com a mesa na frente, por cor de destaque (medido no Finder do macOS 15: claro, escuro)
+fn fundo_nome_sel(dark: bool) -> Cor {
+    const T: [(&str, u32, u32); 8] = [
+        ("azul", 0x0064E1, 0x0059D1),
+        ("roxo", 0x7D2A7E, 0x803482),
+        ("rosa", 0xD93B86, 0xC93379),
+        ("vermelho", 0xC4262B, 0xD13539),
+        ("laranja", 0xD96B0A, 0xC96003),
+        ("amarelo", 0xE1AC15, 0xD19E00),
+        ("verde", 0x4DA033, 0x43932A),
+        ("grafite", 0x808080, 0x696969),
+    ];
+    let d = shell::setting("destaque", "azul");
+    let v = T.iter().find(|t| t.0 == d).unwrap_or(&T[0]);
+    let c = if dark { v.2 } else { v.1 };
+    col(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0)
+}
 unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
     ensure_format();
     let st = s();
@@ -2342,7 +2371,15 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
         }
         let hi = st.items[i].sel || i as i32 == st.drop_hi;
         let ib = icon_box(&st.items[i]);
-        if hi {
+        if hi && sel_sequoia() {
+            // Sequoia (medido no macOS 15): o quadro 4 pt fora do ícone, cantos de 4, fundo preto a 30 % e borda branca
+            // de 2 pt a 28 %; igual com a mesa na frente ou atrás
+            let r = comum::rr(rf(ib.left - 3.0 * k, ib.top - 3.0 * k, ib.right + 3.0 * k, ib.bottom + 3.0 * k), 3.0 * k, 3.0 * k);
+            br.SetColor(&col(0.0, 0.0, 0.0, 0.30));
+            rt.FillRoundedRectangle(&r, &br);
+            br.SetColor(&col(1.0, 1.0, 1.0, 0.28));
+            rt.DrawRoundedRectangle(&r, &br, 2.0 * k, None);
+        } else if hi {
             let r = comum::rr(rf(ib.left - 4.0 * k, ib.top - 4.0 * k, ib.right + 4.0 * k, ib.bottom + 4.0 * k), 6.0 * k, 6.0 * k);
             br.SetColor(&col(0.0, 0.0, 0.0, 0.28));
             rt.FillRoundedRectangle(&r, &br);
@@ -2422,7 +2459,20 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
             rt.SetTextAntialiasMode(aa);
             continue;
         }
-        if it.sel {
+        let seq_sel = it.sel && sel_sequoia();
+        // Sequoia: o nome fica sempre 2 pt mais baixo, para o fundo da seleção caber em volta sem mover o texto ao clicar
+        let dy = if sel_sequoia() { 2.0 * k } else { 0.0 };
+        let ativa = !seq_sel || mesa_ativa();
+        if seq_sel {
+            // Sequoia: o fundo do nome na cor medida para o destaque (na frente) ou cinza D0 (atrás), 5 pt além do texto dos
+            // lados, 17 de altura numa linha (2 de folga até o quadro do ícone)
+            let mut tm = DWRITE_TEXT_METRICS::default();
+            let _ = lay.GetMetrics(&mut tm);
+            let h = tm.height.min(lb.bottom - lb.top);
+            br.SetColor(&if ativa { fundo_nome_sel(ui::dark()) } else { col(0.816, 0.816, 0.816, 1.0) });
+            let fim = (lb.top + k + (17.0 * k).max(h + 2.0 * k)).min(lb.bottom + 2.0 * k);
+            rt.FillRoundedRectangle(&comum::rr(rf(lb.left + tm.left - 5.0 * k, lb.top + k, lb.left + tm.left + tm.width + 5.0 * k, fim), 4.0 * k, 4.0 * k), &br);
+        } else if it.sel {
             let mut tm = DWRITE_TEXT_METRICS::default();
             let _ = lay.GetMetrics(&mut tm);
             let h = tm.height.min(lb.bottom - lb.top);
@@ -2431,16 +2481,18 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
         } else if !claro {
             // sombra do nome, como no Mac
             br.SetColor(&col(0.0, 0.0, 0.0, 0.30 * la));
-            rt.DrawTextLayout(pt(lb.left, lb.top + 1.5 * k), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            rt.DrawTextLayout(pt(lb.left, lb.top + dy + 1.5 * k), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             br.SetColor(&col(0.0, 0.0, 0.0, 0.55 * la));
-            rt.DrawTextLayout(pt(lb.left, lb.top + k), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            rt.DrawTextLayout(pt(lb.left, lb.top + dy + k), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-        if claro {
+        if !ativa {
+            br.SetColor(&col(0.40, 0.40, 0.40, la)); // selecionado com a mesa atrás: 666666 sobre o cinza
+        } else if claro {
             br.SetColor(&col(0.08, 0.08, 0.09, la)); // papel de parede claro: nome escuro (issue #161)
         } else {
             br.SetColor(&col(1.0, 1.0, 1.0, la));
         }
-        rt.DrawTextLayout(pt(lb.left, lb.top), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        rt.DrawTextLayout(pt(lb.left, lb.top + dy), &lay, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     if st.band {
         let r = rf(st.band_a.x.min(st.band_b.x) as f32, st.band_a.y.min(st.band_b.y) as f32, st.band_a.x.max(st.band_b.x) as f32, st.band_a.y.max(st.band_b.y) as f32);
@@ -3886,6 +3938,9 @@ pub fn focus_wallpaper_desktop() -> HWND {
 /// a mesa não fecha com o Win (ver win_painel)
 fn sem_fechar() {}
 unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_ACTIVATE && sel_sequoia() {
+        redraw(); // o nome selecionado troca entre a cor de destaque e o cinza
+    }
     if matches!(m, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
         // o menu do shell (enviado para, novo...) precisa das mensagens do dono
         if let Some(r) = ctxmenu::forward_owner_msg(m, wp, l) {
@@ -5852,6 +5907,11 @@ pub fn vigia_partida(args: &[String]) -> bool {
     true
 }
 /// modo foto: os ícones da Área de Trabalho do usuário por cima do papel de parede (lê a pasta e o mesa.txt, nunca grava)
+/// modo foto: o ícone com esse nome sai selecionado; `ativa`: a mesa na frente (o realce na cor de destaque)
+static FOTO_SEL: Global<Option<(String, bool)>> = Global::new(None);
+pub fn foto_sel(nome: &str, ativa: bool) {
+    *FOTO_SEL.get() = Some((nome.to_string(), ativa));
+}
 pub fn foto(tela_w: i32, tela_h: i32, escala: f32) {
     let st = s();
     st.foto = Some((tela_w, tela_h, escala));
@@ -5861,6 +5921,11 @@ pub fn foto(tela_w: i32, tela_h: i32, escala: f32) {
     st.mons = vec![Mon { r: RECT { left: 0, top: 0, right: tela_w, bottom: tela_h }, primary: true, ..Default::default() }];
     load_positions();
     reload();
+    if let Some((nome, _)) = (*FOTO_SEL.get()).clone() {
+        for it in st.items.iter_mut() {
+            it.sel = it.name == nome;
+        }
+    }
     // o desenho em px (a escala já está nas medidas)
     st.fs.foto_pos = (0.0, 0.0);
     let Some(dc) = ui::gpu_begin(&mut st.fs, tela_w, tela_h, escala) else { return };
