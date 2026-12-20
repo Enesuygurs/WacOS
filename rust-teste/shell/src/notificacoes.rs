@@ -292,7 +292,10 @@ fn parse(n: &UserNotification) -> Note {
         let b = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
         let mut i = 0;
         for e in b.GetTextElements()? {
+            // alguns apps mandam o texto com linhas em branco ou espaços nas pontas (o cartão ficava com um vão
+            // entre o título e o texto): junta só as linhas com conteúdo
             let t = e.Text()?.to_string();
+            let t = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
             if t.is_empty() {
                 continue;
             }
