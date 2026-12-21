@@ -198,7 +198,9 @@ pub fn recarregar() {
     let sem: Vec<String> = s.get("vidro_animacoes_sem").map(|v| v.split(['|', ',']).map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     let este_sem = sem.iter().any(|x| x == exe_atual());
     *SEM.lock().unwrap_or_else(|x| x.into_inner()) = sem;
-    if um("vidro_animacoes", "1") && !este_sem {
+    // só com o Liquid Glass: nos Ajustes o controle fica apagado sem ele, mas o valor padrão (1) continuava valendo e
+    // o Sequoia (e os outros temas sem o Liquid Glass) ganhava as molas sem poder desligar
+    if um("vidro_animacoes", "1") && um("liquid_glass", "0") && !este_sem {
         f |= F_LIGADO;
     }
     // System 1 guarda o jeito do Mac de 1984: o que lá era instantâneo continua instantâneo (sem molas)
