@@ -94,6 +94,7 @@ pub const IMPRESSOES: &[(&str, f32, u64, u64)] = &[
     ("photo.on.rectangle.angled", 1.214, 0xb96cf19601e85e69, 0x8080c85535c15060),
     ("pin", 0.666, 0x26b918cda1f66369, 0x1010d084e828684c),
     ("pin.fill", 0.666, 0x259c1ee1e1965b99, 0x1010d0c0f0307060),
+    ("play.circle", 1.000, 0x9c763459dac88733, 0xe8861b71711b86e8),
     ("play.fill", 0.889, 0xb5581bac3d563e03, 0x0e3c70c0c0703c0e),
     ("plus.magnifyingglass", 0.990, 0x3c53b1f683905b2b, 0x0098c6dbd9db4670),
     ("printer.fill", 1.046, 0x435743fcfce00743, 0xe0cc4d410640c0e0),

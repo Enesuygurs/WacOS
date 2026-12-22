@@ -1818,3 +1818,4 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Wendet einen monochromen Graustufenfilter auf die Originalsymbole in der Menüleiste an. Der Stil „Minimal“ nutzt integrierte Symbole im macOS-Stil, nur für unterstützte Apps." },
 { L"Armazenamento na Nuvem", L"Cloud-Speicher" },
 { L"Locais Remotos", L"Netzwerkorte" },
+{ L"Mostrar Quando Ativo", L"Bei Aktivität anzeigen" },

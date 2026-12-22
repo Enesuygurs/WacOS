@@ -1818,3 +1818,4 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Applique un filtre monochrome aux icônes originales de la barre des menus. Le style Minimal utilise des icônes intégrées façon macOS, uniquement pour les apps prises en charge." },
 { L"Armazenamento na Nuvem", L"Stockage en ligne" },
 { L"Locais Remotos", L"Emplacements distants" },
+{ L"Mostrar Quando Ativo", L"Afficher si actif" },

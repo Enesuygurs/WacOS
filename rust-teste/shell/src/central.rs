@@ -110,6 +110,8 @@ enum HitId {
     Sound,
     Volume,
     Output,
+    /// o módulo Tocando Agora fora dos botões (só para arrastar até a barra de menus)
+    Media,
     Play,
     Next,
     /// PR #186 (issue #184): o botão Anterior do Tocando Agora só era desenhado
@@ -1624,6 +1626,12 @@ fn media_command(cmd: i32) {
         shell::na_interface(Box::new(read_media));
     });
 }
+/// a tecla de mídia próxima (ou anterior)
+pub(crate) fn tecla_pular(proxima: bool) {
+    let vk = if proxima { VK_MEDIA_NEXT_TRACK.0 } else { VK_MEDIA_PREV_TRACK.0 };
+    key(vk, false);
+    key(vk, true);
+}
 fn key(vk: u16, up: bool) {
     let i = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwExtraInfo: shell::KEY_MARK, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } };
     unsafe {
@@ -2302,6 +2310,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     let cy = (med.top + med.bottom) / 2.0;
     sym(dc, &br, if st.playing { "pause.fill" } else { "play.fill" }, 0xE768, rf(med.right - 58.0, cy - 8.0, med.right - 44.0, cy + 8.0), ctl);
     sym(dc, &br, "forward.fill", 0xE893, rf(med.right - 32.0, cy - 7.0, med.right - 12.0, cy + 7.0), ctl);
+    hit(HitId::Media, med);
     hit(HitId::Play, rf(med.right - 64.0, med.top, med.right - 38.0, med.bottom));
     hit(HitId::Next, rf(med.right - 38.0, med.top, med.right, med.bottom));
     // Editar controles e Captura de Tela
@@ -4947,7 +4956,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 cs.liq.desceu = true;
                 ui::frame_clock(h, WM_CC_FRAME, true);
             }
-            // Wi-Fi, Bluetooth, Som e Foco podem ser arrastados para a barra de menus, como no Mac: o clique deles espera o
+            // Wi-Fi, Bluetooth, Som, Foco e Tocando Agora podem ser arrastados para a barra de menus, como no Mac: o clique deles espera o
             // botão subir (sem ter arrastado) para não ligar ou desligar nada só por pegar o módulo
             let p = lp_pt(h, l);
             if !cs.editing && cs.detail.is_none() {
@@ -5476,6 +5485,7 @@ fn item_da_barra(id: HitId) -> Option<(&'static str, &'static str, u16)> {
         HitId::BtBtn | HitId::Bt => Some(("barra_bluetooth", "proprio.bluetooth", 0xE702)),
         HitId::Sound => Some(("barra_som", "speaker.wave.3.fill", 0xE767)),
         HitId::Focus | HitId::FocusText => Some(("barra_foco", "moon.fill", 0xE708)),
+        HitId::Media => Some((crate::tocando_barra::AJUSTE, crate::tocando_barra::SIMBOLO, 0xE768)),
         _ => None,
     }
 }
@@ -5607,6 +5617,9 @@ fn fantasma_arrasta(a: &Arrasto, c_: POINT) {
     *FANTASMA_MODO.get() = 1;
     let st = snapshot();
     let escuro = ui::dark();
+    if a.chave == crate::tocando_barra::AJUSTE {
+        return fantasma_midia(&st, wpt, hpt, pos, escuro);
+    }
     let (titulo, sub, ligado) = match a.chave {
         "barra_wifi" => ("Wi‑Fi".to_string(), if st.radio[0] == 1 { if st.ssid.is_empty() { tr("Ligado") } else { st.ssid.clone() } } else { tr("Desligado") }, st.radio[0] == 1),
         "barra_bluetooth" => ("Bluetooth".to_string(), if st.radio[1] == 1 { tr("Ligado") } else { tr("Desligado") }, st.radio[1] == 1),
@@ -5639,6 +5652,41 @@ fn fantasma_arrasta(a: &Arrasto, c_: POINT) {
                 b.SetColor(&col(1.0, 1.0, 1.0, 0.6));
                 ui::text(rt, &sub, &tf2, rf(tx, hpt / 2.0, wpt - 4.0, hpt / 2.0 + 14.0), &b.cast().unwrap());
             }
+        });
+    }
+}
+/// a cópia do módulo Tocando Agora: a capa, o título e o artista nos lugares do módulo
+fn fantasma_midia(st: &State, wpt: f32, hpt: f32, pos: POINT, escuro: bool) {
+    unsafe {
+        fantasma_pinta(wpt, hpt, pos, &|rt| {
+            let Ok(b) = rt.CreateSolidColorBrush(&if escuro { col(0.20, 0.20, 0.21, 0.55) } else { col(0.30, 0.30, 0.32, 0.45) }, None) else { return };
+            rt.FillRoundedRectangle(&comum::rr(rf(0.0, 0.0, wpt, hpt), 10.0, 10.0), &b);
+            let lado = hpt - 22.0;
+            let caixa = rf(11.0, 11.0, 11.0 + lado, 11.0 + lado);
+            let capa = if st.has_media && !st.art.is_empty() { ui::bitmap(rt, st.art_w, st.art_h, &st.art) } else { None };
+            if let Some(bmp) = capa {
+                let t = bmp.GetSize();
+                let k = lado / t.width.max(t.height).max(1.0);
+                let (cx, cy) = (11.0 + lado / 2.0, 11.0 + lado / 2.0);
+                rt.DrawBitmap(&bmp, Some(&rf(cx - t.width * k / 2.0, cy - t.height * k / 2.0, cx + t.width * k / 2.0, cy + t.height * k / 2.0)), 0.9, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            } else {
+                b.SetColor(&col(1.0, 1.0, 1.0, 0.22));
+                rt.FillRoundedRectangle(&comum::rr(caixa, 2.0, 2.0), &b);
+                b.SetColor(&col(1.0, 1.0, 1.0, 0.9));
+                fantasma_simbolo(rt, "music.note", 0xEC4F, rf(caixa.left + 12.0, caixa.top + 12.0, caixa.right - 12.0, caixa.bottom - 12.0), &b);
+            }
+            let com = st.has_media && !st.title.is_empty();
+            let titulo = if com { st.title.clone() } else { tr("Música") };
+            let (x0, x1, m) = (caixa.right + 8.0, wpt - 10.0, hpt / 2.0);
+            rt.PushAxisAlignedClip(&rf(x0, 0.0, x1, hpt), D2D1_ANTIALIAS_MODE_ALIASED);
+            b.SetColor(&col(1.0, 1.0, 1.0, 0.85));
+            let com_artista = com && !st.artist.is_empty();
+            ui::text(rt, &titulo, &ui::fmt(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD), if com_artista { rf(x0, m - 17.0, 2000.0, m + 1.0) } else { rf(x0, 0.0, 2000.0, hpt) }, &b.cast().unwrap());
+            if com_artista {
+                b.SetColor(&col(1.0, 1.0, 1.0, 0.6));
+                ui::text(rt, &st.artist, &ui::fmt(11.0, DWRITE_FONT_WEIGHT_NORMAL), rf(x0, m + 1.0, 2000.0, m + 16.0), &b.cast().unwrap());
+            }
+            rt.PopAxisAlignedClip();
         });
     }
 }

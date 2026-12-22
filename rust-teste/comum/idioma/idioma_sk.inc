@@ -3221,3 +3221,4 @@
 { L"Onde usar", L"Kde použiť" },
 { L"Como no macOS", L"Ako v macOS" },
 { L"Em tudo", L"Všade" },
+{ L"Mostrar Quando Ativo", L"Zobraziť, keď je aktívne" },

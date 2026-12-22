@@ -2057,3 +2057,4 @@
 { L"Todos os monitores", L"所有显示器" },
 { L"Armazenamento na Nuvem", L"云存储" },
 { L"Locais Remotos", L"远程位置" },
+{ L"Mostrar Quando Ativo", L"活跃时显示" },

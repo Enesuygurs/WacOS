@@ -453,17 +453,17 @@ fn show_hide(label: &str, key: &'static str, def: &'static str, icon: u16, color
     r.icon_color = color;
     r
 }
-/// o Foco na barra, como no Mac: sempre, só quando ativo ou nunca
-fn foco_na_barra() -> Row {
+/// o Foco e o Tocando Agora na barra, como no Mac: sempre, só quando ativo ou nunca
+fn sempre_ativo_nunca(nome: &str, chave: &'static str, padrao: &'static str, icone: u16, cor: u32) -> Row {
     const V: [&str; 3] = ["1", "ativo", "0"];
     let mut r = popup(
-        "Foco",
+        nome,
         &["Mostrar na Barra de Menus", "Mostrar Quando Ativo", "Não Mostrar na Barra de Menus"],
-        || V.iter().position(|v| *v == setting("barra_foco", "1")).unwrap_or(0) as i32,
-        |i| set_setting("barra_foco", V[(i as usize).min(2)]),
+        move || V.iter().position(|v| *v == setting(chave, padrao)).unwrap_or(0) as i32,
+        move |i| set_setting(chave, V[(i as usize).min(2)]),
     );
-    r.icon = 0xE708;
-    r.icon_color = C_PURPLE;
+    r.icon = icone;
+    r.icon_color = cor;
     r
 }
 fn with_icon(mut r: Row, icon: u16, color: u32) -> Row {
@@ -494,7 +494,8 @@ pub fn central_controle() -> Page {
         show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
         show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
         show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
-        foco_na_barra(),
+        sempre_ativo_nunca("Foco", "barra_foco", "1", 0xE708, C_PURPLE),
+        sempre_ativo_nunca("Tocando Agora", "barra_tocando", "0", 0xE768, C_PINK),
         // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
         show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
         show_hide("Teclado de toque do Windows", "barra_teclado_toque", "0", 0xE765, C_GRAY),

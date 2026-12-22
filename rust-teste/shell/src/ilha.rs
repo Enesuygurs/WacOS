@@ -310,6 +310,8 @@ struct Media {
     /// o modo de repetir do GSMTC (MediaPlaybackAutoRepeatMode: 0 nenhum, 1 a faixa, 2 a lista) e se o app deixa trocar
     repeat: i32,
     can_repeat: bool,
+    can_prev: bool,
+    can_next: bool,
     title: String,
     artist: String,
     album: String,
@@ -1572,7 +1574,7 @@ fn capa_da_internet(titulo: &str, artista: &str) -> Option<(u32, u32, Vec<u8>)> 
 }
 /// GitHub #197: espera um pedido WinRT da mídia no máximo `ms`. O .get() esperava para sempre por um app que não
 /// responde (a thread da mídia parava e a ilha ficava presa no estado antigo); passado o prazo, o pedido é cancelado
-fn espera<T: RuntimeType + 'static>(op: Result<comum::windows::Foundation::IAsyncOperation<T>>, ms: u64) -> Result<T> {
+pub(crate) fn espera<T: RuntimeType + 'static>(op: Result<comum::windows::Foundation::IAsyncOperation<T>>, ms: u64) -> Result<T> {
     use comum::windows::Foundation::AsyncStatus;
     let op = op?;
     let t0 = unsafe { GetTickCount64() };
@@ -1590,14 +1592,16 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
     for (c, v) in cmds {
         let r = match c {
             1 => espera(ses.TryTogglePlayPauseAsync(), 1500),
-            2 => espera(ses.TrySkipNextAsync(), 1500),
-            3 => espera(ses.TrySkipPreviousAsync(), 1500),
+            2 | 12 => espera(ses.TrySkipNextAsync(), 1500),
+            3 | 13 => espera(ses.TrySkipPreviousAsync(), 1500),
             4 => espera(ses.TryChangeShuffleActiveAsync(v != 0.0), 1500),
             6 => espera(ses.TryChangeAutoRepeatModeAsync(comum::windows::Media::MediaPlaybackAutoRepeatMode(v as i32)), 1500),
             _ => espera(ses.TryChangePlaybackPositionAsync(((v + start_now) * 1e7) as i64), 1500),
         };
-        if let Err(e) = r {
+        if let Err(e) = &r {
             log!("ilha: o app de mídia não atendeu o comando {c} ({})", e.message());
+        } else if c >= 12 && matches!(r, Ok(false)) {
+            central::tecla_pular(c == 12); // os navegadores recusam o pedido, mas atendem a tecla de mídia (PR #186)
         }
     }
     use GlobalSystemMediaTransportControlsSessionPlaybackStatus as PS;
@@ -1611,6 +1615,8 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
     if let Ok(c) = pi.Controls() {
         out.can_shuffle = c.IsShuffleEnabled().unwrap_or(false);
         out.can_repeat = c.IsRepeatEnabled().unwrap_or(false);
+        out.can_prev = c.IsPreviousEnabled().unwrap_or(false);
+        out.can_next = c.IsNextEnabled().unwrap_or(false);
     }
     if let Ok(rp) = pi.AutoRepeatMode() {
         out.repeat = rp.Value().map(|m| m.0).unwrap_or(0);
@@ -1940,6 +1946,7 @@ fn media_thread() {
             MEDIA_NA_FILA.store(false, Ordering::Release);
         }
         crate::widgets::musica_mudou();
+        crate::tocando_barra::mudou();
         // e no máximo ~20 leituras por segundo: os eventos que chegarem neste meio tempo viram uma leitura só
         let gasto = unsafe { GetTickCount64() } - lido_at;
         if gasto < 50 {
@@ -1996,7 +2003,40 @@ pub fn media_start() {
         media_thread();
     });
 }
-/// 1 tocar/pausar, 2 próxima, 3 anterior, 4 aleatório, outro: ir para o segundo `v`
+/// o que está tocando, com o tempo, para o item da barra de menus
+#[derive(Default)]
+pub struct Faixa {
+    pub has: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub aumid: String,
+    /// a posição (s) no instante `at` (anim::now) e a duração (0 = o app não conta)
+    pub pos: f64,
+    pub at: f64,
+    pub len: f64,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub art: Vec<u8>,
+    pub aw: u32,
+    pub ah: u32,
+    pub art_gen: u32,
+}
+/// copia a faixa de agora para `f`; a capa, só quando é outra
+pub fn faixa(f: &mut Faixa) {
+    with_m(|m| {
+        let d = &m.md;
+        if f.art_gen != d.art_gen {
+            (f.art, f.aw, f.ah, f.art_gen) = (d.art.clone(), d.aw, d.ah, d.art_gen);
+        }
+        (f.has, f.playing, f.can_prev, f.can_next) = (d.has, d.playing, d.can_prev, d.can_next);
+        (f.title, f.artist, f.album, f.aumid) = (d.title.clone(), d.artist.clone(), d.album.clone(), d.aumid.clone());
+        (f.pos, f.at, f.len) = (d.pos, d.at, d.len);
+    })
+}
+/// 1 tocar/pausar, 2 próxima, 3 anterior, 4 aleatório, 12 e 13 próxima e anterior com a tecla de mídia para o app que
+/// recusar, outro: ir para o segundo `v`
 pub fn media_cmd(c: i32, v: f64) {
     with_m(|m| {
         m.cmds.push((c, v));

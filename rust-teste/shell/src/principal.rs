@@ -3521,6 +3521,9 @@ pub fn rodar(args: &[String]) -> i32 {
         if !crate::foco_barra::create(hi) {
             log!("foco_barra: janela não criada");
         }
+        if !crate::tocando_barra::create(hi) {
+            log!("tocando_barra: janela não criada");
+        }
         if !crate::wifi_barra::create(hi) {
             log!("wifi_barra: janela não criada");
         }

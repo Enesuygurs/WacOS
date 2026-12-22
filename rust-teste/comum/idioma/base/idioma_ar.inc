@@ -1826,3 +1826,4 @@
 { L" — buscando…", L" — جارٍ البحث…" },
 { L"Abrir “Downloads”", L"فتح “التنزيلات”" },
 { L"Você pode abrir esta janela pressionando Ctrl + Alt + Esc.", L"يمكنك فتح هذه النافذة بالضغط على Ctrl + Alt + Esc." },
+{ L"Mostrar Quando Ativo", L"إظهار عند النشاط" },

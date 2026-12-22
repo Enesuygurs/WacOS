@@ -11,6 +11,7 @@ mod alerta_bateria; // avisos de bateria nos níveis escolhidos (bateria_aviso1,
 mod bateria_barra; // o painel da Bateria na barra de menus
 mod clima_barra; // o painel do Tempo na barra de menus (barra_clima=1)
 mod foco_barra; // o menu do Foco na barra de menus (barra_foco)
+mod tocando_barra; // o Tocando Agora na barra de menus (barra_tocando)
 mod wifi_barra; // o painel de Wi-Fi na barra de menus (Kind::Net)
 mod win_painel; // a tecla Windows com um painel do Shell em foco
 mod verde;

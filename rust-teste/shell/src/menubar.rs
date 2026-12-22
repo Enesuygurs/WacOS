@@ -141,6 +141,7 @@ enum Kind {
     Clima,
     Ia,
     Foco,
+    Tocando,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -1981,6 +1982,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Clima && crate::clima_barra::is_open())
             || (k == Kind::Batt && crate::bateria_barra::is_open())
             || (k == Kind::Foco && crate::foco_barra::is_open())
+            || (k == Kind::Tocando && crate::tocando_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             // Sequoia: o fundo do nome do app e dos títulos de menu vai 16 além do texto (o item tem 11), como no Mac
@@ -2342,6 +2344,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         "barra_spotlight" => !leo && shell::setting("barra_spotlight", "1") == "1",
         "barra_siri" => siri::pronta() && shell::setting("barra_siri", "1") != "0",
         "barra_ia" => ia_visivel(),
+        "barra_tocando" => crate::tocando_barra::na_barra(),
         // como no Mac: sempre, só com o Foco ligado ("ativo") ou nunca
         "barra_foco" => match shell::setting("barra_foco", "1").as_str() {
             "1" => true,
@@ -2423,6 +2426,12 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 let bx = slot(larg_sym("magnifyingglass", LUPA_PT_SEQUOIA, 15.0), Kind::Spot, 0, &mut r);
                 if !sym("magnifyingglass", bx, if tema_seq() { LUPA_PT_SEQUOIA } else { 15.0 }) {
                     glyph(0xE721, bx);
+                }
+            }
+            "barra_tocando" => {
+                let bx = slot(larg_sym("play.circle", 14.0, 15.0), Kind::Tocando, 0, &mut r);
+                if !sym("play.circle", bx, 14.0) {
+                    glyph(0xE768, bx);
                 }
             }
             "barra_foco" => {
@@ -2960,8 +2969,8 @@ pub fn cor_texto() -> Cor {
 }
 /// os itens do sistema que mudam de lugar, da esquerda para a direita (o padrão é a ordem do Mac)
 /// (a Siri não entra no padrão: fica entre a Central e o relógio até ser movida)
-const ORDEM_PADRAO: [&str; 8] = ["barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_teclado_toque", "barra_spotlight"];
-const MOVEIS: [&str; 10] = ["barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_teclado_toque", "barra_spotlight", "barra_siri", "barra_ia"];
+const ORDEM_PADRAO: [&str; 9] = ["barra_tocando", "barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_teclado_toque", "barra_spotlight"];
+const MOVEIS: [&str; 11] = ["barra_tocando", "barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_teclado_toque", "barra_spotlight", "barra_siri", "barra_ia"];
 /// a largura (com as folgas) que o item de IA ocupou no último desenho: ela muda com o estilo e os números
 static IA_W: Global<f32> = Global::new(0.0);
 /// o item de IA aparece: ligado nos Ajustes e com o log de algum provedor
@@ -2986,9 +2995,9 @@ struct Vao {
     arrastado: Option<&'static str>,
     alvo: Option<usize>,
     w: f32,
-    larg: [f32; 10],
+    larg: [f32; 12],
 }
-static VAO: Global<Vao> = Global::new(Vao { arrastado: None, alvo: None, w: 0.0, larg: [0.0; 10] });
+static VAO: Global<Vao> = Global::new(Vao { arrastado: None, alvo: None, w: 0.0, larg: [0.0; 12] });
 static CENTROS: Global<Vec<(&'static str, f32)>> = Global::new(Vec::new());
 /// os quadros do vão vêm do relógio de quadros (no ritmo da tela), não de um timer de 16 ms que atrasava e dava trancos
 const WM_VAO_QUADRO: u32 = WM_APP + 47;
@@ -3024,6 +3033,7 @@ fn largura_item(chave: &str) -> f32 {
         "barra_siri" => larg_sym("apple.intelligence", 14.5, 16.0),
         "barra_ia" => return IA_W.get().max(9.0 + 2.0 * pad_item()),
         "barra_foco" => larg_sym("moon.fill", 14.0, 15.0),
+        "barra_tocando" => larg_sym("play.circle", 14.0, 15.0),
         "barra_teclado" => s().tf_badge.clone().map(|tfb| 15f32.max(ui::text_width(&tfb, &input_badge(st.hkl)) + 7.0)).unwrap_or(15.0),
         "barra_teclado_toque" => 18.0,
         _ => 9.0,
@@ -3050,7 +3060,7 @@ pub fn vao(chave: &'static str, c_: Option<POINT>) {
     if v.arrastado != Some(chave) {
         // começa: o item que já está na barra sai do lugar com o vão do tamanho dele, sem pulo
         v.arrastado = Some(chave);
-        v.larg = [0.0; 10];
+        v.larg = [0.0; 12];
         if let Some(i) = CENTROS.get().iter().position(|c| c.0 == chave) {
             v.larg[i] = largura_item(chave);
         }
@@ -3141,6 +3151,7 @@ fn item_tiravel(k: Kind) -> Option<(&'static str, &'static str, u16)> {
         Kind::Siri => Some(("barra_siri", "apple.intelligence", 0xE720)),
         Kind::Ia => Some(("barra_ia", "sparkles", 0xE7F8)),
         Kind::Foco => Some(("barra_foco", "moon.fill", 0xE708)),
+        Kind::Tocando => Some((crate::tocando_barra::AJUSTE, crate::tocando_barra::SIMBOLO, 0xE768)),
         _ => None,
     }
 }
@@ -3229,6 +3240,9 @@ fn click(p: Ponto, right: bool) {
     }
     if tipo != Some(Kind::Foco) && crate::foco_barra::is_open() {
         crate::foco_barra::toggle(RECT::default());
+    }
+    if tipo != Some(Kind::Tocando) && crate::tocando_barra::is_open() {
+        crate::tocando_barra::toggle(RECT::default());
     }
     if tipo != Some(Kind::Net) && crate::wifi_barra::is_open() {
         crate::wifi_barra::toggle(RECT::default());
@@ -3394,6 +3408,11 @@ fn click(p: Ponto, right: bool) {
             let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
             crate::foco_barra::toggle(ir);
         }
+        Kind::Tocando => {
+            // o painel do que está tocando (tocando_barra.rs), embaixo do item
+            let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+            crate::tocando_barra::toggle(ir);
+        }
         Kind::Ia => {
             // o painel do uso do Claude Code e do Codex (ia_painel), embaixo do item
             let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
@@ -3555,6 +3574,7 @@ fn render_if_changed() {
     *ULTIMA_LETRA.get() = letra;
     sig.push_str(&shell::setting("barra_sigla_teclado", "pais"));
     sig.push_str(&shell::setting("barra_teclado_toque", "0"));
+    sig += &format!("|{}", crate::tocando_barra::na_barra() as i32);
     sig += &format!("|{}{}{}{}{}{}|{:?}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.battery, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
     for t in tray::icons() {
         sig += &format!("|{}{}{}", t.icon.0 as isize, t.hidden as i32, is_shown(&t) as i32);

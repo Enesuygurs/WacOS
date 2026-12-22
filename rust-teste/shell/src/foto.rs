@@ -149,6 +149,8 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
             crate::central::foto(w, if extra.is_empty() || extra == "editar" { None } else { Some(extra) }, extra == "editar");
         } else if nome == "boot" {
             crate::boot::foto(w, h, extra.parse::<f32>().unwrap_or(0.4));
+        } else if nome == "tocando" {
+            crate::tocando_barra::foto(w, extra); // --painel=tocando[:vazio][:tocando][:larga|semcapa][:outro][:título;artista;...]
         } else if nome == "sobre" {
             crate::sobre::foto(w, h);
         } else if nome == "novidades" {

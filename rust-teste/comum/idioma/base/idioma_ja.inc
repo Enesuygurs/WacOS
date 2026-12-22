@@ -1818,3 +1818,4 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"メニューバーのオリジナルのアプリアイコンにモノクロのフィルタを適用します。ミニマルは対応アプリのみ内蔵の macOS 風アイコンを使います。" },
 { L"Armazenamento na Nuvem", L"クラウドストレージ" },
 { L"Locais Remotos", L"リモートの場所" },
+{ L"Mostrar Quando Ativo", L"使用中に表示" },

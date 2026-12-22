@@ -2054,3 +2054,4 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Áp dụng bộ lọc đơn sắc cho biểu tượng ứng dụng gốc trên thanh menu. Kiểu Tối giản chỉ dùng biểu tượng kiểu macOS tích hợp cho các ứng dụng được hỗ trợ." },
 { L"Armazenamento na Nuvem", L"Lưu trữ đám mây" },
 { L"Locais Remotos", L"Vị trí từ xa" },
+{ L"Mostrar Quando Ativo", L"Hiển thị khi hoạt động" },

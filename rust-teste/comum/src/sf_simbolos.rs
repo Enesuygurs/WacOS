@@ -36,7 +36,7 @@ pub const BOLD: f32 = 700.0;
 
 /// nomes que saem espelhando outro símbolo do pacote (o glifo procurado é o espelho horizontal do .svg)
 const ESPELHOS: &[(&str, &str)] = &[("backward.fill", "forward.fill")];
-const VERSAO_CACHE: &str = "sf12";
+const VERSAO_CACHE: &str = "sf13";
 
 struct Mapa {
     arq: PathBuf,
