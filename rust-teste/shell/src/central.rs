@@ -56,6 +56,95 @@ const M: f32 = 10.0;
 const G: f32 = 10.0;
 const COL: f32 = (PW - 2.0 * M - G) / 2.0;
 const CONN_H: f32 = 140.0;
+/// Sequoia: a linha de privacidade no alto (microfone, câmera e localização em uso), medida no macOS 15
+const PRIV_H: f32 = 39.0;
+static PRIV: Global<Vec<(i32, Vec<String>)>> = Global::new(Vec::new());
+/// o que a linha de privacidade ocupa: nada sem uso, e só existe no Sequoia
+fn priv_h() -> f32 {
+    if PRIV.get().is_empty() || liquid::on() || liquid::leopard() {
+        0.0
+    } else {
+        PRIV_H
+    }
+}
+/// relê os usos; true se a linha apareceu ou sumiu (a altura do painel mudou)
+fn priv_ler() -> bool {
+    if liquid::on() || liquid::leopard() {
+        return false;
+    }
+    let antes = priv_h();
+    *PRIV.get() = ilha::privacidade_apps();
+    antes != priv_h()
+}
+/// os círculos (câmera verde, microfone laranja, localização azul) e o nome do app mais recente, centrados no painel
+unsafe fn priv_linha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, tf: &IDWriteTextFormat) {
+    let usos = PRIV.get();
+    if priv_h() == 0.0 {
+        return;
+    }
+    let mut nomes: Vec<&String> = Vec::new();
+    for n in usos.iter().flat_map(|u| u.1.iter()) {
+        if !nomes.contains(&n) {
+            nomes.push(n);
+        }
+    }
+    let titulo = match nomes.as_slice() {
+        [] => tr(if usos[0].0 == 2 { "Câmera" } else { "Microfone" }),
+        [n] => n.to_string(),
+        [n, ..] => tr("{} e mais").replace("{}", n),
+    };
+    // círculos de 15,5 a cada 19,2; o texto 4 depois do último
+    let (raio, passo, cy) = (7.75, 19.2, 24.5);
+    let icones = (usos.len() - 1) as f32 * passo + raio * 2.0 + 4.0;
+    let larg = (ui::text_width(tf, &titulo) + 1.0).min(PW - 4.0 * M - icones);
+    let x = (PW - icones - larg) / 2.0;
+    for (i, u) in usos.iter().enumerate() {
+        let cx = x + raio + i as f32 * passo;
+        br.SetColor(&match u.0 {
+            2 => col(0.20, 0.78, 0.35, 1.0),
+            1 => col(0.93, 0.61, 0.22, 1.0),
+            _ => col(0.20, 0.47, 0.95, 1.0),
+        });
+        dc.FillEllipse(&ell(pt(cx, cy), raio, raio), br);
+        let branco = col(1.0, 1.0, 1.0, 1.0);
+        br.SetColor(&branco);
+        match u.0 {
+            2 => {
+                dc.FillRoundedRectangle(&comum::rr(rf(cx - 4.7, cy - 2.7, cx + 1.7, cy + 2.7), 1.3, 1.3), br);
+                if let Ok(g) = ui::d2d().CreatePathGeometry() {
+                    if let Ok(sk) = g.Open() {
+                        sk.BeginFigure(pt(cx + 2.3, cy - 0.7), D2D1_FIGURE_BEGIN_FILLED);
+                        sk.AddLine(pt(cx + 4.7, cy - 2.4));
+                        sk.AddLine(pt(cx + 4.7, cy + 2.4));
+                        sk.AddLine(pt(cx + 2.3, cy + 0.7));
+                        sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        let _ = sk.Close();
+                        dc.FillGeometry(&g, br, None);
+                    }
+                }
+            }
+            1 => {
+                // a cápsula cheia, o arco em volta, a haste e a base
+                dc.FillRoundedRectangle(&comum::rr(rf(cx - 1.4, cy - 4.8, cx + 1.4, cy + 1.2), 1.4, 1.4), br);
+                if let Ok(g) = ui::d2d().CreatePathGeometry() {
+                    if let Ok(sk) = g.Open() {
+                        sk.BeginFigure(pt(cx - 2.7, cy - 0.7), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sk.AddLine(pt(cx - 2.7, cy));
+                        sk.AddArc(&D2D1_ARC_SEGMENT { point: pt(cx + 2.7, cy), size: D2D_SIZE_F { width: 2.7, height: 2.7 }, rotationAngle: 0.0, sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, arcSize: D2D1_ARC_SIZE_SMALL });
+                        sk.AddLine(pt(cx + 2.7, cy - 0.7));
+                        sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                        let _ = sk.Close();
+                        dc.DrawGeometry(&g, br, 0.8, None);
+                    }
+                }
+                dc.DrawLine(pt(cx, cy + 2.7), pt(cx, cy + 4.4), br, 0.8, None);
+                dc.DrawLine(pt(cx - 1.7, cy + 4.5), pt(cx + 1.7, cy + 4.5), br, 0.8, None);
+            }
+            _ => sym_peso(dc, br, "location.fill", 0xE707, rf(cx - 4.6, cy - 4.4, cx + 4.2, cy + 4.4), branco, 0.0),
+        }
+    }
+    text(dc, br, &titulo, rf(x + icones, cy - 10.0, x + icones + larg, cy + 10.0), tf, p.text);
+}
 const BLOCK: f32 = 64.0;
 const EDIT: f32 = 40.0;
 const RADIUS: f32 = 18.0;
@@ -511,7 +600,7 @@ fn panel_h() -> f32 {
     if c().detail == Some(Det::Espelhar) {
         return M + detail_h() + M;
     }
-    M + CONN_H + G + BLOCK + G + BLOCK + G + BLOCK + G + EDIT + M
+    priv_h() + M + CONN_H + G + BLOCK + G + BLOCK + G + BLOCK + G + EDIT + M
 }
 fn panel_r() -> f32 {
     if liquid::on() {
@@ -2197,8 +2286,11 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         dc.PopLayer();
         return;
     }
+    // os módulos começam depois da linha de privacidade
+    priv_linha(dc, &br, &p, &tf_bold);
+    let topo = priv_h() + M;
     // conectividade
-    let conn = rf(M, M, M + COL, M + CONN_H);
+    let conn = rf(M, topo, M + COL, topo + CONN_H);
     tile(dc, &br, &p, conn);
     let wifi_sub = if st.radio[0] == 0 {
         tr("Desligado")
@@ -2231,15 +2323,15 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     }
     // Foco
     let x2 = M + COL + G;
-    let focus = rf(x2, M, PW - M, M + 65.0);
+    let focus = rf(x2, topo, PW - M, topo + 65.0);
     tile(dc, &br, &p, focus);
     circle(dc, &br, &p, pt(focus.left + 26.0, (focus.top + focus.bottom) / 2.0), 15.0, st.focus, "moon.fill", 0xE708, col(0.37, 0.36, 0.90, 1.0));
     text(dc, &br, &tr("Foco"), rf(focus.left + 48.0, focus.top, focus.right - 6.0, focus.bottom), &tf_bold, p.text);
     hit(HitId::Focus, focus);
     // Organizador Visual e Espelhar Tela
     let sw = (COL - G) / 2.0;
-    let mc = rf(x2, M + 75.0, x2 + sw, M + CONN_H);
-    let mir = rf(x2 + sw + G, M + 75.0, PW - M, M + CONN_H);
+    let mc = rf(x2, topo + 75.0, x2 + sw, topo + CONN_H);
+    let mir = rf(x2 + sw + G, topo + 75.0, PW - M, topo + CONN_H);
     for (r, sy, fb, label, id) in [(mc, "proprio.organizador", 0xE7C4u16, tr("Organizador\nVisual"), HitId::Stage), (mir, "rectangle.on.rectangle", 0xEC15, tr("Espelhar\nTela"), HitId::Mirror)] {
         tile(dc, &br, &p, r);
         let aceso = id == HitId::Stage && palco::on();
@@ -2259,7 +2351,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         hit(id, r);
     }
     // Tela (brilho)
-    let mut y = M + CONN_H + G;
+    let mut y = topo + CONN_H + G;
     let disp = rf(M, y, PW - M, y + BLOCK);
     tile(dc, &br, &p, disp);
     text(dc, &br, &tr("Tela"), rf(disp.left + 12.0, disp.top + 6.0, disp.right - 12.0, disp.top + 26.0), &tf_bold, p.text);
@@ -4923,6 +5015,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                     cs.det_outs = outputs();
                     place();
                 }
+                if priv_ler() {
+                    place();
+                }
                 read_fast();
                 read_media();
                 paint();
@@ -5359,6 +5454,7 @@ pub fn toggle() {
     cs.detail = None;
     cs.editing = false;
     cs.open_at = anim::now();
+    priv_ler();
     place();
     paint();
     unsafe {

@@ -49,6 +49,7 @@
 { L"Desativado", L"Tắt" },
 { L"Indisponível", L"Không khả dụng" },
 { L"Todos", L"Mọi người" },
+{ L"{} e mais", L"{} và ứng dụng khác" },
 { L"Só Meus Dispositivos", L"Chỉ thiết bị của tôi" },
 { L"Só Contatos", L"Chỉ danh bạ" },
 { L"Foco", L"Tập trung" },

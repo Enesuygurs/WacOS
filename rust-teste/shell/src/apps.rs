@@ -366,6 +366,24 @@ pub fn exe_name(exe: &str) -> String {
         f.to_string()
     }
 }
+/// nome de um app empacotado pelo nome da família do pacote ("Microsoft.WindowsCamera_8wekyb3d8bbwe")
+pub fn nome_do_pacote(familia: &str) -> String {
+    for app in ["App", "Microsoft.WindowsCamera"] {
+        let full = wz(&format!("shell:AppsFolder\\{familia}!{app}"));
+        unsafe {
+            let Ok(si) = SHCreateItemFromParsingName::<_, _, IShellItem2>(pc(&full), None) else { continue };
+            let Ok(p) = si.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
+            let t = from_w(p.as_wide());
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            if !t.is_empty() {
+                return t;
+            }
+        }
+    }
+    // sem o item na pasta de apps: a última parte do nome do pacote
+    let base = familia.split('_').next().unwrap_or(familia);
+    base.rsplit('.').next().unwrap_or(base).to_string()
+}
 fn version_description(exe: &str) -> Option<String> {
     version_field(exe, &["FileDescription"])
 }

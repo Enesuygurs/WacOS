@@ -49,6 +49,7 @@
 { L"Desativado", L"Aus" },
 { L"Indisponível", L"Nicht verfügbar" },
 { L"Todos", L"Jeder" },
+{ L"{} e mais", L"{} und mehr" },
 { L"Só Meus Dispositivos", L"Nur meine Geräte" },
 { L"Só Contatos", L"Nur Kontakte" },
 { L"Foco", L"Fokus" },

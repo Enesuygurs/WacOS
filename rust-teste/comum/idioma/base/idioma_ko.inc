@@ -49,6 +49,7 @@
 { L"Desativado", L"끔" },
 { L"Indisponível", L"사용할 수 없음" },
 { L"Todos", L"모든 사람" },
+{ L"{} e mais", L"{} 외" },
 { L"Só Meus Dispositivos", L"내 기기만" },
 { L"Só Contatos", L"연락처만" },
 { L"Foco", L"집중 모드" },

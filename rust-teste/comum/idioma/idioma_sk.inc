@@ -48,6 +48,7 @@
 { L"Desativado", L"Vypnuté" },
 { L"Indisponível", L"Nedostupné" },
 { L"Todos", L"Všetci" },
+{ L"{} e mais", L"{} a ďalšie" },
 { L"Só Meus Dispositivos", L"Len moje zariadenia" },
 { L"Só Contatos", L"Len kontakty" },
 { L"Foco", L"Sústredenie" },

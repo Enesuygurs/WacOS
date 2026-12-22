@@ -47,6 +47,7 @@
 { L"Ativado", L"تشغيل" },
 { L"Desativado", L"إيقاف" },
 { L"Todos", L"الجميع" },
+{ L"{} e mais", L"{} والمزيد" },
 { L"Só Meus Dispositivos", L"أجهزتي فقط" },
 { L"Só Contatos", L"جهات الاتصال فقط" },
 { L"Foco", L"التركيز" },

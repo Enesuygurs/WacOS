@@ -49,6 +49,7 @@
 { L"Desativado", L"Выкл." },
 { L"Indisponível", L"Недоступно" },
 { L"Todos", L"Для всех" },
+{ L"{} e mais", L"{} и другие" },
 { L"Só Meus Dispositivos", L"Только мои устройства" },
 { L"Só Contatos", L"Только контакты" },
 { L"Foco", L"Фокусирование" },

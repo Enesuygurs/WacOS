@@ -49,6 +49,7 @@
 { L"Desativado", L"Desactivado" },
 { L"Indisponível", L"No disponible" },
 { L"Todos", L"Todos" },
+{ L"{} e mais", L"{} y más" },
 { L"Só Meus Dispositivos", L"Solo mis dispositivos" },
 { L"Só Contatos", L"Solo contactos" },
 { L"Foco", L"Concentración" },

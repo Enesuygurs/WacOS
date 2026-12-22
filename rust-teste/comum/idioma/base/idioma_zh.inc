@@ -49,6 +49,7 @@
 { L"Desativado", L"关闭" },
 { L"Indisponível", L"不可用" },
 { L"Todos", L"所有人" },
+{ L"{} e mais", L"{}及更多" },
 { L"Só Meus Dispositivos", L"仅限我的设备" },
 { L"Só Contatos", L"仅限联系人" },
 { L"Foco", L"专注模式" },

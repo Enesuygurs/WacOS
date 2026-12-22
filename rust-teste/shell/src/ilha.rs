@@ -10876,6 +10876,85 @@ pub fn privacidade() -> i32 {
     // com privacidade_sem_wacos, a escuta do nome pelo próprio WacOS fica de fora (priv_efetivo)
     priv_efetivo(s().priv_reg)
 }
+/// os apps que usam a câmera (2), o microfone (1) ou a localização (3) agora, para o alto da Central de Controle: o
+/// tipo e os nomes, do uso mais recente para o mais antigo. Lido na hora, do mesmo registro da vigia
+pub fn privacidade_apps() -> Vec<(i32, Vec<String>)> {
+    /// uma consulta de localização dura menos de um segundo: conta por mais este tempo depois de acabar (100 ns)
+    const LOCAL_RECENTE: u64 = 60 * 10_000_000;
+    unsafe fn ler(k: HKEY, folga: u64, out: &mut Vec<(u64, String)>) {
+        for i in 0.. {
+            let mut name = [0u16; 512];
+            let mut n = 512u32;
+            if RegEnumKeyExW(k, i, PWSTR(name.as_mut_ptr()), &mut n, None, PWSTR::null(), None, None).is_err() {
+                break;
+            }
+            let mut sk = HKEY::default();
+            if RegOpenKeyExW(k, PCWSTR(name.as_ptr()), 0, KEY_READ, &mut sk).is_err() {
+                continue;
+            }
+            let nome = String::from_utf16_lossy(&name[..n as usize]);
+            if nome.eq_ignore_ascii_case("NonPackaged") {
+                ler(sk, folga, out);
+            } else {
+                let q = |v: PCWSTR| {
+                    let mut x = 0u64;
+                    let mut cb = 8u32;
+                    let _ = RegQueryValueExW(sk, v, None, None, Some(&mut x as *mut u64 as *mut u8), Some(&mut cb));
+                    x
+                };
+                let (a, b) = (q(w!("LastUsedTimeStart")), q(w!("LastUsedTimeStop")));
+                // FILETIME: 100 ns desde 1601
+                let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64 / 100) + 116_444_736_000_000_000;
+                if a != 0 && (b == 0 || b < a || (folga > 0 && agora.saturating_sub(b) < folga)) {
+                    out.push((a, nome));
+                }
+            }
+            let _ = RegCloseKey(sk);
+        }
+    }
+    thread_local! {
+        // o nome vem dos recursos do .exe (disco): lido uma vez por app
+        static NOMES: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
+    }
+    let nome_de = |chave: &str| {
+        NOMES.with(|m| {
+            m.borrow_mut()
+                .entry(chave.to_string())
+                .or_insert_with(|| if chave.contains('#') { crate::apps::exe_name(&chave.replace('#', "\\")) } else { crate::apps::nome_do_pacote(chave) })
+                .clone()
+        })
+    };
+    let bits = privacidade();
+    let mut v = Vec::new();
+    for (tipo, chave, folga) in [(2, "webcam", 0), (1, "microphone", 0), (3, "location", LOCAL_RECENTE)] {
+        let mut usos = Vec::new();
+        unsafe {
+            let p = wz(&format!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{chave}"));
+            let mut k = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, pc(&p), 0, KEY_READ, &mut k).is_ok() {
+                ler(k, folga, &mut usos);
+                let _ = RegCloseKey(k);
+            }
+        }
+        // a escuta do nome pelo próprio WacOS fica de fora, como na bolinha (privacidade_sem_wacos)
+        if tipo == 1 && PRIV_SEM_WACOS.load(Ordering::Relaxed) && !ouvindo_comando() {
+            usos.retain(|u| !u.1.to_lowercase().contains("wacos"));
+        }
+        usos.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut nomes: Vec<String> = Vec::new();
+        for u in &usos {
+            let n = nome_de(&u.1);
+            if !nomes.contains(&n) {
+                nomes.push(n);
+            }
+        }
+        // o Windows 11 25H2 não grava todo uso no registro: o ícone da bandeja diz que há, sem o nome
+        if !nomes.is_empty() || (tipo < 3 && bits & tipo != 0) {
+            v.push((tipo, nomes));
+        }
+    }
+    v
+}
 /// modo foto: a Ilha no topo da tela com dados de exemplo (nunca lê a mídia, a área de transferência nem o registro).
 /// `estilo` notch|ilha|aviso; `modo` parada|musica|aberta|timer|volume|aviso|ola|sistema
 pub fn foto(tela_w: f32, estilo: &str, modo: &str) {

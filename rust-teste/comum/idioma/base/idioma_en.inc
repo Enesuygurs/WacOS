@@ -48,6 +48,7 @@
 { L"Desativado", L"Off" },
 { L"Indisponível", L"Unavailable" },
 { L"Todos", L"Everyone" },
+{ L"{} e mais", L"{} and more" },
 { L"Só Meus Dispositivos", L"My Devices Only" },
 { L"Só Contatos", L"Contacts Only" },
 { L"Foco", L"Focus" },

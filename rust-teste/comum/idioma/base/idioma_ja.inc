@@ -49,6 +49,7 @@
 { L"Desativado", L"オフ" },
 { L"Indisponível", L"利用できません" },
 { L"Todos", L"すべての人" },
+{ L"{} e mais", L"{}、その他" },
 { L"Só Meus Dispositivos", L"自分のデバイスのみ" },
 { L"Só Contatos", L"連絡先のみ" },
 { L"Foco", L"集中モード" },

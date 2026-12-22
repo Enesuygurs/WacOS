@@ -49,6 +49,7 @@
 { L"Desativado", L"Kapalı" },
 { L"Indisponível", L"Kullanılamıyor" },
 { L"Todos", L"Herkes" },
+{ L"{} e mais", L"{} ve daha fazlası" },
 { L"Só Meus Dispositivos", L"Yalnızca Aygıtlarım" },
 { L"Só Contatos", L"Yalnızca Kişiler" },
 { L"Foco", L"Odak" },
