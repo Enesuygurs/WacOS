@@ -815,7 +815,8 @@ pub(crate) struct Pal {
 /// dos apps e de contexto (comum::ctxmenu), para todos saírem com o mesmo cinza
 pub(crate) fn tinta_sequoia(escuro: bool) -> Cor {
     if escuro {
-        col(0.17, 0.17, 0.18, 0.80)
+        // medido no macOS 15: 46 sobre um fundo de 30 e 158 sobre um de 241
+        col(0.25, 0.25, 0.255, 0.47)
     } else {
         col(0.965, 0.965, 0.965, 0.80)
     }

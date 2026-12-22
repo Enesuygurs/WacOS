@@ -322,8 +322,7 @@ fn dwm(h: HWND, tahoe: bool) {
             let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(34), &none as *const _ as *const _, 4);
             let bd: i32 = 1; // DWMSBT_NONE: o desfoque vem da Composição, recortado no raio certo
             let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(38), &bd as *const _ as *const _, 4);
-            let on: i32 = 1;
-            let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const _, 4); // DWMWA_USE_HOSTBACKDROPBRUSH
+            crate::vidro::pede_fundo(h);
         }
         // sem sombra retangular do DWM no Tahoe (a sombra redonda é a de Shadow)
         let pol = if tahoe { DWMNCRP_DISABLED } else { DWMNCRP_USEWINDOWSTYLE };

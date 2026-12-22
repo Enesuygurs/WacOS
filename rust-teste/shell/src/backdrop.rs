@@ -807,8 +807,7 @@ pub fn attach(h: HWND) -> bool {
         }
         let comp = s.comp.clone().unwrap();
         unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const std::ffi::c_void, 4); // DWMWA_USE_HOSTBACKDROPBRUSH
+            comum::vidro::pede_fundo(h);
         }
         let interop: ICompositorDesktopInterop = comp.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(h, false)? };

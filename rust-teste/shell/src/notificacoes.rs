@@ -755,8 +755,7 @@ fn glass_init(h: HWND, banner: bool) -> bool {
     let Some(comp) = backdrop::compositor() else { return false };
     let r = (|| -> Result<GlassHost> {
         unsafe {
-            let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const c_void, 4);
+            comum::vidro::pede_fundo(h);
         }
         let interop: ICompositorDesktopInterop = comp.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(h, false)? };
@@ -946,8 +945,7 @@ fn veil_create(hi: HINSTANCE) {
         let _ = DwmSetWindowAttribute(v.w, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const c_void, 4);
         let none = 0xFFFF_FFFEu32;
         let _ = DwmSetWindowAttribute(v.w, DWMWINDOWATTRIBUTE(34), &none as *const _ as *const c_void, 4);
-        let on = BOOL(1);
-        let _ = DwmSetWindowAttribute(v.w, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const c_void, 4);
+        comum::vidro::pede_fundo(v.w);
     }
     apps::ours().push(v.w);
     let r = (|| -> Result<()> {

@@ -121,3 +121,36 @@ pub unsafe fn borda(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: b
         rt.DrawRoundedRectangle(&rrect(px), &amb, px, None);
     }
 }
+/// pede ao Windows o que está atrás da janela, para o HostBackdropBrush. O DWMWA_USE_HOSTBACKDROPBRUSH só existe no
+/// Windows 11; no 10 ele é recusado e o pincel sai preto (os painéis ficavam de uma cor só, sem vidro). Lá quem liga
+/// o fundo é o ACCENT_ENABLE_HOSTBACKDROP
+pub fn pede_fundo(h: windows::Win32::Foundation::HWND) {
+    #[repr(C)]
+    struct AccentPolicy {
+        state: i32,
+        flags: i32,
+        gradient: u32,
+        anim: i32,
+    }
+    #[repr(C)]
+    struct WcaData {
+        attr: i32,
+        data: *mut AccentPolicy,
+        size: usize,
+    }
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    unsafe {
+        let on = BOOL(1);
+        if DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const std::ffi::c_void, 4).is_ok() {
+            return;
+        }
+        let Ok(u) = GetModuleHandleW(w!("user32.dll")) else { return };
+        let Some(f) = GetProcAddress(u, s!("SetWindowCompositionAttribute")) else { return };
+        let f: unsafe extern "system" fn(HWND, *mut WcaData) -> BOOL = std::mem::transmute(f);
+        let mut ap = AccentPolicy { state: 5, flags: 0, gradient: 0, anim: 0 };
+        let _ = f(h, &mut WcaData { attr: 19, data: &mut ap, size: std::mem::size_of::<AccentPolicy>() });
+    }
+}
