@@ -2667,6 +2667,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         refresh_after_session_change(); // #509
         if w_.0 as u32 == WTS_SESSION_UNLOCK {
+            crate::vidro_vigia::confere_logo();
             // as janelas voltam para dentro da área da barra de menus na hora (#569)
             hide_taskbars();
             crate::limites::reconferir_todas();

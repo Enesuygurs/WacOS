@@ -2,7 +2,7 @@
 //! o fundo pedido ao Windows (HostBackdropBrush) para de chegar e nenhuma chamada devolve erro. Aqui o vidro é medido na
 //! tela: uma janelinha cinza no canto e, em cima de metade dela, um pedaço de vidro criado junto com os painéis. Se o
 //! cinza aparece e o vidro sai preto, o Shell reabre sozinho. Mede logo depois de abrir, quando os monitores mudam e na
-//! volta da suspensão; nunca com um jogo ou vídeo em tela cheia.
+//! volta da suspensão ou do bloqueio; nunca com um jogo ou vídeo em tela cheia.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -28,6 +28,9 @@ const CONTA: &str = "WACOS_VIDRO_REABERTO";
 /// segundos depois de abrir, e depois de uma mudança de monitores ou da volta da suspensão
 const DEPOIS_DE_ABRIR: [u32; 4] = [3, 12, 30, 60];
 const DEPOIS_DE_MUDAR: [u32; 3] = [2, 6, 15];
+/// com outra janela por cima do canto, tenta de novo daqui a uns segundos, mas não para sempre
+const COBERTO_ESPERA: u32 = 5;
+const COBERTO_VEZES: u32 = 24;
 
 #[derive(Default)]
 struct Vigia {
@@ -38,6 +41,7 @@ struct Vigia {
     telas: (i32, i32, i32, i32, i32),
     ultimo: u32,
     mortas: u32,
+    cobertas: u32,
 }
 static V: Global<Option<Vigia>> = Global::new(None);
 /// segundos contados pelo tique da interface
@@ -136,8 +140,18 @@ pub fn create(hi: HINSTANCE) {
         };
         apps::ours().push(base);
         apps::ours().push(vidro);
-        *V.get() = Some(Vigia { base, vidro, alvo: Some(alvo), marcadas: DEPOIS_DE_ABRIR.to_vec(), telas: telas(), ultimo: GetTickCount(), mortas: 0 });
+        *V.get() = Some(Vigia { base, vidro, alvo: Some(alvo), marcadas: DEPOIS_DE_ABRIR.to_vec(), telas: telas(), ultimo: GetTickCount(), mortas: 0, cobertas: 0 });
     }
+}
+/// desbloqueou a sessão: o vidro pode ter morrido enquanto a tela era do Windows
+pub fn confere_logo() {
+    if let Some(v) = V.get().as_mut() {
+        marca(v, AGORA.load(Ordering::Relaxed));
+    }
+}
+fn marca(v: &mut Vigia, agora: u32) {
+    v.cobertas = 0;
+    v.marcadas.extend(DEPOIS_DE_MUDAR.iter().map(|s| agora + s));
 }
 /// uma vez por segundo, na thread da interface
 pub fn tique() {
@@ -149,10 +163,15 @@ pub fn tique() {
     let telas = telas();
     if parado || telas != v.telas {
         v.telas = telas;
-        v.marcadas.extend(DEPOIS_DE_MUDAR.iter().map(|s| agora + s));
+        // causa nova, conta nova: um monitor que acorda tarde não encontra as tentativas já gastas
+        std::env::remove_var(CONTA);
+        marca(v, agora);
     }
     if !v.marcadas.iter().any(|m| *m <= agora) {
         return;
+    }
+    if crate::mesa::trocando_shell() {
+        return; // o valor Shell do Winlogon está emprestado ao Explorador: reabrir agora o deixaria errado
     }
     // em tela cheia nada aparece por cima nem o Shell reabre: a medida fica para depois
     if backdrop::sem_transparencia() || principal::is_fullscreen(unsafe { GetForegroundWindow() }) {
@@ -190,18 +209,28 @@ fn mede() {
     let logo = AGORA.load(Ordering::Relaxed) + 1;
     match r {
         Medida::Vivo => {
-            v.mortas = 0;
+            (v.mortas, v.cobertas) = (0, 0);
             if logo > DEPOIS_DE_ABRIR[3] {
                 std::env::remove_var(CONTA); // um minuto com o vidro bom: se ele morrer outro dia, reabre de novo
             }
         }
-        Medida::Coberto => {}
+        Medida::Coberto => {
+            if v.cobertas < COBERTO_VEZES {
+                v.cobertas += 1;
+                v.marcadas.push(logo + COBERTO_ESPERA);
+            }
+        }
         Medida::Morto if v.mortas < 2 => {
             v.mortas += 1;
+            v.cobertas = 0;
             v.marcadas.push(logo); // só vale com três medidas seguidas
         }
         Medida::Morto => {
             v.mortas = 0;
+            if crate::mesa::trocando_shell() {
+                v.marcadas.push(logo + COBERTO_ESPERA);
+                return;
+            }
             let n = reaberto();
             if n >= LIMITE {
                 log!("vidro: o Windows continua sem mandar o fundo; já reabri {n} vezes e fico assim");

@@ -481,6 +481,26 @@ fn close_ghost_explorers(min_age: f64, why: &str) {
 // o Explorador demorava (issue #199: a sentinela pegou 16453 ms nesse sleep). Ao sair (e no vigia) continua esperando:
 // o processo pode acabar antes de uma thread devolver o valor do Winlogon.
 static TROCANDO_SHELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// o valor Shell do Winlogon enquanto ele está emprestado ao Explorador
+static SHELL_GUARDADO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub fn trocando_shell() -> bool {
+    TROCANDO_SHELL.load(Ordering::SeqCst)
+}
+/// o processo vai acabar no meio da troca: sem devolver aqui, a próxima entrada no Windows abria o Explorador no lugar
+/// do WacOS. Com tempo, espera o Explorador ler o valor dele; caindo ou no fim da sessão, devolve na hora
+fn devolve_shell(com_tempo: bool) {
+    let ini = std::time::Instant::now();
+    while com_tempo && trocando_shell() && ini.elapsed().as_secs() < 17 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if trocando_shell() {
+        let saved = SHELL_GUARDADO.lock().map(|g| g.clone()).unwrap_or_default();
+        if !saved.is_empty() {
+            set_winlogon_shell(&saved);
+            log!("mesa: Winlogon Shell devolvido na saída ({saved})");
+        }
+    }
+}
 fn start_explorer(why: &str) {
     start_explorer_em(why, false)
 }
@@ -497,6 +517,10 @@ fn start_explorer_em(why: &str, fundo: bool) {
     let saved = reg_str(HKEY_CURRENT_USER, WINLOGON, "Shell").unwrap_or_default();
     let swap = winlogon_is_ours();
     if swap {
+        if let Ok(mut g) = SHELL_GUARDADO.lock() {
+            g.clone_from(&saved);
+        }
+        TROCANDO_SHELL.store(true, Ordering::SeqCst);
         set_winlogon_shell("explorer.exe");
         log!("mesa: Winlogon Shell = explorer.exe por alguns segundos (era {saved})");
     }
@@ -520,7 +544,6 @@ fn start_explorer_em(why: &str, fundo: bool) {
             log!("mesa: Winlogon Shell devolvido ({saved}); Explorador {}", if explorer_progman().0.is_null() { "NÃO virou a mesa" } else { "é a mesa" });
             TROCANDO_SHELL.store(false, Ordering::SeqCst);
         };
-        TROCANDO_SHELL.store(true, Ordering::SeqCst);
         if fundo {
             std::thread::spawn(espera);
         } else {
@@ -5500,6 +5523,7 @@ pub fn no_explorer_on_exit() {
 }
 pub fn stop(restart_explorer: bool) {
     let st = s();
+    devolve_shell(restart_explorer);
     crate::papel_din::parar();
     restore_explorer_icons(); // os ícones do Explorador escondidos pela mesa voltam (só os marcados por ela)
     let was = standalone() || (desk_exists() && explorer_progman().0.is_null());
