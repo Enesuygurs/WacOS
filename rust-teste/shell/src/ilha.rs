@@ -320,6 +320,8 @@ struct Media {
     aw: u32,
     ah: u32,
     art_gen: u32,
+    /// com `art` vinda da internet: a capa que o app mandou (vazia, se não mandou nenhuma)
+    art_app: Option<ui::Img>,
     anim_mp4: String,
     anim_gen: u32,
     tint: Cor,
@@ -897,7 +899,7 @@ fn hash_art(px: &[u8]) -> u64 {
     h
 }
 /// as últimas capas lidas, pela faixa e pelo app (None = o app não manda capa). Ao trocar entre dois apps com mídia, a capa
-/// de quem volta aparece na hora, sem esperar o app nem a internet outra vez
+/// de quem volta aparece na hora, sem esperar o app outra vez
 static CAPAS: Mutex<VecDeque<(String, Option<ui::Img>)>> = Mutex::new(VecDeque::new());
 const MAX_CAPAS: usize = 4;
 pub(crate) fn chave_da_faixa(titulo: &str, artista: &str, aumid: &str) -> String {
@@ -907,7 +909,7 @@ pub(crate) fn guarda_capa(chave: &str, img: Option<ui::Img>) {
     let mut g = CAPAS.lock().unwrap();
     if let Some(i) = g.iter().position(|c| c.0 == chave) {
         if img.is_none() && g[i].1.is_some() {
-            return; // a capa achada na internet continua valendo
+            return; // uma falha ao ler não apaga a capa que já veio
         }
         g.remove(i);
     }
@@ -1057,6 +1059,12 @@ where
 /// procura a faixa na busca do iTunes (sem chave; vai só "artista título") e baixa a capa de 600 px. Ajuste
 /// ilha_capa_busca (Ajustes > Ilha Dinâmica), ligado por padrão. Os pedidos vão pelo curl.exe do Windows.
 static CAPA_BUSCA: AtomicBool = AtomicBool::new(true);
+/// a mídia foi pedida por mais alguém além do item da barra de menus, que, como no Mac, só mostra a capa do próprio app:
+/// só com ele, nada é buscado na internet
+static BUSCA_USADA: AtomicBool = AtomicBool::new(false);
+fn busca_capa() -> bool {
+    CAPA_BUSCA.load(Ordering::Relaxed) && BUSCA_USADA.load(Ordering::Relaxed)
+}
 fn http_get(url: &str) -> Option<Vec<u8>> {
     use std::os::windows::process::CommandExt;
     let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
@@ -1716,6 +1724,9 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
     if let Some(Some(img)) = guardada {
         new_hash = hash_art(&img.px);
         out.tint = art_tint(&img.px);
+        if (img.w < 360 || img.h < 360) && busca_capa() {
+            hi_upgrade = Some((out.title.clone(), out.artist.clone(), new_hash, img.w, img.h));
+        }
         (out.aw, out.ah, out.art) = (img.w, img.h, img.px);
         settled = true;
         ret.vezes = 0;
@@ -1732,7 +1743,7 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
                     ret.vezes += 1;
                     ret.logo = true;
                 } else {
-                    if (img.w < 360 || img.h < 360) && CAPA_BUSCA.load(Ordering::Relaxed) && !out.title.trim().is_empty() {
+                    if (img.w < 360 || img.h < 360) && busca_capa() && !out.title.trim().is_empty() {
                         hi_upgrade = Some((out.title.clone(), out.artist.clone(), new_hash, img.w, img.h));
                     }
                     out.tint = art_tint(&img.px);
@@ -1748,7 +1759,7 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
             }
             None => {
                 // sem capa do app: a busca na internet corre à parte e a capa entra quando chegar
-                if new_track && CAPA_BUSCA.load(Ordering::Relaxed) {
+                if new_track && busca_capa() {
                     hi_upgrade = Some((out.title.clone(), out.artist.clone(), 0, 0, 0));
                 } else if new_track {
                     log!("ilha: '{}' sem capa", out.title);
@@ -1766,12 +1777,14 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
         if out.has && settled && need_art {
             // faixa nova (ou a capa chegou depois)
             m.md.art = std::mem::take(&mut out.art);
+            m.md.art_app = None;
             (m.md.aw, m.md.ah, m.md.tint) = (out.aw, out.ah, out.tint);
             m.md.art_gen = m.md.art_gen.wrapping_add(1);
             m.art_hash = new_hash; // 0 quando a faixa nova não tem capa: a da anterior não vale mais
         } else if out.has && new_track && m.md.aumid != out.aumid && !m.md.art.is_empty() {
             // outro app: a capa que está na tela é a do anterior, então sai já, sem esperar a nova
             m.md.art = Vec::new();
+            m.md.art_app = None;
             (m.md.aw, m.md.ah, m.md.tint) = (0, 0, Media::default().tint);
             m.md.art_gen = m.md.art_gen.wrapping_add(1);
             m.art_hash = 0;
@@ -1789,7 +1802,7 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
         } else if out.has
             && !out.title.trim().is_empty()
             && m.md.anim_mp4.is_empty()
-            && CAPA_BUSCA.load(Ordering::Relaxed)
+            && busca_capa()
             && crate::bloqueio_midia::anim_enabled()
             && crate::bloqueio_midia::anim_is_idle()
         {
@@ -1801,8 +1814,9 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
                 out.pos = expected;
             }
         }
-        let (art, aw, ah, tint, gen, anim_mp4, anim_gen) = (
+        let (art, art_app, aw, ah, tint, gen, anim_mp4, anim_gen) = (
             std::mem::take(&mut m.md.art),
+            m.md.art_app.take(),
             m.md.aw,
             m.md.ah,
             m.md.tint,
@@ -1810,10 +1824,10 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
             std::mem::take(&mut m.md.anim_mp4),
             m.md.anim_gen,
         );
-        m.md = Media { art, aw, ah, tint, art_gen: gen, anim_mp4, anim_gen, ..out.clone() };
+        m.md = Media { art, art_app, aw, ah, tint, art_gen: gen, anim_mp4, anim_gen, ..out.clone() };
     });
     if anim_track_changed {
-        if !CAPA_BUSCA.load(Ordering::Relaxed) || !crate::bloqueio_midia::anim_enabled() {
+        if !busca_capa() || !crate::bloqueio_midia::anim_enabled() {
             crate::bloqueio_midia::set_anim_progress(0, 0);
         } else {
             let at = out.title.clone();
@@ -1858,7 +1872,7 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
         }
     }
     if out.has && settled {
-        *last_key = key.clone(); // só trava a faixa com a capa resolvida
+        *last_key = key; // só trava a faixa com a capa resolvida
         if let Some((ht, ha, orig_hash, orig_w, orig_h)) = hi_upgrade {
             std::thread::spawn(move || {
                 let net = capa_da_internet(&ht, &ha);
@@ -1871,14 +1885,14 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
                         ui::downscale(&mut hi, 600);
                         let hi_hash = hash_art(&hi.px);
                         let hi_tint = art_tint(&hi.px);
-                        guarda_capa(&key, Some(hi.clone()));
                         let mut upgraded = false;
                         with_m(|m| {
                             if m.md.has && m.md.title == ht && m.md.artist == ha && m.art_hash == orig_hash {
                                 m.md.tint = hi_tint;
+                                let do_app = ui::Img { w: m.md.aw, h: m.md.ah, px: std::mem::replace(&mut m.md.art, hi.px) };
+                                m.md.art_app = Some(do_app);
                                 m.md.aw = hi.w;
                                 m.md.ah = hi.h;
-                                m.md.art = hi.px;
                                 m.md.art_gen = m.md.art_gen.wrapping_add(1);
                                 m.art_hash = hi_hash;
                                 upgraded = true;
@@ -2039,10 +2053,15 @@ pub fn tocando(t: &mut Tocando) -> bool {
     })
 }
 pub fn media_start() {
+    BUSCA_USADA.store(true, Ordering::Relaxed);
+    media_start_barra();
+}
+/// a mesma thread, pedida pelo item da barra de menus
+pub fn media_start_barra() {
     if shell::foto() || M_THREAD.swap(true, Ordering::Relaxed) {
         return;
     }
-    // com a ilha desligada, o ajuste da busca de capas também vale para a barra de menus
+    // a ilha só lê este ajuste em reload(): a primeira faixa podia chegar antes
     CAPA_BUSCA.store(shell::setting("ilha_capa_busca", "1") != "0", Ordering::Relaxed);
     with_m(|m| {
         m.wake = true;
@@ -2073,12 +2092,16 @@ pub struct Faixa {
     pub ah: u32,
     pub art_gen: u32,
 }
-/// copia a faixa de agora para `f`; a capa, só quando é outra
+/// copia a faixa de agora para `f`; a capa, só quando é outra, e sempre a do app, nunca a da internet
 pub fn faixa(f: &mut Faixa) {
     with_m(|m| {
         let d = &m.md;
         if f.art_gen != d.art_gen {
-            (f.art, f.aw, f.ah, f.art_gen) = (d.art.clone(), d.aw, d.ah, d.art_gen);
+            (f.art, f.aw, f.ah) = match &d.art_app {
+                Some(i) => (i.px.clone(), i.w, i.h),
+                None => (d.art.clone(), d.aw, d.ah),
+            };
+            f.art_gen = d.art_gen;
         }
         (f.has, f.playing, f.can_prev, f.can_next) = (d.has, d.playing, d.can_prev, d.can_next);
         (f.title, f.artist, f.album, f.aumid) = (d.title.clone(), d.artist.clone(), d.album.clone(), d.aumid.clone());
