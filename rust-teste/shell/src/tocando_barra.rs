@@ -344,7 +344,8 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         }
         let tf_t = ui::format(10.0, DWRITE_FONT_WEIGHT_MEDIUM, false, left);
         let tf_td = ui::format(10.0, DWRITE_FONT_WEIGHT_MEDIUM, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        linha(dc, &br, &w(&tempo(pos)), x0, TEMPO_BASE, 80.0, &tf_t, p.text);
+        // sem duração, o app não conta a posição e a da Ilha é só uma estimativa: melhor nenhum número que um errado
+        linha(dc, &br, &w(&if tem_fim { tempo(pos) } else { "--:--".to_string() }), x0, TEMPO_BASE, 80.0, &tf_t, p.text);
         linha(dc, &br, &w(&if tem_fim { tempo(st.f.len) } else { "--:--".to_string() }), x1 - 80.0, TEMPO_BASE, 80.0, &tf_td, p.text2);
         // os botões, a 45 do meio; o que o app não aceita fica apagado
         let m = mw / 2.0;
