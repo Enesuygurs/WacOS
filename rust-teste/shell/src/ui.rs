@@ -2189,6 +2189,7 @@ pub fn bitmap(rt: &ID2D1RenderTarget, w: u32, h: u32, bgra: &[u8]) -> Option<ID2
 }
 // ---------------------------------------------------------------------------
 // imagens do shell
+#[derive(Clone)]
 pub struct Img {
     pub w: u32,
     pub h: u32,

@@ -896,6 +896,45 @@ fn hash_art(px: &[u8]) -> u64 {
     }
     h
 }
+/// as últimas capas lidas, pela faixa e pelo app (None = o app não manda capa). Ao trocar entre dois apps com mídia, a capa
+/// de quem volta aparece na hora, sem esperar o app nem a internet outra vez
+static CAPAS: Mutex<VecDeque<(String, Option<ui::Img>)>> = Mutex::new(VecDeque::new());
+const MAX_CAPAS: usize = 4;
+pub(crate) fn chave_da_faixa(titulo: &str, artista: &str, aumid: &str) -> String {
+    format!("{titulo}\x1f{artista}\x1f{aumid}")
+}
+pub(crate) fn guarda_capa(chave: &str, img: Option<ui::Img>) {
+    let mut g = CAPAS.lock().unwrap();
+    if let Some(i) = g.iter().position(|c| c.0 == chave) {
+        if img.is_none() && g[i].1.is_some() {
+            return; // a capa achada na internet continua valendo
+        }
+        g.remove(i);
+    }
+    g.push_back((chave.into(), img));
+    while g.len() > MAX_CAPAS {
+        g.pop_front();
+    }
+}
+/// a mesma imagem já guardada para outra faixa do mesmo app: pode ser a capa anterior chegando atrasada (issue #218)
+pub(crate) fn capa_de_outra_faixa(chave: &str, img: &ui::Img) -> bool {
+    let app = chave.rsplit('\x1f').next();
+    CAPAS.lock().unwrap().iter().any(|c| c.0 != chave && c.0.rsplit('\x1f').next() == app && c.1.as_ref().is_some_and(|i| i.px == img.px))
+}
+/// None: faixa que ainda não passou por aqui; Some(None): o app dela não manda capa
+pub(crate) fn capa_guardada(chave: &str) -> Option<Option<ui::Img>> {
+    CAPAS.lock().unwrap().iter().find(|c| c.0 == chave).map(|c| c.1.clone())
+}
+/// a mídia mudou: a ilha, os widgets e o painel da barra de menus desenham de novo. GitHub #197: um WM_IL_MEDIA na fila
+/// por vez (cada um repinta o painel inteiro). Uma rajada de eventos do app (alguns mandam dezenas ao pausar) enchia a
+/// fila da ilha mais rápido do que ela pintava, e o Shell parava de responder ao mouse ("Não respondendo")
+fn avisa_midia() {
+    if !MEDIA_NA_FILA.swap(true, Ordering::AcqRel) && !post(WM_IL_MEDIA, 0, 0) {
+        MEDIA_NA_FILA.store(false, Ordering::Release);
+    }
+    crate::widgets::musica_mudou();
+    crate::tocando_barra::mudou();
+}
 /// capa atrasada: quantas vezes já esperou a da faixa nova; e acordar em instantes para tentar de novo
 #[derive(Default)]
 struct Retentar {
@@ -1644,7 +1683,7 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
             pos += age;
         }
     }
-    let key = format!("{}\x1f{}\x1f{}", out.title, out.artist, out.aumid);
+    let key = chave_da_faixa(&out.title, &out.artist, &out.aumid);
     let new_track = key != *last_key;
     let agora = anim::now();
     if out.len <= 1.0 {
@@ -1672,7 +1711,15 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
     let mut settled = !need_art; // a capa desta faixa já está valendo
     let mut new_hash = 0u64;
     let mut hi_upgrade: Option<(String, String, u64, u32, u32)> = None;
-    if out.has && need_art {
+    let guardada = if out.has && new_track { capa_guardada(&key) } else { None };
+    let sem_capa = matches!(guardada, Some(None)); // já se sabe que o app não manda capa: não espera por ela
+    if let Some(Some(img)) = guardada {
+        new_hash = hash_art(&img.px);
+        out.tint = art_tint(&img.px);
+        (out.aw, out.ah, out.art) = (img.w, img.h, img.px);
+        settled = true;
+        ret.vezes = 0;
+    } else if out.has && need_art {
         let dec = p.Thumbnail().ok().and_then(|t| espera(t.OpenReadAsync(), 3000).ok()).and_then(|st| central::decode_thumb(&st));
         match dec {
             Some((w, h, px)) => {
@@ -1694,24 +1741,17 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
                     ret.vezes = 0;
                 }
             }
-            None if new_track && p.Thumbnail().is_err() && ret.vezes < 5 => {
+            None if new_track && !sem_capa && p.Thumbnail().is_err() && ret.vezes < 5 => {
                 // o Spotify às vezes manda o título antes da capa: espera mais um pouco (5 x 0,7 s) antes de desistir
                 ret.vezes += 1;
                 ret.logo = true;
             }
             None => {
-                let net = if new_track && CAPA_BUSCA.load(Ordering::Relaxed) { capa_da_internet(&out.title, &out.artist) } else { None };
-                match net {
-                    Some((w, h, px)) => {
-                        let mut img = ui::Img { w, h, px };
-                        ui::downscale(&mut img, 600);
-                        new_hash = hash_art(&img.px);
-                        out.tint = art_tint(&img.px);
-                        (out.aw, out.ah, out.art) = (img.w, img.h, img.px);
-                        log!("ilha: '{}' sem capa do app; capa da internet", out.title);
-                    }
-                    None if new_track => log!("ilha: '{}' sem capa", out.title),
-                    None => {}
+                // sem capa do app: a busca na internet corre à parte e a capa entra quando chegar
+                if new_track && CAPA_BUSCA.load(Ordering::Relaxed) {
+                    hi_upgrade = Some((out.title.clone(), out.artist.clone(), 0, 0, 0));
+                } else if new_track {
+                    log!("ilha: '{}' sem capa", out.title);
                 }
                 settled = true;
                 ret.vezes = 0;
@@ -1719,6 +1759,9 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
         }
     }
     let mut anim_track_changed = false;
+    if out.has && settled && need_art && !out.art.is_empty() {
+        guarda_capa(&key, Some(ui::Img { w: out.aw, h: out.ah, px: out.art.clone() }));
+    }
     with_m(|m| {
         if out.has && settled && need_art {
             // faixa nova (ou a capa chegou depois)
@@ -1726,6 +1769,12 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
             (m.md.aw, m.md.ah, m.md.tint) = (out.aw, out.ah, out.tint);
             m.md.art_gen = m.md.art_gen.wrapping_add(1);
             m.art_hash = new_hash; // 0 quando a faixa nova não tem capa: a da anterior não vale mais
+        } else if out.has && new_track && m.md.aumid != out.aumid && !m.md.art.is_empty() {
+            // outro app: a capa que está na tela é a do anterior, então sai já, sem esperar a nova
+            m.md.art = Vec::new();
+            (m.md.aw, m.md.ah, m.md.tint) = (0, 0, Media::default().tint);
+            m.md.art_gen = m.md.art_gen.wrapping_add(1);
+            m.art_hash = 0;
         }
         if m.md.title != out.title
             || m.md.artist != out.artist
@@ -1809,15 +1858,20 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
         }
     }
     if out.has && settled {
-        *last_key = key; // só trava a faixa com a capa resolvida
+        *last_key = key.clone(); // só trava a faixa com a capa resolvida
         if let Some((ht, ha, orig_hash, orig_w, orig_h)) = hi_upgrade {
             std::thread::spawn(move || {
-                if let Some((nw, nh, npx)) = capa_da_internet(&ht, &ha) {
+                let net = capa_da_internet(&ht, &ha);
+                if orig_hash == 0 {
+                    log!("ilha: '{ht}' sem capa do app; {}", if net.is_some() { "capa da internet" } else { "nem na internet" });
+                }
+                if let Some((nw, nh, npx)) = net {
                     if nw > orig_w || nh > orig_h {
                         let mut hi = ui::Img { w: nw, h: nh, px: npx };
                         ui::downscale(&mut hi, 600);
                         let hi_hash = hash_art(&hi.px);
                         let hi_tint = art_tint(&hi.px);
+                        guarda_capa(&key, Some(hi.clone()));
                         let mut upgraded = false;
                         with_m(|m| {
                             if m.md.has && m.md.title == ht && m.md.artist == ha && m.art_hash == orig_hash {
@@ -1832,6 +1886,7 @@ fn read_session(ses: &GlobalSystemMediaTransportControlsSession, cmds: Vec<(i32,
                         });
                         if upgraded {
                             sync_auth_media();
+                            avisa_midia();
                         }
                     }
                 }
@@ -1939,14 +1994,7 @@ fn media_thread() {
                 m.md.playing = false;
             });
         }
-        // GitHub #197: um WM_IL_MEDIA na fila por vez (cada um repinta o painel inteiro). Uma rajada de eventos do app
-        // (alguns mandam dezenas ao pausar) enchia a fila da ilha mais rápido do que ela pintava, e o Shell parava de
-        // responder ao mouse ("Não respondendo")
-        if !MEDIA_NA_FILA.swap(true, Ordering::AcqRel) && !post(WM_IL_MEDIA, 0, 0) {
-            MEDIA_NA_FILA.store(false, Ordering::Release);
-        }
-        crate::widgets::musica_mudou();
-        crate::tocando_barra::mudou();
+        avisa_midia();
         // e no máximo ~20 leituras por segundo: os eventos que chegarem neste meio tempo viram uma leitura só
         let gasto = unsafe { GetTickCount64() } - lido_at;
         if gasto < 50 {

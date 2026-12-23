@@ -495,8 +495,23 @@ fn le_outros() {
                 }
                 let img = p.Thumbnail().ok().and_then(|t| ilha::espera(t.OpenReadAsync(), 1500).ok()).and_then(|t| central::decode_thumb(&t));
                 let mut o = o;
-                if let Some((w, h, px)) = img {
-                    let mut i = ui::Img { w, h, px };
+                // a capa em tamanho cheio fica com a Ilha: se este app passar a ser o principal, ela aparece na hora
+                let chave = ilha::chave_da_faixa(&o.titulo, &o.artista, &o.aumid);
+                let img = match img {
+                    Some((w, h, px)) => {
+                        let mut i = ui::Img { w, h, px };
+                        ui::downscale(&mut i, 600);
+                        if !ilha::capa_de_outra_faixa(&chave, &i) {
+                            ilha::guarda_capa(&chave, Some(i.clone()));
+                        }
+                        Some(i)
+                    }
+                    None => {
+                        ilha::guarda_capa(&chave, None);
+                        ilha::capa_guardada(&chave).flatten() // a que veio da internet
+                    }
+                };
+                if let Some(mut i) = img {
                     ui::downscale(&mut i, 128);
                     (o.aw, o.ah, o.capa) = (i.w, i.h, i.px);
                 }
@@ -869,6 +884,20 @@ mod testes {
         assert_eq!(tempo(828.0), "13:48");
         assert_eq!(tempo(3723.0), "1:02:03");
         assert_eq!(tempo(-4.0), "00:00");
+    }
+    #[test]
+    fn capas_guardadas() {
+        let img = |v: u8| ui::Img { w: 1, h: 1, px: vec![v; 4] };
+        let (a, b) = (ilha::chave_da_faixa("A", "x", "app"), ilha::chave_da_faixa("B", "x", "app"));
+        assert!(ilha::capa_guardada(&a).is_none());
+        ilha::guarda_capa(&a, None);
+        assert!(matches!(ilha::capa_guardada(&a), Some(None)));
+        ilha::guarda_capa(&a, Some(img(1)));
+        ilha::guarda_capa(&a, None); // não apaga a que já veio
+        assert_eq!(ilha::capa_guardada(&a).flatten().map(|i| i.px), Some(vec![1; 4]));
+        assert!(ilha::capa_de_outra_faixa(&b, &img(1)));
+        assert!(!ilha::capa_de_outra_faixa(&b, &img(2)));
+        assert!(!ilha::capa_de_outra_faixa(&ilha::chave_da_faixa("B", "x", "outro"), &img(1)));
     }
     #[test]
     fn artista_e_album() {
