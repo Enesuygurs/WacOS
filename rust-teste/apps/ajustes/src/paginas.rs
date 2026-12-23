@@ -301,6 +301,41 @@ pub fn avatar_exemplo(c: &Ctx, m: Ponto, r: f32) {
         crate::text_raw(c, "A", rf(m.x - r, m.y - r, m.x + r, m.y + r), &tf, col(1.0, 1.0, 1.0, 1.0));
     }
 }
+/// as iniciais do nome e do sobrenome ("Ana Maria Lima" = "AL"); com um nome só, uma letra
+fn iniciais(nome: &str) -> String {
+    let turco = matches!(comum::idioma::code(), "tr");
+    let letra = |p: &str| -> String {
+        match p.chars().find(|c| c.is_alphabetic()) {
+            Some('i') if turco => "İ".into(),
+            Some(c) => c.to_uppercase().collect(),
+            None => String::new(),
+        }
+    };
+    let p: Vec<String> = nome.split_whitespace().map(letra).filter(|l| !l.is_empty()).collect();
+    match p.as_slice() {
+        [] => String::new(),
+        [so] => so.clone(),
+        [primeiro, .., ultimo] => format!("{primeiro}{ultimo}"),
+    }
+}
+/// A conta sem foto no Sequoia: as iniciais brancas num círculo azul-acinzentado, como no macOS 15 (cores medidas numa
+/// captura). false nos outros temas ou sem letras no nome: quem chama desenha a silhueta
+pub fn monograma(c: &Ctx, m: Ponto, r: f32, nome: &str) -> bool {
+    let t = iniciais(nome);
+    if t.is_empty() || !comum::tema::sequoia() || comum::tema::system1() {
+        return false;
+    }
+    let Some(tf) = cjk::format(app2d::dw(), "SF Pro Rounded", DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, r * 0.95, "pt-br") else { return false };
+    unsafe {
+        let Some(g) = gradient(c, &[(0.0, gg_rgb(0xA6BADA)), (1.0, gg_rgb(0x7C84B9))], pt(m.x, m.y - r), pt(m.x, m.y + r)) else { return false };
+        c.rt.FillEllipse(&D2D1_ELLIPSE { point: m, radiusX: r, radiusY: r }, &g);
+        let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    crate::text_raw(c, &t, rf(m.x - r, m.y - r, m.x + r, m.y + r), &tf, col(1.0, 1.0, 1.0, 0.95));
+    true
+}
 pub fn account_picture() -> Option<ID2D1Bitmap> {
     let p = sys::account_picture_path();
     if p.is_empty() {
@@ -326,7 +361,7 @@ pub fn conta() -> Page {
             }
         } else if crate::modo_foto() {
             avatar_exemplo(c, m, ra);
-        } else {
+        } else if !monograma(c, m, ra, &inf.full_name) {
             // sem foto da conta: a mesma silhueta do cabeçalho da barra lateral
             fill_ellipse(c, m, ra, col(0.6, 0.6, 0.63, 1.0));
             if let Some(gf) = cjk::format(app2d::dw(), "Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, ra, "pt-br") {

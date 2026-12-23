@@ -261,6 +261,18 @@ pub fn locale_info(tipo: u32) -> String {
     crate::from_w(&b)
 }
 
+/// a ordem alfabética na língua do WacOS (no turco, "ğ" vem depois de "g" e "ş" depois de "s")
+pub fn compara(a: &str, b: &str) -> std::cmp::Ordering {
+    use windows::Win32::Globalization::{CompareStringEx, CSTR_EQUAL, LINGUISTIC_IGNORECASE};
+    let u = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    let loc = wz(locale());
+    let r = unsafe { CompareStringEx(pc(&loc), LINGUISTIC_IGNORECASE, &u(a), &u(b), None, None, windows::Win32::Foundation::LPARAM(0)) };
+    if r.0 == 0 {
+        return a.cmp(b); // o Windows não conhece a língua
+    }
+    r.0.cmp(&CSTR_EQUAL.0)
+}
+
 /// nome do mês (1..12); abrev = "nov."
 pub fn month_name(m: i32, abrev: bool) -> String {
     let m = ((m - 1) % 12 + 12) % 12;

@@ -48,6 +48,7 @@ pub const IMPRESSOES: &[(&str, f32, u64, u64)] = &[
     ("externaldrive.fill", 1.375, 0xa95725bc57f4e003, 0x00c040c080c0e000),
     ("faceid", 1.001, 0x268bc90b332dccd7, 0x8601691054550186),
     ("forward.fill", 1.778, 0xf19f1a612774588b, 0x0021e7cccce72100),
+    ("gear", 1.001, 0xe6363d989cc2cf21, 0x70cc9a92929acc70),
     ("gamecontroller.fill", 1.593, 0x63838c3c77f6c909, 0x0086869696a4e000),
     ("gearshape.fill", 1.000, 0xcd72cadc36983689, 0xb0b4ccccccccb4b0),
     ("globe", 1.000, 0x0c78cb5ace8ab663, 0xf09a51555551baf0),

@@ -3057,6 +3057,21 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
 }
 /// SF Symbol usado no Ajustes do Sequoia para cada item (nome do .svg em icones\simbolos)
 pub fn symbol_for(label: &str) -> String {
+    if comum::tema::sequoia() && !comum::tema::system1() {
+        // como no macOS 15
+        let s = match label {
+            "Geral" => "gear",
+            "Rede" => "network",
+            "Aparência" => "proprio.aparencia",
+            "Imagem de Fundo" => "proprio.fundo",
+            "Protetor de Tela" => "proprio.protetor",
+            "Mesa e Dock" => "proprio.dock",
+            _ => "",
+        };
+        if !s.is_empty() {
+            return s.into();
+        }
+    }
     const M: &[(&str, &str)] = &[
         ("Wi\u{2011}Fi", "wifi"), ("Rede", "globe"), ("Energia", "bolt.fill"), ("Bateria", "battery.100percent"),
         ("Geral", "gearshape.fill"), ("Experimental", "sparkles"), ("Acessibilidade", "accessibility"), ("Aparência", "circle.lefthalf.filled"),

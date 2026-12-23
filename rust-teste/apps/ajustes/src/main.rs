@@ -1166,6 +1166,28 @@ unsafe fn intelligence_gradient(c: &Ctx, r: RectF) -> Option<ID2D1LinearGradient
     gradient(c, &[(0.0, col(1.0, 0.78, 0.25, 1.0)), (0.3, col(1.0, 0.5, 0.2, 1.0)), (0.55, col(1.0, 0.3, 0.5, 1.0)), (0.78, col(0.7, 0.38, 1.0, 1.0)), (1.0, col(0.22, 0.52, 1.0, 1.0))], pt(r.left, r.top), pt(r.right, r.bottom))
 }
 
+/// o quadradinho da Apple Intelligence no Sequoia: uma cor em cada canto (medidas numa captura)
+unsafe fn inteligencia_sequoia(c: &Ctx, r: RectF, raio: f32) {
+    let w_ = r.right - r.left;
+    fill_rr(c, r, raio, gg_rgb(0xD98FA6));
+    for (x, y, k) in [(r.left, r.top, 0xE8AC48u32), (r.right, r.top, 0xE04A68), (r.left, r.bottom, 0x62B4DC), (r.right, r.bottom, 0xBE94F2)] {
+        let k = gg_rgb(k);
+        let st = [D2D1_GRADIENT_STOP { position: 0.25, color: k }, D2D1_GRADIENT_STOP { position: 1.0, color: col(k.r, k.g, k.b, 0.0) }];
+        let Ok(gs) = c.rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { continue };
+        let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: pt(x, y), gradientOriginOffset: pt(0.0, 0.0), radiusX: w_, radiusY: w_ };
+        if let Ok(b) = c.rt.CreateRadialGradientBrush(&p, None, &gs) {
+            c.rt.FillRoundedRectangle(&rr(r, raio, raio), &b);
+        }
+    }
+}
+/// Sequoia: as cores do quadradinho (em cima, embaixo) que não saem da cor base do item
+fn cores_sequoia(symbol: &str) -> Option<(u32, u32)> {
+    match symbol {
+        "proprio.fundo" | "proprio.protetor" => Some((0x9EE4F9, 0x76BEE3)),
+        "proprio.aparencia" | "proprio.dock" | "menubar.dock.rectangle" => Some((0x222222, 0x000000)),
+        _ => None,
+    }
+}
 pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str, id: &str) {
     let w_ = r.right - r.left;
     unsafe {
@@ -1220,8 +1242,11 @@ pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str, id: &str) {
         let apple_ai = symbol == "apple.intelligence";
         let base = gg_rgb(color);
         let top = col((base.r * 1.08 + 0.05).min(1.0), (base.g * 1.08 + 0.05).min(1.0), (base.b * 1.08 + 0.05).min(1.0), 1.0);
+        let sequoia = comum::tema::sequoia() && !comum::tema::system1();
         let lg = if apple_ai {
             intelligence_gradient(c, r)
+        } else if let Some((cima, baixo)) = cores_sequoia(symbol).filter(|_| sequoia) {
+            gradient(c, &[(0.0, gg_rgb(cima)), (1.0, gg_rgb(baixo))], pt(0.0, r.top), pt(0.0, r.bottom))
         } else {
             gradient(c, &[(0.0, top), (1.0, base)], pt(0.0, r.top), pt(0.0, r.bottom))
         };
@@ -1230,8 +1255,19 @@ pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str, id: &str) {
             None => fill_rr(c, r, w_ * 0.24, base),
         }
         if !symbol.is_empty() {
-            // SF Symbol branco, ~62% do quadradinho
-            let m = w_ * 0.19;
+            // SF Symbol branco, ~62% do quadradinho (no Sequoia estes ocupam um pouco mais)
+            let m = w_
+                * match symbol {
+                    "gear" | "proprio.fundo" => 0.14,
+                    "apple.intelligence" if sequoia => 0.15,
+                    "proprio.protetor" | "proprio.aparencia" => 0.155,
+                    "network" | "accessibility" | "sun.max.fill" if sequoia => 0.16,
+                    "proprio.dock" => 0.165,
+                    _ => 0.19,
+                };
+            if apple_ai && sequoia {
+                inteligencia_sequoia(c, r, w_ * 0.24);
+            }
             c.br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
             if simbolo::draw(&c.rt, symbol, rf(r.left + m, r.top + m, r.right - m, r.bottom - m), &brush(c)) {
                 return;
@@ -1890,10 +1926,26 @@ fn texto_do_painel(i: usize) -> String {
     SIDE_TEXTO.get()[i] = Some(t.clone());
     t
 }
+/// Os painéis na ordem da barra lateral. No Sequoia o grupo do Geral vem em ordem alfabética na língua do sistema, com o
+/// Geral primeiro; os outros grupos têm ordem fixa
+fn ordem_lateral() -> Vec<usize> {
+    let items = sidebar_items();
+    let mut v: Vec<usize> = (0..items.len()).collect();
+    if comum::tema::sequoia() && !comum::tema::system1() {
+        if let (Some(i), Some(f)) = (items.iter().position(|it| it.id == "geral"), items.iter().rposition(|it| it.group == 1)) {
+            v[i + 1..=f].sort_by(|&x, &y| idioma::compara(&tr(&items[x].name), &tr(&items[y].name)));
+        }
+    }
+    v
+}
+/// a barra lateral inteira, sem busca (a conta é o cabeçalho, no topo)
+fn lateral_inteira() -> ResultadosBusca {
+    ordem_lateral().into_iter().filter(|&i| sidebar_items()[i].id != "conta").map(|i| (i, None)).collect()
+}
 fn filtrar_paineis() {
     let q = a().search.string().to_lowercase();
-    let n = sidebar_items().len();
-    a().side_visible = (0..n)
+    a().side_visible = ordem_lateral()
+        .into_iter()
         .filter(|&i| sidebar_items()[i].id != "conta") // é o cabeçalho da conta, no topo
         .filter(|&i| {
             if q.is_empty() {
@@ -2114,7 +2166,7 @@ fn update_side_visible() {
         return;
     }
     a().side_visible = if consulta.frase.is_empty() {
-        items.iter().enumerate().filter(|(_, it)| it.id != "conta").map(|(i, _)| (i, None)).collect()
+        lateral_inteira()
     } else {
         if desatualizado {
             *cache = Some(IndiceBusca::novo(idioma::current(), items));
@@ -2979,6 +3031,7 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
                     c.rt.PopLayer();
                 }
                 _ if modo_foto() => paginas::avatar_exemplo(c, mc, ra),
+                _ if paginas::monograma(c, mc, ra, &inf.full_name) => {}
                 _ => {
                     fill_ellipse(c, mc, ra, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
                     text(c, &g1(0xE77B), rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
@@ -5006,6 +5059,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
         // tema trocado nos Ajustes (comum::tema::avisar)
             _ if comum::tema::mudou(m) => {
                 reload_theme();
+                if !searching() {
+                    a().side_visible = lateral_inteira(); // a ordem depende do tema
+                }
                 invalidate();
                 return LRESULT(0);
             }
