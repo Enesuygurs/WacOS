@@ -724,7 +724,7 @@ fn paint() {
     fill(rf(sb, 0.0, sz.width, tb), if dark { rgb(40, 40, 42, 0.96) } else { rgb(250, 250, 252, 0.96) }, 0.0);
     text(&tr(NAMES[a().view as usize]), tf("title"), rf(sb + 16.0, 10.0, sz.width - 200.0, 32.0), text_c);
     text(&cf!(tr("%d itens"), a().shown.len()), tf("small"), rf(sb + 16.0, 30.0, sz.width - 200.0, 48.0), gray);
-    fill(rf(0.0, 0.0, sb, sz.height), sidebar_color(), 0.0);
+    app2d::lateral(rf(0.0, 0.0, sb, sz.height));
     text(&tr("Fotos"), tf("head"), rf(16.0, 16.0, sb, 40.0), gray);
     let icons = ["\u{E8B9}", "\u{EB51}", "\u{E823}", "\u{E722}", "\u{E714}"];
     for i in 0..5 {
@@ -1444,6 +1444,7 @@ fn main() {
     }
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
+    app2d::com_lateral();
     let Some(h) = create_main("FotosJanela", &tr("Fotos"), proc_, if aq { 1222 } else { 1200 }, if aq { 720 } else { 800 }) else { std::process::exit(1) };
     if bar() > 0.0 {
         a().sb = 216.0;

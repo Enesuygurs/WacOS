@@ -403,7 +403,7 @@ fn paint() {
     let gray = if dark { rgb(152, 152, 157, 1.0) } else { rgb(134, 134, 139, 1.0) };
     let line = if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.10) };
     clear(if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) });
-    fill(rf(0.0, 0.0, SB, sz.height), sidebar_color(), 0.0);
+    app2d::lateral(rf(0.0, 0.0, SB, sz.height));
     let sr = rf(10.0, 10.0, SB - 44.0, 36.0);
     fill(sr, if dark { rgb(58, 58, 60, 1.0) } else { rgb(228, 228, 233, 1.0) }, 8.0);
     text("\u{E721}", tf!(small), rf(sr.left + 4.0, sr.top, sr.left + 26.0, sr.bottom), gray);
@@ -875,6 +875,7 @@ fn main() {
     t.search = f(15.0, DWRITE_FONT_WEIGHT_NORMAL, L, false, None);
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
+    app2d::com_lateral();
     let Some(h) = create_main("ContatosJanela", &tr("Contatos"), proc_, if aq { 848 } else { 860 }, if aq { 640 } else { 600 }) else { std::process::exit(1) };
     show(h, SW_SHOWNORMAL);
     std::process::exit(run());

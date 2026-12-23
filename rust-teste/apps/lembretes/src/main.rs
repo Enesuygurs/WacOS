@@ -567,7 +567,7 @@ fn paint() {
     let gray = if dark { rgb(152, 152, 157, 1.0) } else { rgb(134, 134, 139, 1.0) };
     clear(if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) });
     let sb = a().sb;
-    fill(rf(0.0, 0.0, sb, sz.height), sidebar_color(), 0.0);
+    app2d::lateral(rf(0.0, 0.0, sb, sz.height));
     fill(rf(sb - 1.0, 0.0, sb, sz.height), if dark { rgb(0, 0, 0, 0.5) } else { rgb(0, 0, 0, 0.08) }, 0.0);
     let tcol = [rgb(10, 132, 255, 1.0), rgb(255, 69, 58, 1.0), if dark { rgb(99, 99, 102, 1.0) } else { rgb(60, 60, 67, 1.0) }, rgb(255, 159, 10, 1.0), rgb(142, 142, 147, 1.0)];
     let tw = (sb - 30.0) / 2.0;
@@ -1362,6 +1362,7 @@ fn main() {
         a().sb = 358.0;
         a().head = 143.0;
     }
+    app2d::com_lateral();
     let Some(h) = create_main("LembretesJanela", &tr("Lembretes"), proc_, 900, if aq { 708 } else { 620 }) else { std::process::exit(1) };
     unsafe {
         SetTimer(h, 1, 20000, None);

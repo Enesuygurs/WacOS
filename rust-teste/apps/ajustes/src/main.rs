@@ -3722,12 +3722,15 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
         } else {
             // sem a Composição, ou no Windows 10 com os cantos desenhados (cantos_win10: sem o quadro do DWM não há mais
             // fundo atrás da lateral translúcida, que ficava quase transparente): o acrílico chapado por baixo
-            if main_dc.is_none() || cantos_win10() {
-                br.SetColor(&acrilico());
+            // (no Sequoia o vidro da janela já aparece ali: tahoe::lateral_sequoia)
+            if main_dc.is_none() || !comum::tahoe::lateral_sequoia(hw, rf(0.0, 0.0, m.side_w, sh), win_r, dark) {
+                if main_dc.is_none() || cantos_win10() {
+                    br.SetColor(&acrilico());
+                    rt.FillRectangle(&rf(0.0, 0.0, m.side_w, sh), &br);
+                }
+                br.SetColor(&pal.side);
                 rt.FillRectangle(&rf(0.0, 0.0, m.side_w, sh), &br);
             }
-            br.SetColor(&pal.side);
-            rt.FillRectangle(&rf(0.0, 0.0, m.side_w, sh), &br);
             br.SetColor(&pal.content);
             rt.FillRectangle(&rf(m.side_w, 0.0, sw, sh), &br);
             if !leo_theme() && !a().dark {

@@ -598,14 +598,17 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) -> Result<()> {
             rt.FillGeometry(hole, &b, None);
         }
     } else {
-        if w10 {
-            // Windows 10: sem o quadro do DWM não há acrílico atrás da lateral translúcida; o fundo chapado do desenho
-            // sem a Composição por baixo
-            b.SetColor(&if dark { col(0.16, 0.16, 0.17, 1.0) } else { app2d::tinted(col(0.925, 0.925, 0.93, 1.0)) });
+        // Windows 10: o vidro do Sequoia vem de tahoe::lateral_sequoia
+        if !comum::tahoe::lateral_sequoia(hw, rf(0.0, 0.0, sw, h), win_r, dark) {
+            if w10 {
+                // sem o quadro do DWM não há acrílico atrás da lateral translúcida; o fundo chapado do desenho sem a
+                // Composição por baixo
+                b.SetColor(&if dark { col(0.16, 0.16, 0.17, 1.0) } else { app2d::tinted(col(0.925, 0.925, 0.93, 1.0)) });
+                rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
+            }
+            b.SetColor(&pal.side);
             rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
         }
-        b.SetColor(&pal.side);
-        rt.FillRectangle(&rf(0.0, 0.0, sw, h), &b);
         b.SetColor(&pal.content);
         rt.FillRectangle(&rf(sw, 0.0, w_, h), &b);
     }

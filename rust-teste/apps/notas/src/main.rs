@@ -1726,12 +1726,16 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
     layout_buttons();
     // a lateral: o acrílico do DWM (com a Composição; sem ela, chapado) com o véu por cima; lista e editor sólidos
     // (Windows 10: sem o quadro do DWM não há acrílico atrás da lateral, que ficava preta; chapado também)
-    if GFX.get().is_none() || cantos_win10() {
-        br.SetColor(&acrilico());
+    // (no Sequoia do Windows 10 o vidro da janela já aparece ali: tahoe::lateral_sequoia)
+    let raio = if IsZoomed(a().hwnd).as_bool() { 0.0 } else { 12.0 };
+    if GFX.get().is_none() || !comum::tahoe::lateral_sequoia(a().hwnd, rf(0.0, 0.0, side_w(), ch), raio, a().dark) {
+        if GFX.get().is_none() || cantos_win10() {
+            br.SetColor(&acrilico());
+            rt.FillRectangle(&rf(0.0, 0.0, side_w(), ch), &br);
+        }
+        br.SetColor(&pal.side);
         rt.FillRectangle(&rf(0.0, 0.0, side_w(), ch), &br);
     }
-    br.SetColor(&pal.side);
-    rt.FillRectangle(&rf(0.0, 0.0, side_w(), ch), &br);
     let gal = a().gallery;
     if gal {
         br.SetColor(&pal.editor);

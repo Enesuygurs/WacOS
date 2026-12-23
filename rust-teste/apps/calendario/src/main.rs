@@ -947,7 +947,7 @@ fn paint() {
     let x0 = if a().side { side_w } else { 0.0 };
     paint_content(x0, sz2, dark, text_c, gray, &rems);
     if a().side {
-        fill(rf(0.0, tb, side_w, sz.height), sidebar_color(), 0.0);
+        app2d::lateral(rf(0.0, tb, side_w, sz.height));
         fill(rf(side_w - 1.0, tb, side_w, sz.height), if dark { rgb(0, 0, 0, 0.5) } else { rgb(0, 0, 0, 0.08) }, 0.0);
         text(&tr("Calendários"), tf("ev"), rf(14.0, tb + 10.0, side_w - 14.0, tb + 30.0), gray);
         let (list_top, footer) = sidebar_list_bounds(sz.height, false);
@@ -1690,6 +1690,7 @@ fn main() {
         a().tb = 112.0;
         a().side_w = 218.5;
     }
+    app2d::com_lateral();
     let Some(h) = create_main("CalendarioJanela", &tr("Calendário"), proc_, if aq { 1137 } else { 1100 }, 760) else { std::process::exit(1) };
     unsafe {
         SetTimer(h, 1, 30000, None);
