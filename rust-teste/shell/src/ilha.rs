@@ -2042,6 +2042,8 @@ pub fn media_start() {
     if shell::foto() || M_THREAD.swap(true, Ordering::Relaxed) {
         return;
     }
+    // com a ilha desligada, o ajuste da busca de capas também vale para a barra de menus
+    CAPA_BUSCA.store(shell::setting("ilha_capa_busca", "1") != "0", Ordering::Relaxed);
     with_m(|m| {
         m.wake = true;
         m.rebind = true;

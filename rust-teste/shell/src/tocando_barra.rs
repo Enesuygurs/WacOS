@@ -227,24 +227,8 @@ fn icone_musica(rt: &ID2D1RenderTarget) -> Option<ID2D1Bitmap> {
     let i = Some(ui::pack_icon("Apple Music")).filter(|f| !f.is_empty()).and_then(|f| ui::load_png(&f))?;
     ui::bitmap(rt, i.w, i.h, &i.px)
 }
-/// o ícone do app da sessão, quando ele está aberto ou no Dock
-fn icone_do_app(rt: &ID2D1RenderTarget, aumid: &str) -> Option<ID2D1Bitmap> {
-    let al = aumid.to_lowercase();
-    if al.is_empty() {
-        return None;
-    }
-    let nome = |c: &str| al.len() > 4 && c.rsplit('\\').next().unwrap_or("").to_lowercase() == al;
-    let a = apps::list().iter_mut().find(|a| a.id.to_lowercase() == format!("aumid:{al}") || nome(&a.id) || nome(&a.exe))?;
-    apps::ensure_icon(a, 64);
-    if a.icon.is_empty() {
-        // ainda sendo lido: desenha de novo daqui a pouco
-        unsafe { SetTimer(s().wnd, T_PASSO, 250, None) };
-        return None;
-    }
-    ui::bitmap(rt, a.iw, a.ih, &a.icon)
-}
 /// a capa numa caixa de `lado`: a que não é quadrada (a de um vídeo) fica inteira, no meio de um quadrado cinza; sem
-/// capa, o ícone do app no meio dele, como no Mac
+/// capa, a nota musical no meio dele (ou `icone`, o do app Música no painel vazio)
 unsafe fn capa(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, x: f32, y: f32, lado: f32, bmp: Option<&ID2D1Bitmap>, icone: Option<ID2D1Bitmap>, p: &Pal) {
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
     let r = rf(x, y, x + lado, y + lado);
@@ -301,8 +285,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
             st.bmp = Some((alvo, st.f.art_gen, b));
         }
         let b = st.bmp.as_ref().and_then(|b| b.2.clone());
-        let icone = if b.is_none() { icone_do_app(&rt, &st.f.aumid) } else { None };
-        capa(dc, &br, M, M, CAPA, b.as_ref(), icone, &p);
+        capa(dc, &br, M, M, CAPA, b.as_ref(), None, &p);
         // o título em até duas linhas (a segunda, com reticências) e, embaixo, o artista e o álbum
         let tit = w(st.f.title.trim());
         let tit = &tit[..];
@@ -381,8 +364,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, fade: f32) {
         dc.FillRectangle(&rf(M, y0, mw - M, y0 + px), &br);
         let cy = y0 + ALT_OUTRO / 2.0;
         let b = if o.capa.is_empty() { None } else { ui::bitmap(&rt, o.aw, o.ah, &o.capa) };
-        let icone = if b.is_none() { icone_do_app(&rt, &o.aumid) } else { None };
-        capa(dc, &br, M, cy - CAPA_OUTRO / 2.0, CAPA_OUTRO, b.as_ref(), icone, &p);
+        capa(dc, &br, M, cy - CAPA_OUTRO / 2.0, CAPA_OUTRO, b.as_ref(), None, &p);
         let (tx, lt) = (M + CAPA_OUTRO + 10.0, mw - 84.0 - (M + CAPA_OUTRO + 10.0));
         if o.artista.is_empty() {
             linha(dc, &br, &w(&o.titulo), tx, cy + 4.6, lt, &tf_tit, p.text);
@@ -720,7 +702,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_TIMER => {
             if w_.0 == T_PASSO {
-                relogio(); // parado, o passo só serviu para o ícone que estava sendo lido
+                relogio();
                 paint();
             } else {
                 let _ = crate::win_painel::timer(h, w_.0);
