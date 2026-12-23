@@ -3045,6 +3045,66 @@ fn lista() -> Vec<Widget> {
         Widget::new(Kind::Music, "musica", "Tocando Agora", MEDIUM, SMALL),
     ]
 }
+/// a janela do fundo de um widget: (janela, com o vidro da Composição)
+unsafe fn cria_fundo(hi: HINSTANCE, dark: bool) -> (HWND, bool) {
+    let mut back = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("ShellWidgetFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+    if back.0.is_null() {
+        return (back, false);
+    }
+    let glass = backdrop::attach(back);
+    if !glass {
+        let _ = DestroyWindow(back);
+        back = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("ShellWidgetFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+        let corner = 2u32;
+        let _ = DwmSetWindowAttribute(back, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
+        ui::acrylic(back, if dark { 0x60201E1E } else { 0x30F6F6F6 });
+    } else {
+        let corner = 1u32;
+        let _ = DwmSetWindowAttribute(back, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
+    }
+    let none = 0xFFFFFFFEu32;
+    let _ = DwmSetWindowAttribute(back, DWMWINDOWATTRIBUTE(34), &none as *const _ as *const _, 4);
+    let off: i32 = 1;
+    let _ = DwmSetWindowAttribute(back, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
+    (back, glass)
+}
+/// o vidro parou de receber o fundo (vidro_vigia): só uma janela nova volta a recebê-lo
+pub fn refaz_vidro() {
+    let st = s();
+    for i in 0..st.w.len() {
+        let (wnd, velho) = (st.w[i].wnd, st.w[i].back);
+        if !st.w[i].on || !st.w[i].glass || wnd.0.is_null() {
+            continue;
+        }
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(velho, &mut r);
+            let hi = HINSTANCE(GetWindowLongPtrW(wnd, GWLP_HINSTANCE) as *mut _);
+            let (nb, glass) = cria_fundo(hi, st.dark);
+            if !glass {
+                if !nb.0.is_null() {
+                    let _ = DestroyWindow(nb);
+                }
+                continue;
+            }
+            st.placing = true;
+            let _ = SetWindowPos(nb, velho, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+            // o widget passa para o dono novo antes de o antigo sair: o Windows destrói o que pertence a ele
+            SetWindowLongPtrW(wnd, GWLP_HWNDPARENT, nb.0 as isize);
+            st.placing = false;
+            apps::ours().retain(|w| *w != velho);
+            apps::ours().push(nb);
+            st.w[i].back = nb;
+            if IsWindowVisible(velho).as_bool() {
+                let _ = ShowWindow(nb, SW_SHOWNOACTIVATE);
+            }
+            place_at_desktop(i);
+            paint(i);
+            backdrop::detach(velho);
+            let _ = DestroyWindow(velho);
+        }
+    }
+}
 pub fn create(hi: HINSTANCE) -> bool {
     let st = s();
     unsafe {
@@ -3066,25 +3126,11 @@ pub fn create(hi: HINSTANCE) -> bool {
     load_cache();
     for i in 0..st.w.len() {
         unsafe {
-            let mut back = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("ShellWidgetFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+            let (back, glass) = cria_fundo(hi, st.dark);
             if back.0.is_null() {
                 continue;
             }
-            let glass = backdrop::attach(back);
-            if !glass {
-                let _ = DestroyWindow(back);
-                back = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("ShellWidgetFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
-                let corner = 2u32;
-                let _ = DwmSetWindowAttribute(back, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
-                ui::acrylic(back, if st.dark { 0x60201E1E } else { 0x30F6F6F6 });
-            } else {
-                let corner = 1u32;
-                let _ = DwmSetWindowAttribute(back, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
-            }
-            let none = 0xFFFFFFFEu32;
-            let _ = DwmSetWindowAttribute(back, DWMWINDOWATTRIBUTE(34), &none as *const _ as *const _, 4);
             let off: i32 = 1;
-            let _ = DwmSetWindowAttribute(back, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
             let wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("ShellWidget"), pc(&wz(st.w[i].name)), WS_POPUP, 0, 0, 10, 10, back, None, hi, None).unwrap_or_default();
             st.w[i].back = back;
             st.w[i].glass = glass;

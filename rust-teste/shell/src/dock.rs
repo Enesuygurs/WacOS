@@ -2186,14 +2186,23 @@ unsafe fn tenta_vidro(st: &mut D) {
         return;
     }
     st.vidro_tentado = agora.max(1);
+    let Some(velho) = troca_fundo(st) else { return };
+    if !velho.0.is_null() {
+        let _ = DestroyWindow(velho);
+    }
+    log!("dock: vidro da Composição recuperado (a 1ª tentativa falhou)");
+}
+/// põe no lugar da janela do fundo uma nova, com o vidro; devolve a antiga, que quem chama destrói
+unsafe fn troca_fundo(st: &mut D) -> Option<HWND> {
     let hi = HINSTANCE(GetWindowLongPtrW(st.icons, GWLP_HINSTANCE) as *mut _);
     let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
-    let Ok(nb) = CreateWindowExW(ex, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None) else { return };
+    let Ok(nb) = CreateWindowExW(ex, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None) else { return None };
     if !backdrop::attach(nb) {
         let _ = DestroyWindow(nb);
-        return;
+        return None;
     }
     let velho = st.back;
+    backdrop::detach(velho);
     apps::ours().retain(|w| *w != velho);
     apps::ours().push(nb);
     st.back = nb;
@@ -2213,10 +2222,33 @@ unsafe fn tenta_vidro(st: &mut D) {
     let _ = DwmSetWindowAttribute(nb, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const c_void, 4);
     let no_border: u32 = 0xFFFF_FFFE;
     let _ = DwmSetWindowAttribute(nb, DWMWINDOWATTRIBUTE(34), &no_border as *const _ as *const c_void, 4);
-    if !velho.0.is_null() {
-        let _ = DestroyWindow(velho);
+    Some(velho)
+}
+/// o vidro parou de receber o fundo (vidro_vigia): só uma janela nova volta a recebê-lo
+pub fn refaz_vidro() {
+    each(|| unsafe {
+        let st = d();
+        if !st.glass || st.icons.0.is_null() {
+            return;
+        }
+        if let Some(velho) = troca_fundo(st) {
+            paint_back(); // a nova já aparece no lugar antes de a antiga sair
+            let _ = DestroyWindow(velho);
+        }
+    });
+}
+/// o fundo do Dock principal na tela e a cor que ele tem com o vidro morto (a tinta sobre o preto); None se agora não
+/// dá para medir
+pub fn vidro_a_medir() -> Option<(HWND, RECT, [u8; 3])> {
+    let _g = UseView::new(0);
+    let st = d();
+    if !st.glass || st.reveal < 0.99 || backdrop::liquid() || leo() || s1() || !unsafe { IsWindowVisible(st.back) }.as_bool() {
+        return None;
     }
-    log!("dock: vidro da Composição recuperado (a 1ª tentativa falhou)");
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(st.back, &mut r) }.ok()?;
+    let t = backdrop::adjust_tint(glass_tint());
+    Some((st.back, r, [t.r, t.g, t.b].map(|v| (v * t.a * 255.0).round() as u8)))
 }
 fn paint_back() {
     let st = d();
