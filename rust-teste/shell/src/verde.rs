@@ -278,7 +278,13 @@ mod tiling {
                 backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: R * sc, ..Default::default() }], tint, 24.0);
             } else {
                 // a mesma tinta dos outros menus e painéis do Sequoia (a 85 % ele saía chapado)
-                let tint = crate::som::tinta_sequoia(dark);
+                let tint = if comum::tema::sequoia() && !liquid::system1() {
+                    crate::som::tinta_sequoia(dark)
+                } else if dark {
+                    col(0.165, 0.165, 0.172, 0.85)
+                } else {
+                    col(0.96, 0.96, 0.965, 0.77)
+                };
                 backdrop::set(st.back, wpx as f32, hpx as f32, R * sc, tint);
             }
             backdrop::fade(st.back, 1.0, 1.0, 0.0, 0.0);

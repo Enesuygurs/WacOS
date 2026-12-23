@@ -814,7 +814,9 @@ pub(crate) struct Pal {
 /// a tinta dos painéis da barra de menus no Sequoia (Wi-Fi, Som, Central de Controle, Tempo e IA): a mesma dos menus
 /// dos apps e de contexto (comum::ctxmenu), para todos saírem com o mesmo cinza
 pub(crate) fn tinta_sequoia(escuro: bool) -> Cor {
-    if escuro {
+    if escuro && (!comum::tema::sequoia() || liquid::system1()) {
+        col(0.17, 0.17, 0.18, 0.80) // Leopard e System 1 ficam com a tinta de antes
+    } else if escuro {
         // medido no macOS 15: 46 sobre um fundo de 30 e 158 sobre um de 241
         col(0.25, 0.25, 0.255, 0.47)
     } else {
