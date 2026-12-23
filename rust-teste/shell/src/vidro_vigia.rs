@@ -259,7 +259,7 @@ pub fn tique() {
         return; // o valor Shell do Winlogon está emprestado ao Explorador: reabrir agora o deixaria errado
     }
     // em tela cheia nada aparece por cima nem o Shell reabre: a medida fica para depois
-    if backdrop::sem_transparencia() || principal::is_fullscreen(unsafe { GetForegroundWindow() }) {
+    if backdrop::sem_transparencia() || em_tela_cheia() {
         return;
     }
     v.marcadas.retain(|m| *m > agora);
@@ -318,8 +318,13 @@ fn mede() {
         }
     }
 }
+/// um jogo ou vídeo em tela cheia em qualquer monitor, mesmo com o foco num app do outro
+fn em_tela_cheia() -> bool {
+    principal::tela_cheia() || principal::is_fullscreen(unsafe { GetForegroundWindow() })
+}
 fn reabre(v: &mut Vigia) {
-    if crate::mesa::trocando_shell() {
+    // o jogo pode ter aberto no meio da medida
+    if crate::mesa::trocando_shell() || em_tela_cheia() {
         v.marcadas.push(AGORA.load(Ordering::Relaxed) + 1 + COBERTO_ESPERA);
         return;
     }
