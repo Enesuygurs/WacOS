@@ -490,7 +490,7 @@ fn le_outros() {
                     }
                     None => {
                         ilha::guarda_capa(&chave, None);
-                        None
+                        ilha::capa_guardada(&chave).flatten() // a que veio da internet
                     }
                 };
                 if let Some(mut i) = img {
@@ -782,7 +782,7 @@ pub fn na_barra() -> bool {
     if shell::foto() {
         return std::env::args().any(|a| a.starts_with("--painel=tocando"));
     }
-    ilha::media_start_barra(); // a mesma thread da Ilha, mesmo com ela desligada
+    ilha::media_start(); // a mesma thread da Ilha, mesmo com ela desligada
     v == "1" || s().f.has
 }
 /// modo foto: --painel=tocando[:vazio][:tocando][:larga|semcapa][:título;artista;álbum;posição;duração]
