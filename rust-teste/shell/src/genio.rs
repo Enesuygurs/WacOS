@@ -35,6 +35,7 @@ const MAX_STRIPS: i32 = 120; // uma faixa a cada ~5 px de janela: a curva do fun
 pub(crate) const DURATION: f32 = 0.52; // s, ritmo equilibrado do efeito Gênio no macOS
 const WM_GN_FRAME: u32 = WM_APP + 90;
 const WM_GN_MEDIA: u32 = WM_APP + 91;
+const WM_GN_PASSO: u32 = WM_APP + 92; // o passo do fim que o timer não trouxe a tempo
 const MAX_LEVELS: usize = 6;
 const T_BACK: usize = 1;
 const T_END: usize = 2;
@@ -110,6 +111,8 @@ struct Comp {
     ok: bool,
     tried: bool,
     active: bool,
+    /// o próximo passo do fim (T_END, T_SETTLE ou T_FADE; 0 = nenhum) e a hora dele em ms
+    prox: (usize, f64),
     strips: Vec<Strip>,
     gen: u32,
     /// placa de vídeo integrada/fraca (pouca memória própria): menos faixas (issue #150)
@@ -484,8 +487,59 @@ fn finish_comp() {
         let _ = ShowWindow(c().wnd, SW_HIDE);
     }
     c().active = false;
+    c().prox = (0, 0.0);
     s().running = false;
     end_common();
+}
+/// marca o próximo passo do fim: pelo timer ou, com a fila cheia, pelo quadro do Dock (vigia)
+fn agenda(id: usize, ms: u32) {
+    let cm = c();
+    cm.prox = (id, anim::now() + ms as f64);
+    unsafe {
+        SetTimer(cm.wnd, id, ms, None);
+    }
+}
+/// issue #1097: o WM_TIMER só sai com a fila vazia, e os quadros do Dock não a deixam esvaziar. A folga deixa o timer
+/// chegar primeiro quando ele consegue
+const FOLGA_MS: f64 = 30.0;
+fn vencido(prox: (usize, f64), agora: f64) -> Option<usize> {
+    (prox.0 != 0 && agora >= prox.1 + FOLGA_MS).then_some(prox.0)
+}
+fn passo(id: usize) {
+    let cm = c();
+    if cm.prox.0 != id {
+        return; // já feito pelo outro caminho
+    }
+    cm.prox = (0, 0.0);
+    unsafe {
+        let _ = KillTimer(cm.wnd, id);
+    }
+    match id {
+        T_END => {
+            if s().a.restore {
+                // o último quadro fica enquanto a janela redesenha
+                real_back();
+                if c().prox.0 != 0 || !c().active {
+                    return; // real_back despacha mensagens: outra janela já começou a animação dela
+                }
+                unsafe {
+                    let _ = SetWindowPos(cm.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                // como no T_BACK: subir a camada depois do real_back também a punha acima do Dock até o fim
+                dock::raise();
+                agenda(T_SETTLE, 320);
+            } else {
+                finish_comp();
+            }
+        }
+        T_SETTLE => {
+            if !fade_out() {
+                finish_comp();
+            }
+        }
+        T_FADE => finish_comp(),
+        _ => {}
+    }
 }
 /// fim do restaurar: a última imagem some aos poucos por cima da janela de verdade (que já redesenhou por baixo), em vez
 /// de sair de uma vez; assim o contorno e o que mudou na janela aparecem num esmaecer (issue #155). false: sai já
@@ -503,8 +557,8 @@ fn fade_out() -> bool {
         if fx.SetOpacity(&an).is_err() || dev.Commit().is_err() {
             return false;
         }
-        SetTimer(cm.wnd, T_FADE, ms.round() as u32 + 20, None);
     }
+    agenda(T_FADE, ms.round() as u32 + 20);
     true
 }
 /// diagnóstico (arquivo bin\genio-diag presente): grava a imagem que vai para a placa, para ver os cantos
@@ -781,14 +835,48 @@ unsafe extern "system" fn barra_cb(w_: HWND, l: LPARAM) -> BOOL {
     }
     TRUE
 }
-/// a faixa do Mac (janela separada, modo 1) não entra na foto da janela: sem ela, o gênio mostrava o desenho de
-/// título do próprio app (WinUI: título à esquerda e fechar à direita) que a faixa cobre na tela. Compõe a faixa
-/// por cima da foto, no lugar dela. Com a faixa ainda na tela (minimizar: ela só some depois da foto, ver
-/// comp_start), a cópia é da tela mesma (BitBlt): é a faixa já composta sobre a barra do app, com o alfa certo.
-/// Escondida (restaurar, ou outra janela por cima dela), o PrintWindow dela devolve o desenho pré-multiplicado
-/// sobre preto e o alfa todo 255 (medido 14/12/2026, visível e escondida dão os mesmos pixels): o preto puro é
-/// o transparente e fica de fora; o resto entra opaco. Uma barra pintada de preto puro perde o fundo nesse
-/// caminho, mas os botões e o título entram
+// A miniatura da faixa tem fundo preto nas partes transparentes. Na cópia
+// direta da tela esses pixels já foram compostos e o preto deve ser preservado.
+fn colar_faixa(px: &mut [u32], largura: usize, faixa: &[u8], passo: usize, dx: i32, dy: i32, na_tela: bool) -> usize {
+    let mut postos = 0;
+    for (y, linha) in faixa.chunks_exact(passo).enumerate() {
+        let ty = dy + y as i32;
+        if ty < 0 || ty as usize >= px.len() / largura {
+            continue;
+        }
+        for (x, bgra) in linha.chunks_exact(4).enumerate() {
+            let tx = dx + x as i32;
+            if tx < 0 || tx as usize >= largura {
+                continue;
+            }
+            let cor = u32::from_le_bytes([bgra[0], bgra[1], bgra[2], 255]);
+            if !na_tela && cor == 0xFF00_0000 {
+                continue;
+            }
+            px[ty as usize * largura + tx as usize] = cor;
+            postos += 1;
+        }
+    }
+    postos
+}
+
+#[test]
+fn faixa_do_dwm_preserva_o_fundo_e_recorta_as_bordas() {
+    let mut px = [7; 4];
+    let faixa = [9, 8, 7, 0, 0, 0, 0, 255, 1, 2, 3, 0, 4, 5, 6, 0];
+    assert_eq!(colar_faixa(&mut px, 2, &faixa, 16, -1, 1, false), 1);
+    assert_eq!(px, [7, 7, 7, 0xff03_0201]);
+}
+
+#[test]
+fn faixa_da_tela_mantem_preto_opaco() {
+    let mut px = [7; 4];
+    let faixa = [9, 8, 7, 0, 0, 0, 0, 255];
+    assert_eq!(colar_faixa(&mut px, 2, &faixa, 4, 0, -1, true), 1);
+    assert_eq!(px, [0xff00_0000, 7, 7, 7]);
+}
+
+/// A faixa do Mac (janela separada, modo 1) não entra na foto da janela.
 fn compoe_barra(h: HWND, px: &mut [u32], w_: i32, hh: i32, win: RECT) {
     unsafe {
         let mut b = (h, HWND::default());
@@ -812,40 +900,29 @@ fn compoe_barra(h: HWND, px: &mut [u32], w_: i32, hh: i32, win: RECT) {
                 let sob = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
                 sob == barra || sob == h
             });
+        // A faixa pertence à thread do aplicativo. PrintWindow nela pode
+        // bloquear o Dock ao restaurar. A foto do DWM usa uma janela nossa.
+        // Sem miniatura, a animação prossegue com a imagem original.
+        if !na_tela {
+            let origem = RECT { left: 0, top: 0, right: bw, bottom: bh };
+            if let Some((foto, largura, _)) = crate::fotojanela::window(barra, origem, 0.0) {
+                let postos = colar_faixa(px, w_ as usize, &foto, largura as usize * 4, dx, dy, false);
+                log!("gênio: faixa composta na foto (DWM, {postos} px)");
+            }
+            return;
+        }
         let sdc = GetDC(None);
         let mdc = CreateCompatibleDC(sdc);
         let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut();
         if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
             let old = SelectObject(mdc, bm);
-            let ok = if na_tela {
-                BitBlt(mdc, 0, 0, bw, bh, sdc, br.left, br.top, SRCCOPY | CAPTUREBLT).is_ok()
-            } else {
-                PrintWindow(barra, mdc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool()
-            };
-            if ok {
+            if BitBlt(mdc, 0, 0, bw, bh, sdc, br.left, br.top, SRCCOPY | CAPTUREBLT).is_ok() {
                 let _ = GdiFlush();
-                let src = std::slice::from_raw_parts(bits as *const u32, (bw * bh) as usize);
-                let mut postos = 0usize;
-                for y in 0..bh {
-                    let ty = dy + y;
-                    if ty < 0 || ty >= hh {
-                        continue;
-                    }
-                    for x in 0..bw {
-                        let tx = dx + x;
-                        if tx < 0 || tx >= w_ {
-                            continue;
-                        }
-                        let sp = src[(y * bw + x) as usize];
-                        if !na_tela && sp & 0xFF_FFFF == 0 {
-                            continue; // o transparente do PrintWindow
-                        }
-                        px[(ty * w_ + tx) as usize] = sp | 0xFF00_0000;
-                        postos += 1;
-                    }
-                }
-                log!("gênio: faixa composta na foto ({}, {postos} px)", if na_tela { "tela" } else { "print" });
+                let passo = bw as usize * 4;
+                let src = std::slice::from_raw_parts(bits as *const u8, passo * bh as usize);
+                let postos = colar_faixa(px, w_ as usize, src, passo, dx, dy, true);
+                log!("gênio: faixa composta na foto (tela, {postos} px)");
             }
             SelectObject(mdc, old);
             let _ = DeleteObject(bm);
@@ -1360,9 +1437,7 @@ fn comp_start(h: HWND) -> bool {
         hide_cap(); // o compositor já está na tela: a foto parada sai
     }
     // restaurar: a janela de verdade só volta no fim, por baixo do último quadro (nada cobre o resto da tela)
-    unsafe {
-        SetTimer(c().wnd, T_END, (d * 1000.0).round() as u32 + 20, None);
-    }
+    agenda(T_END, (d * 1000.0).round() as u32 + 20);
     log!("gênio (compositor): {total} faixas em {} níveis, foto {sw}x{sh} em {t_snap:.1} ms, faixas até {t_strips:.1} ms, preparo {:.1} ms; o resto é com o DWM", c().levels, anim::now() - t0);
     dock::update();
     true
@@ -1394,25 +1469,14 @@ unsafe extern "system" fn comp_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                 let _ = SetWindowPos(cm.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 dock::raise();
             }
-            T_END => {
-                let _ = KillTimer(h, T_END);
-                if s().a.restore {
-                    // o último quadro fica enquanto a janela redesenha
-                    real_back();
-                    let _ = SetWindowPos(cm.wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    SetTimer(h, T_SETTLE, 320, None);
-                } else {
-                    finish_comp();
-                }
-            }
-            T_SETTLE => {
-                let _ = KillTimer(h, T_SETTLE);
-                if !fade_out() {
-                    finish_comp();
-                }
-            }
-            T_FADE => finish_comp(),
-            _ => {}
+            id => passo(id),
+        }
+        return LRESULT(0);
+    }
+    if m == WM_GN_PASSO && h == cm.wnd {
+        // confere de novo: o timer ou outra animação podem ter chegado antes
+        if let Some(id) = vencido(cm.prox, anim::now()) {
+            passo(id);
         }
         return LRESULT(0);
     }
@@ -1797,8 +1861,17 @@ fn wanted(h: HWND) -> bool {
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         // janelas de moldura própria (Chromium maximizado, ChatGPT, Spotify...) vêm sem WS_CAPTION: o gênio as recusava e
         // elas sumiam sem animação. Quem tem o botão de minimizar também vale (como no #494 da edição C++)
-        !ex.contains(WS_EX_TOOLWINDOW) && st.0 & (WS_CAPTION.0 | WS_MINIMIZEBOX.0) != 0 && !jogo_sem_animacao(h)
+        !ex.contains(WS_EX_TOOLWINDOW) && st.0 & (WS_CAPTION.0 | WS_MINIMIZEBOX.0) != 0 && !frameless_overlay(st, ex) && !jogo_sem_animacao(h)
     }
+}
+/// issue #658: a floating panel with no native frame (the Recordly HUD) is mostly transparent, and the snapshot is made
+/// opaque, so the empty area around it showed up as a black box. The open animation already skips these windows
+fn frameless_overlay(st: WINDOW_STYLE, ex: WINDOW_EX_STYLE) -> bool {
+    let framed = st.0 & WS_CAPTION.0 == WS_CAPTION.0 || st.contains(WS_THICKFRAME);
+    !framed && (ex.contains(WS_EX_TOPMOST) || ex.contains(WS_EX_LAYERED))
+}
+fn is_frameless_overlay(h: HWND) -> bool {
+    unsafe { frameless_overlay(WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32), WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32)) }
 }
 /// jogo (pela classe da janela ou pelo programa): com "Animar jogos ao minimizar" desligado (o padrão), o jogo
 /// minimiza e volta na hora, sem o gênio/escala; no Alt+Tab de um jogo em tela cheia não se espera a animação acabar
@@ -2163,6 +2236,12 @@ pub fn vigia() {
     if !compositor_running() {
         return;
     }
+    if vencido(c().prox, anim::now()).is_some() {
+        // fora do quadro: de dentro dele só o Dock deste monitor se atualizaria no fim
+        unsafe {
+            let _ = PostMessageW(c().wnd, WM_GN_PASSO, WPARAM(0), LPARAM(0));
+        }
+    }
     let st = s();
     let limite = (st.a.dur as f64) * 1000.0 + 20.0 + 320.0 + (FADE_MS * anim::velocidade()) as f64 + 1500.0;
     let passou = anim::now() - st.a.t0;
@@ -2228,7 +2307,7 @@ pub fn phase(h: HWND) -> i32 {
 }
 /// clique na miniatura do Dock: a janela sai do lugar dela (tela) e volta pelo funil
 pub fn restore(h: HWND, from_slot: RECT) -> bool {
-    if s().ov.0.is_null() || !ligado() || jogo_sem_animacao(h) {
+    if s().ov.0.is_null() || !ligado() || is_frameless_overlay(h) || jogo_sem_animacao(h) {
         return false;
     }
     start(h, from_slot, true);
@@ -2244,4 +2323,31 @@ pub fn restore_auto(h: HWND) -> bool {
         return restore(h, from);
     }
     false
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn transparent_overlays_skip_the_genie_but_app_windows_keep_it() {
+        // Electron transparent + alwaysOnTop: no caption or sizing border, minimize box kept
+        assert!(frameless_overlay(WS_MINIMIZEBOX | WS_SYSMENU, WS_EX_TOPMOST));
+        assert!(frameless_overlay(WS_MINIMIZEBOX, WS_EX_LAYERED));
+        // custom title bars keep the sizing border; a pinned normal window keeps its caption
+        assert!(!frameless_overlay(WS_THICKFRAME | WS_MINIMIZEBOX, WS_EX_TOPMOST));
+        assert!(!frameless_overlay(WS_CAPTION | WS_MINIMIZEBOX, WS_EX_TOPMOST));
+        assert!(!frameless_overlay(WS_MINIMIZEBOX, WINDOW_EX_STYLE(0)));
+    }
+}
+#[cfg(test)]
+mod testes_fim {
+    use super::*;
+    #[test]
+    fn passo_atrasado_sai_pelo_quadro_do_dock() {
+        assert_eq!(vencido((0, 0.0), 9999.0), None); // nada marcado
+        assert_eq!(vencido((T_END, 1000.0), 1000.0), None); // ainda na folga: é a vez do timer
+        assert_eq!(vencido((T_END, 1000.0), 1000.0 + FOLGA_MS), Some(T_END));
+        assert_eq!(vencido((T_SETTLE, 1000.0), 5000.0), Some(T_SETTLE));
+    }
 }

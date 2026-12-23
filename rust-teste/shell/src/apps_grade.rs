@@ -10,7 +10,7 @@ pub struct Medida {
     /// lado do ícone em pixels da tela
     pub lado: u32,
     estilo: String,
-    escuro: bool,
+    tema: ui::IconTheme,
     cela: bool,
     /// começo da chave de cada ícone no cache
     prefixo: String,
@@ -27,7 +27,8 @@ impl Medida {
 pub fn medida(k: f32) -> Medida {
     let cela = shell::setting("dock_icones_cinza", "1") == "1";
     let lado = (app_icon() * k).round().max(16.0) as u32;
-    let m = Medida { lado, estilo: ui::icon_style(), escuro: ui::dark(), cela, prefixo: format!("grade:{lado}:{}:{}:", cela as i32, ui::icon_style_key()) };
+    let (estilo, chave, tema) = ui::estilo_memo();
+    let m = Medida { lado, estilo, tema, cela, prefixo: format!("grade:{lado}:{}:{chave}:", cela as i32) };
     static ULTIMA: Global<String> = Global::new(String::new());
     if *ULTIMA.get() != m.prefixo {
         let fica = |c: &String| !c.starts_with("grade:") || c.starts_with(&m.prefixo);
@@ -138,7 +139,7 @@ fn monta(mut img: ui::Img, pequeno: bool, m: &Medida) -> ui::Img {
         dock::arredonda_cantos(img.w, img.h, &mut img.px);
     }
     let (x, y, w, h) = caixa(&img); // antes do estilo: o transparente deixa tudo translúcido
-    ui::style_icon_com(img.w, img.h, &mut img.px, &m.estilo, m.escuro);
+    ui::style_icon_com(img.w, img.h, &mut img.px, &m.estilo, m.tema);
     // o desenho no tamanho do corpo e no centro; a sombra do ícone do Mac vem junto, em volta
     let k = alvo as f32 / w.max(h) as f32;
     let (cx, cy) = ((x as f32 + w as f32 / 2.0) * k, (y as f32 + h as f32 / 2.0) * k);
@@ -293,7 +294,7 @@ mod testes {
     use super::*;
 
     fn m(lado: u32, estilo: &str) -> Medida {
-        Medida { lado, estilo: estilo.into(), escuro: true, cela: true, prefixo: String::new() }
+        Medida { lado, estilo: estilo.into(), tema: ui::IconTheme { dark: true, gpu: false, tint: 0 }, cela: true, prefixo: String::new() }
     }
     /// um disco azul (fora do formato do Mac) ou um quadrado cheio
     fn img(n: u32, disco: bool) -> ui::Img {

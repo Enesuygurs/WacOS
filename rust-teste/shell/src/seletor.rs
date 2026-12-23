@@ -416,7 +416,7 @@ fn paint_leopard() {
         br.SetColor(&col(1.0, 1.0, 1.0, 0.22));
         dc.DrawRoundedRectangle(&comum::rr(rf(0.5, 0.5, pw - 0.5, ph - 0.5), r - 0.5, r - 0.5), &br, 1.0, None);
         // "Animações líquidas": o quadrado cinza do escolhido anda e estica na mola BLOB do rust-glass (sem o vidro)
-        let liq = comum::liquido::ligado() && !anim::reduce_motion() && st.sel < st.list.len();
+        let liq = comum::liquido::ligado() && shell::setting("alttab_liquido", "0") == "1" && !anim::reduce_motion() && st.sel < st.list.len();
         if liq {
             let (t, _) = sel_liquida(st.sel, m.pitch, m.tile, m.pad_top);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.20));
@@ -536,7 +536,7 @@ fn paint() {
         // "Animações líquidas": o escolhido anda como a bolha da TabBar do rust-glass (pula para a lente na troca, estica
         // na viagem e assenta sem tremer); a lente BLOB vem depois dos ícones, dobrando-os
         // (o movimento em todos os temas; o vidro da lente só no Tahoe/Golden Gate)
-        let liq = comum::liquido::ligado() && !anim::reduce_motion();
+        let liq = comum::liquido::ligado() && shell::setting("alttab_liquido", "0") == "1" && !anim::reduce_motion();
         let bolha = if liq && st.sel < st.list.len() { Some(sel_liquida(st.sel, m.pitch, m.tile, m.pad_top)) } else { None };
         if let Some((r_, _)) = bolha {
             if tahoe {
@@ -1095,8 +1095,8 @@ pub fn key(vk: u32) {
             }
             st.sel = st.sel.min(st.list.len() - 1);
             fechar_janelas();
-            st.visible = false; // o painel encolhe: mostra de novo, recentrado
-            show();
+            // o painel encolhe e fica no meio. O show() aqui punha o vidro por cima dos ícones, com a janela já na tela
+            reposition();
         }
         x if x == 'H' as u32 => {
             if let Some(a) = selected_id().and_then(|i| apps::find_by_id(&i)) {

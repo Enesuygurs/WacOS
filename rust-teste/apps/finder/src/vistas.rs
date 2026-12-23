@@ -346,6 +346,7 @@ pub fn on_tag_view_result(res: crate::listing::TagViewResult) {
                 for e in s().items.iter_mut() {
                     e.sel = sel.contains(&e.path);
                 }
+                rename_segue();
                 let f = s().items.iter().position(|e| e.sel).map(|x| x as i32).unwrap_or(-1);
                 s().focus = f;
                 s().anchor = f;
@@ -793,8 +794,13 @@ pub fn start_rename(i: i32) {
     if i < 0 || i as usize >= s().items.len() {
         return;
     }
+    // na Lixeira o caminho é o arquivo interno ($R...): com outro nome ele se separava do registro que o restaura
+    if s().tag_view == VIEW_TRASH {
+        return;
+    }
     select_only(i);
     s().rename_idx = i;
+    s().rename_path = s().items[i as usize].path.clone();
     let e = s().items[i as usize].clone();
     let n = e.label.clone(); // atalhos: edita sem o ".lnk"
     s().rename.set_text(&n, false);
@@ -845,10 +851,17 @@ pub(crate) fn rename_no_replace(de: &str, para: &str) -> std::result::Result<(),
 }
 /// o alerta do Finder do Mac para nome repetido
 fn name_taken(nome: &str) {
-    let q = format!("{}“{nome}”{}", tr("O nome "), tr(" já está sendo usado. Escolha outro nome."));
+    let q = format!("{}{}{nome}{}{}", tr("O nome "), tr("“"), tr("”"), tr(" já está sendo usado. Escolha outro nome."));
     app2d::message_box(&q, "Finder", MB_OK | MB_ICONWARNING);
 }
+/// a lista foi refeita com o campo aberto: o campo segue o item (ou fecha, se ele saiu da lista)
+pub fn rename_segue() {
+    if s().rename_idx >= 0 {
+        s().rename_idx = s().items.iter().position(|e| e.path == s().rename_path).map_or(-1, |i| i as i32);
+    }
+}
 pub fn end_rename(commit: bool) {
+    rename_segue();
     if s().rename_idx < 0 {
         return;
     }

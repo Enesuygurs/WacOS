@@ -11,6 +11,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use comum::tr_pick;
+
 pub fn is_zip_ext(ext: &str) -> bool {
     ext.eq_ignore_ascii_case("zip")
 }
@@ -119,7 +121,7 @@ pub fn format_csv_table(raw: &str, delim: char, max_rows: usize, max_cols: usize
         }
     }
     if truncated {
-        out.push(format!("… ({} rows shown)", max_rows));
+        out.push(format!("… ({})", tr_pick("{} linhas mostradas", "{} rows shown").replace("{}", &max_rows.to_string())));
     }
     out
 }
@@ -261,10 +263,10 @@ pub fn format_markdown_reader(raw: &str) -> Vec<String> {
 
 pub fn format_zip_summary(path: &str, max_entries: usize) -> Vec<String> {
     let Ok(f) = File::open(path) else {
-        return vec!["Unable to open ZIP archive.".into()];
+        return vec![tr_pick("Não foi possível abrir o arquivo ZIP.", "Unable to open ZIP archive.")];
     };
     let Ok(mut arc) = zip::ZipArchive::new(f) else {
-        return vec!["Invalid or encrypted ZIP archive.".into()];
+        return vec![tr_pick("Arquivo ZIP inválido ou criptografado.", "Invalid or encrypted ZIP archive.")];
     };
     let total = arc.len();
     let mut entries: Vec<(String, u64, bool)> = Vec::new();
@@ -290,48 +292,53 @@ pub fn format_zip_summary(path: &str, max_entries: usize) -> Vec<String> {
     let ratio = if sum_uncomp > 0 { 100.0 - (sum_comp as f64 * 100.0 / sum_uncomp as f64) } else { 0.0 };
     let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut out = vec![
-        format!("ZIP Archive: {name}"),
-        format!("Entries: {file_count} files, {dir_count} folders"),
-        format!("Size: {} bytes -> {} bytes ({:.1}% saved)", sum_uncomp, sum_comp, ratio.max(0.0)),
+        format!("{}: {name}", tr_pick("Arquivo ZIP", "ZIP Archive")),
+        tr_pick("Itens: {a} arquivos, {p} pastas", "Entries: {a} files, {p} folders").replace("{a}", &file_count.to_string()).replace("{p}", &dir_count.to_string()),
+        tr_pick("Tamanho: {a} bytes -> {b} bytes ({p}% a menos)", "Size: {a} bytes -> {b} bytes ({p}% saved)")
+            .replace("{a}", &sum_uncomp.to_string())
+            .replace("{b}", &sum_comp.to_string())
+            .replace("{p}", &format!("{:.1}", ratio.max(0.0))),
         "──────────────────────────────────────────────────".into(),
     ];
     for (n, sz, is_d) in entries {
         if is_d {
-            out.push(format!("[dir]   {n}"));
+            out.push(format!("[{}]   {n}", tr_pick("pasta", "dir")));
         } else {
             out.push(format!("{sz:>9} B  {n}"));
         }
     }
     if total > max_entries {
-        out.push(format!("… and {} more entries", total - max_entries));
+        out.push(format!("… {}", tr_pick("e mais {} itens", "and {} more entries").replace("{}", &(total - max_entries).to_string())));
     }
     out
 }
 
-pub fn detect_magic(b: &[u8]) -> &'static str {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") { return "PNG image"; }
-    if b.starts_with(&[0xFF, 0xD8, 0xFF]) { return "JPEG image"; }
-    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { return "GIF image"; }
-    if b.starts_with(b"RIFF") && b.len() >= 12 && &b[8..12] == b"WEBP" { return "WebP image"; }
-    if b.starts_with(b"%PDF-") { return "PDF document"; }
-    if b.starts_with(b"PK\x03\x04") || b.starts_with(b"PK\x05\x06") { return "ZIP archive"; }
-    if b.starts_with(b"MZ") { return "Windows PE executable / DLL"; }
-    if b.starts_with(b"\x7FELF") { return "ELF binary"; }
-    if b.starts_with(b"SQLite format 3\0") { return "SQLite 3 database"; }
-    if b.starts_with(b"7z\xBC\xAF\x27\x1C") { return "7-Zip archive"; }
-    if b.starts_with(b"Rar!\x1A\x07") { return "RAR archive"; }
-    if b.starts_with(b"\x1F\x8B") { return "GZIP compressed stream"; }
-    if b.len() >= 8 && &b[4..8] == b"ftyp" { return "ISO BMFF / MP4 container"; }
-    "Binary data"
+pub fn detect_magic(b: &[u8]) -> (&'static str, &'static str) {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") { return ("Imagem PNG", "PNG image"); }
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) { return ("Imagem JPEG", "JPEG image"); }
+    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { return ("Imagem GIF", "GIF image"); }
+    if b.starts_with(b"RIFF") && b.len() >= 12 && &b[8..12] == b"WEBP" { return ("Imagem WebP", "WebP image"); }
+    if b.starts_with(b"%PDF-") { return ("Documento PDF", "PDF document"); }
+    if b.starts_with(b"PK\x03\x04") || b.starts_with(b"PK\x05\x06") { return ("Arquivo ZIP", "ZIP archive"); }
+    if b.starts_with(b"MZ") { return ("Executável PE do Windows / DLL", "Windows PE executable / DLL"); }
+    if b.starts_with(b"\x7FELF") { return ("Binário ELF", "ELF binary"); }
+    if b.starts_with(b"SQLite format 3\0") { return ("Banco de dados SQLite 3", "SQLite 3 database"); }
+    if b.starts_with(b"7z\xBC\xAF\x27\x1C") { return ("Arquivo 7-Zip", "7-Zip archive"); }
+    if b.starts_with(b"Rar!\x1A\x07") { return ("Arquivo RAR", "RAR archive"); }
+    if b.starts_with(b"\x1F\x8B") { return ("Dados comprimidos GZIP", "GZIP compressed stream"); }
+    if b.len() >= 8 && &b[4..8] == b"ftyp" { return ("Contêiner ISO BMFF / MP4", "ISO BMFF / MP4 container"); }
+    ("Dados binários", "Binary data")
 }
 
 pub fn format_hex_lines(buf: &[u8], file_len: Option<u64>) -> Vec<String> {
     let mut out = Vec::new();
-    let kind = detect_magic(buf);
+    let (pt, en) = detect_magic(buf);
+    let kind = tr_pick(pt, en);
+    let format = tr_pick("Formato", "Format");
     if let Some(sz) = file_len {
-        out.push(format!("Format: {kind} ({sz} bytes)"));
+        out.push(format!("{format}: {kind} ({sz} {})", tr_pick("bytes", "bytes")));
     } else {
-        out.push(format!("Format: {kind}"));
+        out.push(format!("{format}: {kind}"));
     }
     out.push("Offset    00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ASCII".into());
     out.push("────────  ───────────────────────  ───────────────────────  ────────────────".into());
@@ -357,7 +364,7 @@ pub fn format_hex_lines(buf: &[u8], file_len: Option<u64>) -> Vec<String> {
 
 pub fn format_hex_preview(path: &str, max_bytes: usize) -> Vec<String> {
     let Ok(mut f) = File::open(path) else {
-        return vec!["Unable to read file.".into()];
+        return vec![tr_pick("Não foi possível ler o arquivo.", "Unable to read file.")];
     };
     let len = f.metadata().ok().map(|m| m.len());
     let mut buf = vec![0u8; max_bytes];
@@ -439,12 +446,12 @@ mod tests {
             zw.finish().unwrap();
         }
         let zlines = format_zip_summary(&zp.to_string_lossy(), 20);
-        assert!(zlines[0].contains("ZIP Archive:"));
+        assert!(zlines[0].contains("test.zip"));
         assert!(zlines.iter().any(|l| l.contains("hello.txt")));
         let _ = std::fs::remove_file(&zp);
 
         let hex = format_hex_lines(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", Some(16));
-        assert!(hex[0].contains("PNG image"));
+        assert!(hex[0].contains(&tr_pick("Imagem PNG", "PNG image")));
         assert!(hex[3].starts_with("00000000  89 50 4E 47"));
     }
 }

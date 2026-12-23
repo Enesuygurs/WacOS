@@ -724,10 +724,16 @@ unsafe extern "system" fn tique_timer(_: HWND, _: u32, _: usize, _: u32) {
     tique();
 }
 /// o que o papel deve fazer agora
-fn desejado(c: &Config, falhou: bool) -> Estado {
+fn desejado(c: &Config, falhou: bool, tipo: Option<Tipo>) -> Estado {
     if falhou || c.pausado || (c.pausar_economia && crate::leve::economia()) {
         Estado::Dormindo
-    } else if (c.pausar_cobertura && (crate::jogo::vidro_pausado() || (coberta() && !crate::revelar::active()))) || crate::leve::tela_apagada() {
+    } else if crate::leve::tela_apagada()
+        || (c.pausar_cobertura
+            && (crate::jogo::vidro_pausado()
+                || (!crate::revelar::active() && coberta() && (tipo != Some(Tipo::Web) || parado().is_some()))))
+    {
+        // Antes de ocultar uma página por cobertura, deixe o motor produzir o
+        // primeiro quadro parado se o papel não veio com uma prévia.
         Estado::Pausado
     } else {
         Estado::Tocando
@@ -775,7 +781,7 @@ pub fn tique() {
         ajustar_timer(0);
         return;
     }
-    let d = desejado(&c, st.falhou);
+    let d = desejado(&c, st.falhou, tipo);
     if st.ultimo_desejado != Some(d) {
         log!("papel dinâmico: {}", match d {
             Estado::Tocando => "tocar",
@@ -1122,6 +1128,10 @@ pub fn teste(caminho: &str, saida: &str) -> i32 {
     let pausa_cpu = (cpu3 - cpu2) as f64 / 10_000.0 / 1.5;
     anota!("3. coberta: o controle mandou {:?}; em 1,5 s a captura recebeu {} quadros; CPU do motor {pausa_cpu:.1} ms/s", ctrl().enviado, c3 - c2);
     ok &= ctrl().enviado == Estado::Pausado && c3 - c2 <= 1;
+    if tipo == Tipo::Web {
+        anota!("   página pausada: mostrando {}; quadro parado {:?}", mostrando(), parado());
+        ok &= !mostrando() && parado().is_some();
+    }
     unsafe {
         let _ = DestroyWindow(cobre);
     }
@@ -1131,7 +1141,7 @@ pub fn teste(caminho: &str, saida: &str) -> i32 {
     bomba(1000);
     let c5 = capturas.load(Ordering::Relaxed);
     anota!("4. descoberta: {:?}; a captura voltou a receber {} quadros/s", ctrl().enviado, c5 - c4);
-    ok &= ctrl().enviado == Estado::Tocando && c5 - c4 >= 5;
+    ok &= ctrl().enviado == Estado::Tocando && mostrando() && c5 - c4 >= 5;
     drop(sessao);
     // 5. "Pausar" no Ajustes: o motor sai
     let mut c = base.clone();

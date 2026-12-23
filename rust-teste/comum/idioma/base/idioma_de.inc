@@ -1808,7 +1808,7 @@
 { L"Atalhos de Espaço do Mac", L"Leertaste-Kurzbefehle wie am Mac" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"Linke Alt + Leertaste öffnet Spotlight. Linke Strg + Leertaste wechselt die Eingabesprache." },
 { L"Evitar conflitos com outros mapeadores", L"Konflikte mit anderen Tastenbelegern vermeiden" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Beendet den PowerToys Keyboard Manager, solange die WacOS-Tastenbelegung aktiv ist. Zum Neustart diese Option ausschalten und das Modul in PowerToys wieder aktivieren. Beende AutoHotkey-Skripte, bevor du die WacOS-Tastenbelegung verwendest." },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Beendet den PowerToys Keyboard Manager, solange die WacOS-Tastenbelegung aktiv ist, und startet ihn automatisch neu, wenn du diese Option ausschaltest oder WacOS schließt. Beende AutoHotkey-Skripte, bevor du die WacOS-Tastenbelegung verwendest." },
 { L"Mapeamento do Teclado", L"Tastenbelegung" },
 { L"Usar Ícone Estilizado", L"Stilisiertes Symbol verwenden" },
 { L"Restaurar Ícone Padrão", L"Standardsymbol wiederherstellen" },

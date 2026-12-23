@@ -389,10 +389,10 @@ pub fn finder_settings() {
     items.push(Item::new(tr("Mostrar Barra de Caminho"), 51).checked(s().path_bar).shortcut("Ctrl+Alt+P"));
     items.push(Item::new(tr("Enter Abre o Item (F2 Renomeia)"), 52).checked(s().enter_abre));
     items.push(Item::new(tr("Cache de miniaturas"), 53).checked(s().thumbnail_cache));
-    items.push(Item::new("Calculate All Folder Sizes", 54).checked(s().calc_folder_sizes));
-    items.push(Item::new("Show Git Status Badges", 55).checked(s().git_badges));
-    items.push(Item::new("Async File Queue", 56).checked(s().async_file_ops));
-    items.push(Item::new("Browse ZIP Archives", 57).checked(s().browse_zip));
+    items.push(Item::new(tr_pick("Calcular o Tamanho de Todas as Pastas", "Calculate All Folder Sizes"), 54).checked(s().calc_folder_sizes));
+    items.push(Item::new(tr_pick("Mostrar o Estado do Git", "Show Git Status Badges"), 55).checked(s().git_badges));
+    items.push(Item::new(tr_pick("Fila de Arquivos em Segundo Plano", "Async File Queue"), 56).checked(s().async_file_ops));
+    items.push(Item::new(tr_pick("Explorar Arquivos ZIP", "Browse ZIP Archives"), 57).checked(s().browse_zip));
     let mut wr = RECT::default();
     unsafe {
         let _ = GetWindowRect(s().hwnd, &mut wr);

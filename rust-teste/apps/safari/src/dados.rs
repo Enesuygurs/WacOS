@@ -165,6 +165,14 @@ pub fn leitura() -> Vec<Link> {
         })
         .collect()
 }
+/// a hora em que os favoritos e a Lista de Leitura foram gravados (por qualquer janela)
+pub fn listas_em() -> [Option<std::time::SystemTime>; 2] {
+    ["favoritos.txt", "leitura.txt"].map(|n| std::fs::metadata(arq(n)).and_then(|m| m.modified()).ok())
+}
+/// a lista está mesmo vazia no disco (e não ilegível agora)?
+pub fn lista_vazia(n: &str) -> bool {
+    std::fs::metadata(arq(n)).is_ok_and(|m| m.len() <= 2)
+}
 pub fn salvar_leitura(v: &[Link]) {
     gravar("leitura.txt", &v.iter().map(|l| format!("{}\t{}\t{}\t{}\t{}", limpa(&l.titulo), limpa(&l.url), l.quando, if l.lido { 1 } else { 0 }, limpa(&l.offline))).collect::<Vec<_>>());
 }

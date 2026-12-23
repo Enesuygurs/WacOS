@@ -148,7 +148,7 @@ pub fn dica(dono: HWND, texto: &str, escuro: bool) {
     *d = Dica { texto: texto.to_string(), em: c, t0: Some(std::time::Instant::now()), escuro };
     quadro_dica();
     unsafe {
-        SetTimer(dono, T_DICA, 16, Some(tique_dica));
+        SetTimer(dono, T_DICA, liquido::QUADRO_MS, Some(tique_dica)); // QUADRO_MS: 16 ms batia com a tela
     }
 }
 unsafe extern "system" fn tique_dica(h: HWND, _: u32, id: usize, _: u32) {
@@ -218,7 +218,7 @@ pub fn toast(texto: &str) {
     }
     t.host = host;
     unsafe {
-        SetTimer(host, T_TOAST, 16, Some(tique_toast));
+        SetTimer(host, T_TOAST, liquido::QUADRO_MS, Some(tique_toast));
     }
 }
 unsafe extern "system" fn tique_toast(h: HWND, _: u32, id: usize, _: u32) {

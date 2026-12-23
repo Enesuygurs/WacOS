@@ -892,6 +892,21 @@ fn update_band(view_pt: Ponto) {
     }
     invalidate();
 }
+/// Distância percorrida em cada tick de 16 ms. A faixa ampla e a aceleração quadrática
+/// permitem iniciar a rolagem junto à borda e ganhar velocidade ao empurrar o cursor.
+fn band_autoscroll_delta(y: f32, top: f32, bottom: f32) -> f32 {
+    const EDGE: f32 = 48.0;
+    const MAX_PER_TICK: f32 = 14.0;
+    if y < top + EDGE {
+        let t = ((top + EDGE - y) / EDGE).clamp(0.0, 1.0);
+        -MAX_PER_TICK * t * t
+    } else if y > bottom - EDGE {
+        let t = ((y - (bottom - EDGE)) / EDGE).clamp(0.0, 1.0);
+        MAX_PER_TICK * t * t
+    } else {
+        0.0
+    }
+}
 /// rolagem animada (roda com "dentes"): anda a cada quadro, pelo tempo real
 fn step_scroll() -> bool {
     if !s().scroll_anim {
@@ -1497,6 +1512,8 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(h, &mut ps);
             let mut more = step_scroll();
+            // as molas de rolagem (barra lateral, lista, galeria, Quick Look) no ritmo da tela, não do timer
+            more |= comum::liquido::rolagem_no_quadro();
             s().thumb_fading = false;
             paint();
             more |= s().thumb_fading;
@@ -1729,7 +1746,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         }
         quicklook::WM_APP_QLTEXT => {
             // texto do Quick Look lido pela thread (load_ql_text, issue #117)
-            quicklook::ql_text_chegou(l);
+            quicklook::ql_text_chegou(w, l);
             return LRESULT(0);
         }
         WM_APP_THUMB => {
@@ -2021,8 +2038,8 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
     } else if s().drag == Drag::Band {
         update_band(p);
         let c = content_rect();
-        if p.y < c.top + 12.0 || p.y > c.bottom - 12.0 {
-            set_timer(T_AUTOSCROLL, 30);
+        if p.y < c.top + 48.0 || p.y > c.bottom - 48.0 {
+            set_timer(T_AUTOSCROLL, 16);
         } else {
             kill_timer(T_AUTOSCROLL);
         }
@@ -2080,6 +2097,7 @@ fn clique_outra_coluna(p: Ponto, so_item: bool) -> bool {
     false
 }
 unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
+    comum::dica::quer(h, ""); // o clique esconde a dica, como no Mac: ela ficava por cima do que abria (issue #1103)
     let p = to_dip(l);
     if power::overlay_click(p) || painel::go_click(p) || quicklook::ql_click(p) || cover::cover_flow_click(p) || opcoes::view_opts_click(p) || escolher::picker_click(p) {
         return;
@@ -2279,6 +2297,11 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
 }
 unsafe fn on_lbutton_up(h: HWND, w: WPARAM, l: LPARAM) {
     let p = to_dip(l);
+    // confirma a seleção com a posição final do cursor: o último WM_MOUSEMOVE pode ter ficado
+    // preso no timer de autoscroll, então o retângulo é recalculado antes de fechar o arraste
+    if s().drag == Drag::Band {
+        update_band(p);
+    }
     if s().press_light >= 0 {
         let k = s().press_light;
         s().press_light = -1;
@@ -2516,12 +2539,15 @@ unsafe fn on_timer(h: HWND, id: usize) {
             invalidate();
         }
         T_AUTOSCROLL => {
+            if s().drag != Drag::Band {
+                let _ = KillTimer(h, T_AUTOSCROLL);
+                return;
+            }
             let p = cursor_dip();
             let cr = content_rect();
-            if p.y < cr.top + 12.0 {
-                scroll_by(-14.0, false);
-            } else if p.y > cr.bottom - 12.0 {
-                scroll_by(14.0, false);
+            let delta = band_autoscroll_delta(p.y, cr.top, cr.bottom);
+            if delta != 0.0 {
+                scroll_by(delta, false);
             }
             update_band(p);
         }
@@ -3651,4 +3677,24 @@ fn dica_ferramenta(k: i32) -> String {
         _ => return String::new(),
     };
     comum::tr(t)
+}
+
+#[cfg(test)]
+mod band_autoscroll_tests {
+    use super::band_autoscroll_delta;
+
+    #[test]
+    fn autoscroll_accelerates_toward_both_edges_and_stops_in_the_middle() {
+        assert_eq!(band_autoscroll_delta(300.0, 100.0, 500.0), 0.0);
+        assert_eq!(band_autoscroll_delta(152.0, 100.0, 500.0), 0.0);
+        assert_eq!(band_autoscroll_delta(100.0, 100.0, 500.0), -14.0);
+        assert_eq!(band_autoscroll_delta(500.0, 100.0, 500.0), 14.0);
+        let slow_up = band_autoscroll_delta(128.0, 100.0, 500.0);
+        let fast_up = band_autoscroll_delta(112.0, 100.0, 500.0);
+        let slow_down = band_autoscroll_delta(472.0, 100.0, 500.0);
+        let fast_down = band_autoscroll_delta(488.0, 100.0, 500.0);
+        assert!(slow_up < 0.0 && fast_up < slow_up);
+        assert!(slow_down > 0.0 && fast_down > slow_down);
+        assert_eq!(fast_up.abs(), fast_down.abs());
+    }
 }

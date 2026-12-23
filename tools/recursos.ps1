@@ -146,7 +146,7 @@ BEGIN
     BLOCK "$bloco"
     BEGIN
       VALUE "CompanyName", "WacOS"
-      VALUE "Comments", "https://github.com/renzyxx/WacOS"
+      VALUE "Comments", "https://github.com/renzyxreal/WacOS"
       VALUE "LegalCopyright", "Copyright (c) 2026 renzyxx. All rights reserved."
       VALUE "FileDescription", "$descricao"
       VALUE "FileVersion", "1.0.0.0"

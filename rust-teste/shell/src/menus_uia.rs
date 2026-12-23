@@ -4,7 +4,7 @@
 //! botões da faixa de cima do menu do Explorador; submenus abertos e fechados pelo ExpandCollapse), o popup original sai
 //! da tela e o menu do Mac (comum::ctxmenu) aparece no mesmo lugar. O escolhido é apertado no original (Invoke, Toggle
 //! ou Expand); sem escolha, o original fecha com Esc. Os menus das páginas do Chromium (Chrome, Edge, Electron) ficam
-//! como estão. `menus_uia=0` desliga.
+//! como estão. Desligado por padrão (ver `ligado`); `menus_uia=1` liga.
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -26,12 +26,17 @@ static LENDO: AtomicBool = AtomicBool::new(false);
 static INICIADO: AtomicBool = AtomicBool::new(false);
 static MEU_PID: AtomicU32 = AtomicU32::new(0);
 
+/// Desligado por padrão (issue #1034): o menu do Mac daqui tem a janela de mensagens do Shell como dona, e o
+/// ctxmenu fecha o menu quando a dona não é a janela da frente (ela nunca é), então ele sumia ~170 ms depois de abrir
+/// e o Esc mandado em seguida fechava o original: o "⋯" do Ajustes do Windows, os MenuFlyout etc. não abriam.
+/// Trazer uma dona à frente tira a ativação do app, e o flyout XAML fecha sozinho (sem ele não há o que apertar).
+/// Os menus WinUI/XAML ficam nativos; `menus_uia=1` liga o espelho só para quem for testá-lo.
 pub fn ligado() -> bool {
-    shell::setting("menus_uia", "1") != "0" && shell::setting("menus_mac", "1") != "0" && !liquid::leopard()
+    shell::setting("menus_uia", "0") == "1" && shell::setting("menus_mac", "1") != "0" && !liquid::leopard()
 }
-/// liga a escuta (semwin.rs, na subida do Shell)
+/// liga a escuta (semwin.rs, na subida do Shell). Desligado, nem registra o ouvinte global da UI Automation
 pub fn iniciar() {
-    if INICIADO.swap(true, Ordering::SeqCst) {
+    if !ligado() || INICIADO.swap(true, Ordering::SeqCst) {
         return;
     }
     MEU_PID.store(std::process::id(), Ordering::SeqCst);
@@ -78,10 +83,29 @@ impl IUIAutomationEventHandler_Impl for Ouvinte_Impl {
 struct Agil(IUIAutomationElement);
 unsafe impl Send for Agil {}
 
-/// processos dos menus que não são nossos para trocar (páginas do Chromium/Firefox)
+/// Menus próprios de navegadores e da janela Qt da VM não passam pelo espelho WinUI.
 fn de_fora(exe: &str) -> bool {
-    ["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "firefox.exe", "code.exe", "discord.exe", "slack.exe", "spotify.exe", "teams.exe", "ms-teams.exe", "msedgewebview2.exe"].contains(&exe)
+    ["virtualboxvm.exe", "chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "firefox.exe", "code.exe", "discord.exe", "slack.exe", "spotify.exe", "teams.exe", "ms-teams.exe", "msedgewebview2.exe"].contains(&exe)
 }
+/// Só os menus WinUI/XAML passam pelo espelho. Os outros (Qt do DaVinci Resolve, WPF do Affinity e do eM Client,
+/// WinForms, Win32 de menus.rs, Chromium, Gecko...) também avisam MenuOpened, e ler os itens abria cada submenu
+/// (o menu "corria" sozinho pela barra) e o original fechava em seguida (issue #1090): ficam como estão.
+fn de_xaml(fw: &str) -> bool {
+    fw.eq_ignore_ascii_case("XAML")
+}
+/// As listas de candidatos do IME são parte da composição; abrir outro menu
+/// tomaria o foco do campo de texto e fecharia a lista original.
+fn ui_de_entrada(exe: &str, classe: &str, id: &str) -> bool {
+    // IDs que o Windows define para listas de conversão e de previsão do IME.
+    // https://learn.microsoft.com/windows/apps/design/input/input-method-editor-requirements#ime-accessibility
+    matches!(id, "IME_Candidate_Window" | "IME_Prediction_Window")
+        || ["textinputhost.exe", "inputapp.exe", "chsime.exe", "chtime.exe", "ctfmon.exe", "imebroker.exe"]
+            .iter()
+            .any(|nome| exe.eq_ignore_ascii_case(nome))
+        || matches!(classe, "IME" | "MSCTFIME UI")
+        || classe.starts_with("Microsoft.IME.")
+}
+
 #[derive(Clone)]
 struct ItemLido {
     nome: String,
@@ -197,11 +221,18 @@ unsafe fn trata(menu: &IUIAutomationElement) {
         return;
     }
     let fw = menu.CurrentFrameworkId().map(|b| b.to_string()).unwrap_or_default();
-    // os #32768 (Win32) já são de menus.rs; Chromium e companhia ficam
-    if fw.eq_ignore_ascii_case("Win32") || fw.eq_ignore_ascii_case("Chrome") || fw.eq_ignore_ascii_case("Gecko") {
+    if !de_xaml(&fw) {
         return;
     }
-    if de_fora(&semwin::exe_do_pid(pid)) {
+    let exe = semwin::exe_do_pid(pid);
+    // a exceção "menus nativos" do usuário vale aqui também (antes só valia para os #32768 de menus.rs)
+    let lista = shell::setting("native_menu_apps", "");
+    if !lista.is_empty() && shell::app_matches(&lista, &exe) {
+        return;
+    }
+    let classe = menu.CurrentClassName().map(|nome| nome.to_string()).unwrap_or_default();
+    let id = menu.CurrentAutomationId().map(|id| id.to_string()).unwrap_or_default();
+    if de_fora(&exe) || ui_de_entrada(&exe, &classe, &id) {
         return;
     }
     let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return };
@@ -212,6 +243,14 @@ unsafe fn trata(menu: &IUIAutomationElement) {
         let p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
         janela = WindowFromPoint(p);
         janela = GetAncestor(janela, GA_ROOT);
+    }
+    if !janela.0.is_null() {
+        // Alguns provedores reportam um elemento sem classe própria. Confira
+        // também a janela do popup antes de ler ou mexer no menu.
+        let raiz = GetAncestor(janela, GA_ROOT);
+        if ui_de_entrada(&semwin::exe_de(raiz), &shell::class_name(raiz), "") {
+            return;
+        }
     }
     LENDO.store(true, Ordering::SeqCst);
     let itens = le_itens(&uia, menu, 0);
@@ -273,5 +312,37 @@ unsafe fn trata(menu: &IUIAutomationElement) {
         if IsWindow(janela).as_bool() && IsWindowVisible(janela).as_bool() {
             let _ = SetWindowPos(janela, None, antes.left, antes.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::{de_xaml, ui_de_entrada};
+
+    #[test]
+    fn only_xaml_menus_are_mirrored() {
+        assert!(de_xaml("XAML"));
+        assert!(de_xaml("xaml"));
+        // DaVinci Resolve (Qt), Affinity e eM Client (WPF), WinForms, Win32, navegadores (#1090)
+        for fw in ["Qt", "WPF", "WinForm", "Win32", "DirectUI", "Chrome", "Gecko", ""] {
+            assert!(!de_xaml(fw), "{fw}");
+        }
+    }
+
+    #[test]
+    fn ignores_ime_candidate_windows_even_when_the_provider_is_in_the_app() {
+        assert!(ui_de_entrada("notepad.exe", "Microsoft.IME.UIManager.CandidateWindow.Host", ""));
+        assert!(ui_de_entrada("notepad.exe", "Microsoft.IME.CandidateWindow.View", ""));
+        assert!(ui_de_entrada("notepad.exe", "MSCTFIME UI", ""));
+        assert!(ui_de_entrada("notepad.exe", "Popup", "IME_Candidate_Window"));
+        assert!(ui_de_entrada("notepad.exe", "Popup", "IME_Prediction_Window"));
+    }
+
+    #[test]
+    fn ignores_system_text_input_but_keeps_ordinary_winui_menus() {
+        assert!(ui_de_entrada("ChsIME.exe", "Popup", ""));
+        assert!(ui_de_entrada("TextInputHost.exe", "Windows.UI.Core.CoreWindow", ""));
+        assert!(!ui_de_entrada("notepad.exe", "MenuFlyout", ""));
+        assert!(!ui_de_entrada("explorer.exe", "XamlExplorerHostIslandWindow", ""));
     }
 }

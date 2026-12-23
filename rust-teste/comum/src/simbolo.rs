@@ -128,6 +128,12 @@ pub unsafe fn draw(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: &ID2D1Br
 }
 /// a largura do símbolo desenhado com a altura `h` (a caixa justa, sem sobra dos lados); None sem o símbolo
 pub unsafe fn largura(f: &ID2D1Factory, nome: &str, h: f32) -> Option<f32> {
+    // a largura do que o draw desenha de fato: o glifo da SF Pro quando ela tem o símbolo, senão o desenho próprio.
+    // Antes era sempre a do desenho próprio, mais estreito que o glifo em alguns símbolos: na barra de menus o Wi-Fi
+    // da SF Pro (17,1 x 12,35 pt no Mac) cabia numa caixa estreita e saía com 13 x 11 pt
+    if let Some(p) = crate::sf_simbolos::proporcao(f, nome, crate::sf_simbolos::REGULAR) {
+        return Some(p * h);
+    }
     crate::simbolo_vetor::largura(f, nome, h)
 }
 /// como `draw`, com o contorno engrossado `peso` px (na tela) de cada lado: deixa um símbolo regular semibold
@@ -147,7 +153,80 @@ pub unsafe fn draw_camadas(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: 
     if secundarias.is_empty() || nome.is_empty() {
         return draw(rt, nome, caixa, b);
     }
+    if let Some(r) = draw_parcial(rt, nome, caixa, b, secundarias, opacidade2) {
+        return r;
+    }
     crate::simbolo_vetor::draw(rt, nome, caixa, b, 0.0, opacidade2) || draw(rt, nome, caixa, b)
+}
+/// O volume e a força do Wi-Fi como no Mac: o símbolo inteiro apagado e, por cima, só a parte acesa (o corpo do
+/// alto-falante e as ondas até o volume; o ponto e os arcos até o sinal). A fonte não separa as figuras de um glifo,
+/// então a parte acesa sai por uma máscara: um círculo no centro dos arcos, com o raio entre um arco e o próximo
+/// (medidas tiradas dos SF Symbols, em alturas do símbolo), mais o retângulo do corpo do alto-falante. Vale para a
+/// SF Pro e para o desenho próprio. `secundarias`: as figuras apagadas (1 a 3 as ondas; 1 e 2 os arcos de fora do
+/// Wi-Fi); None para os outros símbolos.
+unsafe fn draw_parcial(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: &ID2D1Brush, secundarias: &[usize], opacidade2: f32) -> Option<bool> {
+    if !matches!(nome, "speaker.wave.3.fill" | "wifi") {
+        return None;
+    }
+    let f = rt.GetFactory().ok()?;
+    let fonte = crate::sf_simbolos::tamanho_em(rt, nome, 100.0, crate::sf_simbolos::REGULAR);
+    // centro dos arcos (fração da largura e da altura), raio de corte por figura apagada e largura do corpo; as ondas
+    // do desenho próprio ficam mais perto do corpo que as da SF Pro
+    let (fx, fy, cortes, corpo): (f32, f32, &[f32], f32) = match (nome, fonte.is_some()) {
+        ("speaker.wave.3.fill", true) => (0.386, 0.5, &[0.0, 0.46, 0.69], 0.5),
+        ("speaker.wave.3.fill", false) => (0.458, 0.5, &[0.0, 0.31, 0.505], 0.48),
+        _ => (0.5, 1.0, &[0.375, 0.72], 0.0),
+    };
+    // figura 0 apagada: o símbolo inteiro apagado (o Wi-Fi ligado e sem rede)
+    let raio = match secundarias.iter().min()?.checked_sub(1) {
+        Some(i) => *cortes.get(i)?,
+        None => -1.0,
+    };
+    let (gw, gh) = match fonte {
+        Some(t) => t,
+        None => (crate::simbolo_vetor::largura(&f, nome, 100.0)?, 100.0),
+    };
+    let (bw, bh) = (caixa.right - caixa.left, caixa.bottom - caixa.top);
+    let k = (bw / gw.max(0.01)).min(bh / gh.max(0.01));
+    let (dw, dh) = (gw * k, gh * k);
+    let (x0, y0) = (caixa.left + (bw - dw) / 2.0, caixa.top + (bh - dh) / 2.0);
+    let op = b.GetOpacity();
+    b.SetOpacity(op * opacidade2);
+    let ok = draw(rt, nome, caixa, b);
+    b.SetOpacity(op);
+    if !ok {
+        return Some(false);
+    }
+    let mut partes: Vec<Option<ID2D1Geometry>> = Vec::new();
+    if raio < 0.0 {
+        return Some(true);
+    }
+    if raio > 0.0 {
+        let e = D2D1_ELLIPSE { point: pt(x0 + fx * dw, y0 + fy * dh), radiusX: raio * dh, radiusY: raio * dh };
+        partes.push(f.CreateEllipseGeometry(&e).ok().and_then(|g| windows::core::Interface::cast(&g).ok()));
+    }
+    if corpo > 0.0 {
+        let r = crate::rf(x0 - 1.0, y0 - 1.0, x0 + corpo * dw, y0 + dh + 1.0);
+        partes.push(f.CreateRectangleGeometry(&r).ok().and_then(|g| windows::core::Interface::cast(&g).ok()));
+    }
+    if partes.is_empty() {
+        return Some(true);
+    }
+    let grupo = f.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &partes).ok()?;
+    let lp = D2D1_LAYER_PARAMETERS {
+        contentBounds: crate::rf(-1e7, -1e7, 1e7, 1e7),
+        geometricMask: std::mem::ManuallyDrop::new(windows::core::Interface::cast(&grupo).ok()),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: crate::mat::ident(),
+        opacity: 1.0,
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+    };
+    rt.PushLayer(&lp, None);
+    std::mem::ManuallyDrop::into_inner(lp.geometricMask);
+    draw(rt, nome, caixa, b);
+    rt.PopLayer();
+    Some(true)
 }
 
 /// O SF Symbol que o macOS mostra no lugar de cada ícone da Segoe MDL2/Fluent que o WacOS usava: o primeiro nome
@@ -253,7 +332,8 @@ pub fn de_segoe(cp: u16) -> &'static [&'static str] {
         0xE921 => &["minus"],
         0xE945 => &["bolt.fill"],
         0xE946 => &["info.circle", "info.circle.fill"],
-        0xE968 => &["network"],
+        // unidade de rede: o disco ligado à rede da barra lateral do Finder (não o globo)
+        0xE968 => &["externaldrive.connected.to.line.below"],
         0xEA18 => &["shield", "lock.shield.fill"],
         0xEA86 => &["puzzlepiece"],
         0xEB51 => &["heart"],
@@ -287,7 +367,8 @@ pub fn de_segoe(cp: u16) -> &'static [&'static str] {
         0xE805 => &["figure.run"],
         0xE821 => &["briefcase", "briefcase.fill"],
         0xE82D | 0xE8A4 => &["book"],
-        0xE839 => &["network"],
+        // Ethernet: o cabo, como a linha "Ethernet" do menu do Wi-Fi (o "network" do macOS é o globo)
+        0xE839 => &["cable.connector"],
         0xE83D => &["shield.lefthalf.filled", "lock.shield.fill"],
         0xE83F => &["battery.100percent"],
         0xE840 => &["pin"],

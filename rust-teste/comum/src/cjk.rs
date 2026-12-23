@@ -15,6 +15,21 @@ fn prefs() -> (String, String) {
     (lang, font)
 }
 
+fn han_ranges() -> [(u32, u32); 12] {
+    [
+        (0x2E80, 0x2FDF), (0x3000, 0x303F), (0x3400, 0x4DBF), (0x4E00, 0x9FFF),
+        (0xF900, 0xFAFF), (0xFE10, 0xFE1F), (0xFE30, 0xFE4F), (0xFF00, 0xFF65),
+        (0xFFE0, 0xFFEF), (0x20000, 0x2EE5F), (0x2F800, 0x2FA1F), (0x30000, 0x3347F),
+    ]
+}
+
+#[test]
+fn cjk_fallback_covers_rare_names_and_leaves_latin_alone() {
+    let mapped = |c: char| han_ranges().iter().any(|&(a, b)| (a..=b).contains(&(c as u32)));
+    assert!("汉字，𠮷𰻞︙".chars().all(mapped));
+    assert!("AZ9あ한🙂".chars().all(|c| !mapped(c)));
+}
+
 unsafe fn criar(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
     let f2: IDWriteFactory2 = f.cast().ok()?;
     let b = f2.CreateFontFallbackBuilder().ok()?;
@@ -37,7 +52,7 @@ unsafe fn criar(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
     let r = |a: u32, b: u32| DWRITE_UNICODE_RANGE { first: a, last: b };
     let hangul = [r(0x1100, 0x11FF), r(0x3130, 0x318F), r(0xA960, 0xA97F), r(0xAC00, 0xD7AF), r(0xD7B0, 0xD7FF), r(0xFFA0, 0xFFDC)];
     let kana = [r(0x3040, 0x30FF), r(0x31F0, 0x31FF), r(0xFF66, 0xFF9F)];
-    let han = [r(0x3000, 0x303F), r(0x3400, 0x4DBF), r(0x4E00, 0x9FFF), r(0xF900, 0xFAFF), r(0xFF00, 0xFF65), r(0xFFE0, 0xFFEF)];
+    let han = han_ranges().map(|(a, b)| r(a, b));
     // sem idioma no mapeamento (issue #234): o DirectWrite só usa um mapeamento com idioma quando o texto tem esse mesmo
     // idioma, e os formatos de texto são criados com "pt-br"/"": as listas daqui eram ignoradas em quase todas as janelas.
     // A escolha do idioma já foi feita acima (qual lista vai para o han).

@@ -272,7 +272,7 @@ fn scope_btn_rect(k: i32) -> RectF {
     let y = s().lay.toolbar_h + tab_bar_h();
     let x = s().lay.sidebar_w + 62.0;
     let w0 = 122.0;
-    let home = format!("“{}”", display_name(&s().search_home));
+    let home = format!("{}{}{}", tr("“"), display_name(&s().search_home), tr("”"));
     let w1 = 220f32.min(26.0 + 7.0 * home.chars().count() as f32);
     if k == 0 {
         rf(x, y + 4.0, x + w0, y + SCOPE_H - 4.0)
@@ -321,7 +321,7 @@ pub unsafe fn draw_scope_bar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Sol
     let tf = s().f.ql_button.clone();
     b.SetColor(&pal.text2);
     text(rt, &tr("Buscar:"), &tf, rf(sw + 14.0, y, sw + 62.0, y + SCOPE_H), &bb);
-    let labels = [tr("Este Computador"), format!("“{}”", display_name(&s().search_home))];
+    let labels = [tr("Este Computador"), format!("{}{}{}", tr("“"), display_name(&s().search_home), tr("”"))];
     let scopes = if s().search_home.is_empty() { 1 } else { 2 };
     for k in 0..scopes {
         let r = scope_btn_rect(k);

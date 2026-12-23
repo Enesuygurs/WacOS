@@ -19,8 +19,8 @@ use crate::{log, shell};
 const AUMID: &str = "WacOS.Atualizacao";
 static TO: AtomicIsize = AtomicIsize::new(0);
 static MSG: AtomicU32 = AtomicU32::new(0);
-/// (atual, novo, mudanças)
-static ACHADO: Mutex<(String, String, usize)> = Mutex::new((String::new(), String::new(), 0));
+/// (atual, novo)
+static ACHADO: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 
 /// a instalação que o GitHub atualiza: a edição em Rust não tem tools\, quem confere e atualiza é a instalação normal
 /// (Programs\WacOS), que traz as duas edições na mesma release (issue #238)
@@ -74,7 +74,7 @@ fn checar() {
     }
     let txt = std::fs::read(&saida).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let _ = std::fs::remove_file(&saida);
-    let (mut atual, mut novo, mut erro, mut n) = (String::new(), String::new(), String::new(), 0);
+    let (mut atual, mut novo, mut erro) = (String::new(), String::new(), String::new());
     for l in txt.lines() {
         let l = l.trim_start_matches('\u{FEFF}');
         if let Some(v) = l.strip_prefix("atual=") {
@@ -83,8 +83,6 @@ fn checar() {
             novo = v.into();
         } else if let Some(v) = l.strip_prefix("erro=") {
             erro = v.into();
-        } else if l.starts_with("commit=") {
-            n += 1;
         }
     }
     if !erro.is_empty() {
@@ -94,7 +92,7 @@ fn checar() {
     if !comum::versao::newer(&novo, &atual) {
         return;
     }
-    *ACHADO.lock().unwrap() = (atual, novo, n);
+    *ACHADO.lock().unwrap() = (atual, novo);
     unsafe {
         let _ = PostMessageW(HWND(TO.load(Ordering::Relaxed) as *mut _), MSG.load(Ordering::Relaxed), WPARAM(0), LPARAM(0));
     }
@@ -182,7 +180,7 @@ pub fn handle(m: u32) -> bool {
     if msg == 0 || m != msg {
         return false;
     }
-    let (atual, novo, n) = ACHADO.lock().unwrap().clone();
+    let (atual, novo) = ACHADO.lock().unwrap().clone();
     if novo.is_empty() {
         return true;
     }
@@ -228,13 +226,9 @@ pub fn handle(m: u32) -> bool {
     if shell::setting("avisar_atualizacao", "1") == "0" || shell::setting("atualizacao_avisada", "") == novo {
         return true; // uma vez por versão
     }
-    log!("atualização: {novo} disponível (instalada {atual}, {n} mudanças)");
+    log!("atualização: {novo} disponível (instalada {atual})");
     registrar();
-    let corpo = if n > 0 {
-        format!("WacOS {novo} {} ({n}{}).", tr("está pronto para instalar"), if n == 1 { tr(" mudança") } else { tr(" mudanças") })
-    } else {
-        format!("WacOS {novo} {}.", tr("está pronto para instalar"))
-    };
+    let corpo = format!("WacOS {novo} {}.", tr("está pronto para instalar"));
     if let Err(e) = toast("atualizacao", &tr("Atualizações Disponíveis"), &corpo) {
         log!("atualização: notificação recusada ({e})");
     } else {

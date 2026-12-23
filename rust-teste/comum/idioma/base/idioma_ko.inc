@@ -1808,7 +1808,7 @@
 { L"Atalhos de Espaço do Mac", L"Mac 스타일 스페이스 단축키" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"왼쪽 Alt + 스페이스로 Spotlight를 엽니다. 왼쪽 Ctrl + 스페이스로 입력 언어를 전환합니다." },
 { L"Evitar conflitos com outros mapeadores", L"다른 키 매핑 도구와의 충돌 방지" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"WacOS 키 매핑이 켜져 있는 동안 PowerToys Keyboard Manager를 중지합니다. 다시 사용하려면 이 옵션을 끄고 PowerToys에서 모듈을 다시 켜세요. WacOS 키 매핑을 사용하기 전에 AutoHotkey 스크립트를 종료하세요." },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"WacOS 키 매핑이 켜져 있는 동안 PowerToys Keyboard Manager를 중지하며, 이 옵션을 끄거나 WacOS를 종료하면 자동으로 다시 시작합니다. WacOS 키 매핑을 사용하기 전에 AutoHotkey 스크립트를 종료하세요." },
 { L"Mapeamento do Teclado", L"키보드 매핑" },
 { L"Usar Ícone Estilizado", L"스타일 아이콘 사용" },
 { L"Restaurar Ícone Padrão", L"기본 아이콘으로 복원" },

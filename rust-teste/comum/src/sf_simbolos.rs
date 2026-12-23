@@ -686,6 +686,19 @@ unsafe fn pintar(rt: &ID2D1RenderTarget, geo: &ID2D1PathGeometry, b: &ID2D1Brush
 }
 /// o contorno (em 100) do símbolo no peso pedido e a caixa dele; None sem a fonte ou sem o símbolo
 unsafe fn contorno_de(rt: &ID2D1RenderTarget, nome: &str, wght: f32) -> Option<(ID2D1PathGeometry, D2D_RECT_F)> {
+    contorno_f(&rt.GetFactory().ok()?, nome, wght)
+}
+/// a largura sobre a altura do glifo (None: a SF Pro não tem o símbolo, vale o desenho próprio)
+pub unsafe fn proporcao(f: &ID2D1Factory, nome: &str, wght: f32) -> Option<f32> {
+    let (_, gb) = contorno_f(f, nome, wght)?;
+    Some((gb.right - gb.left).max(0.01) / (gb.bottom - gb.top).max(0.01))
+}
+/// como `tamanho_em`, só com a fábrica do Direct2D
+pub unsafe fn tamanho_em_f(f: &ID2D1Factory, nome: &str, em: f32, wght: f32) -> Option<(f32, f32)> {
+    let (_, gb) = contorno_f(f, nome, wght)?;
+    Some(((gb.right - gb.left) * em / 100.0, (gb.bottom - gb.top) * em / 100.0))
+}
+unsafe fn contorno_f(f: &ID2D1Factory, nome: &str, wght: f32) -> Option<(ID2D1PathGeometry, D2D_RECT_F)> {
     iniciar();
     let (arq, g) = {
         let m = MAPA.lock().unwrap();
@@ -693,7 +706,6 @@ unsafe fn contorno_de(rt: &ID2D1RenderTarget, nome: &str, wght: f32) -> Option<(
         let &g = m.glifos.get(nome)?;
         (m.arq.clone(), g)
     };
-    let f = rt.GetFactory().ok()?;
     let ger = geracao();
     let pw = (wght * 10.0).round() as u32;
     let faces = FACES.get().get_or_insert_with(HashMap::new);

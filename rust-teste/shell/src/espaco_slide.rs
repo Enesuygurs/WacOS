@@ -341,7 +341,7 @@ fn load_spaces_context(st: &mut S) {
             if RegGetValueW(HKEY_CURRENT_USER, pc(&wz(&sub)), w!("Name"), RRF_RT_REG_SZ, None, Some(name.as_mut_ptr() as *mut _), Some(&mut nb)).is_ok() && name[0] != 0 {
                 from_w(&name)
             } else {
-                format!("Desktop {}", idx + 1)
+                format!("{}{}", tr("Mesa "), idx + 1)
             }
         };
         st.space_guids.push(g);
@@ -349,7 +349,7 @@ fn load_spaces_context(st: &mut S) {
     }
     if st.space_guids.is_empty() {
         st.space_guids.push(GUID::zeroed());
-        st.space_names.push("Desktop 1".into());
+        st.space_names.push(tr("Mesa 1"));
     }
     st.can_prev = st.space_cur > 0;
     st.can_next = st.space_cur + 1 < st.space_guids.len();

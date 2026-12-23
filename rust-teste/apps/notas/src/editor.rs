@@ -807,6 +807,14 @@ pub fn set_note(n: *mut Note) {
         nn().paras.push(Para::body());
     }
 }
+/// os parágrafos da nota aberta foram trocados: refaz o desenho e segura o cursor dentro do texto novo
+pub fn recarregada() {
+    if has_note() && nn().paras.is_empty() {
+        nn().paras.push(Para::body());
+    }
+    release_layouts();
+    clamp_pos();
+}
 pub fn place_caret_at_end() {
     if !has_note() {
         return;
@@ -868,6 +876,7 @@ unsafe fn draw_file(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, p: &Para,
         if let Some(g) = &g {
             let lp = D2D1_LAYER_PARAMETERS { contentBounds: rf(-1e6, -1e6, 1e6, 1e6), geometricMask: std::mem::ManuallyDrop::new(Some(g.cast().unwrap())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS_NONE };
             rt.PushLayer(&lp, None);
+            drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask));
         }
         rt.DrawBitmap(b, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         if g.is_some() {

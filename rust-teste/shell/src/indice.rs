@@ -68,8 +68,8 @@ fn agora_ft() -> u64 {
 fn fold_table() -> &'static [u16] {
     static T: OnceLock<Vec<u16>> = OnceLock::new();
     T.get_or_init(|| {
-        let from: Vec<char> = "áàâãäéèêëíìîïóòôõöúùûüçñ".chars().collect();
-        let to: Vec<char> = "aaaaaeeeeiiiiooooouuuucn".chars().collect();
+        let from: Vec<char> = "áàâãäéèêëíìîïóòôõöúùûüçñşğı".chars().collect();
+        let to: Vec<char> = "aaaaaeeeeiiiiooooouuuucnsgi".chars().collect();
         (0..=0xFFFFu32)
             .map(|i| {
                 let Some(c) = char::from_u32(i) else { return i as u16 };
@@ -222,6 +222,10 @@ fn save(ix: &Index) {
 }
 fn load(ix: &mut Index) -> bool {
     let Ok(mut f) = std::fs::File::open(file()) else { return false };
+    read_index(&mut f, ix)
+}
+
+fn read_index(f: &mut std::fs::File, ix: &mut Index) -> bool {
     let mut h = [0u8; 24];
     if f.read_exact(&mut h).is_err() {
         return false;
@@ -233,12 +237,52 @@ fn load(ix: &mut Index) -> bool {
     if m != MAGIC || v != VERSION || n >= 50_000_000 || c >= 2_000_000_000 {
         return false;
     }
-    ix.nodes = vec![Node::default(); n as usize];
-    ix.names = vec![0u16; c as usize];
-    let nb = unsafe { std::slice::from_raw_parts_mut(ix.nodes.as_mut_ptr() as *mut u8, ix.nodes.len() * std::mem::size_of::<Node>()) };
-    let sb = unsafe { std::slice::from_raw_parts_mut(ix.names.as_mut_ptr() as *mut u8, ix.names.len() * 2) };
-    f.read_exact(nb).is_ok() && f.read_exact(sb).is_ok()
+    // A header alone must never trigger gigabytes of allocations.
+    let bytes = 24 + n * std::mem::size_of::<Node>() as u64 + c * 2;
+    if f.metadata().map_or(true, |m| m.len() != bytes) {
+        return false;
+    }
+    let mut data = Index::default();
+    if data.nodes.try_reserve_exact(n as usize).is_err() || data.names.try_reserve_exact(c as usize).is_err() {
+        return false;
+    }
+    data.nodes.resize(n as usize, Node::default());
+    data.names.resize(c as usize, 0);
+    let nb = unsafe { std::slice::from_raw_parts_mut(data.nodes.as_mut_ptr() as *mut u8, data.nodes.len() * std::mem::size_of::<Node>()) };
+    let sb = unsafe { std::slice::from_raw_parts_mut(data.names.as_mut_ptr() as *mut u8, data.names.len() * 2) };
+    if f.read_exact(nb).is_err() || f.read_exact(sb).is_err() || !valid_nodes(&data) {
+        return false;
+    }
+    *ix = data;
+    true
 }
+
+fn valid_nodes(ix: &Index) -> bool {
+    // Both builders append parents first. Enforce that invariant, even for tombstones.
+    let mut lengths = Vec::<u16>::new();
+    if lengths.try_reserve_exact(ix.nodes.len()).is_err() {
+        return false;
+    }
+    for n in &ix.nodes {
+        if n.name as usize + n.len as usize > ix.names.len() {
+            return false;
+        }
+        let parent = if n.parent == ROOT {
+            0
+        } else if let Some(&len) = lengths.get(n.parent as usize) {
+            len as usize + 1
+        } else {
+            return false;
+        };
+        let size = parent + n.len as usize;
+        if size > 32767 {
+            return false;
+        }
+        lengths.push(size as u16);
+    }
+    true
+}
+
 fn rebuild() {
     let t0 = unsafe { GetTickCount() };
     let mut ix = Index { nodes: Vec::with_capacity(200_000), names: Vec::new() };
@@ -464,17 +508,22 @@ fn arm(w_: &mut Watch) -> bool {
         ReadDirectoryChangesW(w_.dir, w_.buf.as_mut_ptr() as *mut _, w_.buf.len() as u32, w_.recursive, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME, None, Some(&mut *w_.ov), None).is_ok()
     }
 }
-fn make_watches() -> Vec<Watch> {
+fn make_watches() -> (Vec<Watch>, bool) {
+    let mut retry = false;
     let mut ws: Vec<Watch> = Vec::new();
-    let add = |ws: &mut Vec<Watch>, path: String, root: &str, profile: bool, rec: bool| {
+    let mut add = |ws: &mut Vec<Watch>, path: String, root: &str, profile: bool, rec: bool| {
         if ws.len() >= 64 {
             return; // MAXIMUM_WAIT_OBJECTS
         }
         unsafe {
             let Ok(d) = CreateFileW(pc(&wz(&path)), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, None) else { return };
-            let ev = CreateEventW(None, true, false, None).unwrap_or_default();
+            let Ok(ev) = CreateEventW(None, true, false, None) else {
+                let _ = CloseHandle(d);
+                return;
+            };
             let mut w_ = Watch { dir: d, ev, ov: Box::default(), base: path, root: root.to_string(), profile, recursive: rec, buf: vec![0u8; 64 * 1024] };
             if !arm(&mut w_) {
+                retry = true;
                 let _ = CloseHandle(w_.dir);
                 let _ = CloseHandle(w_.ev);
                 return;
@@ -499,12 +548,16 @@ fn make_watches() -> Vec<Watch> {
             add(&mut ws, format!("{root}\\{n}"), &root, profile, true);
         }
     }
-    ws
+    (ws, retry)
 }
 fn free_watches(ws: &mut Vec<Watch>) {
     for w_ in ws.drain(..) {
         unsafe {
+            // CancelIo only requests cancellation. Keep both buffers and the event
+            // alive until the kernel reports the final (possibly cancelled) result.
             let _ = CancelIo(w_.dir);
+            let mut transferred = 0;
+            let _ = GetOverlappedResult(w_.dir, &*w_.ov, &mut transferred, true);
             let _ = CloseHandle(w_.dir);
             let _ = CloseHandle(w_.ev);
         }
@@ -525,12 +578,15 @@ fn le_vivo() -> Option<(u64, u64)> {
     Some((u64::from_le_bytes(b[0..8].try_into().ok()?), u64::from_le_bytes(b[8..16].try_into().ok()?)))
 }
 fn watcher() {
-    let mut ws = make_watches();
+    let (mut ws, mut retry_watches) = make_watches();
     let mut drives = unsafe { GetLogicalDrives() };
     let (mut last_change, mut last_build, mut last_save) = (0u32, unsafe { GetTickCount() }, unsafe { GetTickCount() });
     let mut pending: BTreeSet<String> = BTreeSet::new(); // pastas que mudaram (caminho completo)
     let (mut full, mut unsaved) = (false, false);
     let mut vivo_at = 0u32;
+    let mut last_check = last_build;
+    let mut last_batch = last_build;
+    let mut last_retry = last_build;
     loop {
         let now0 = unsafe { GetTickCount() };
         if vivo_at == 0 || now0.wrapping_sub(vivo_at) > 60000 {
@@ -562,7 +618,9 @@ fn watcher() {
                         if parent.len() <= w_.root.len() {
                             parent = w_.root.clone(); // mudou direto na raiz ("C:")
                         }
-                        pending.insert(parent);
+                        if pending.len() < 301 {
+                            pending.insert(parent);
+                        }
                         last_change = unsafe { GetTickCount() };
                     }
                     if fi.NextEntryOffset == 0 {
@@ -572,13 +630,32 @@ fn watcher() {
                 }
             }
             if !arm(w_) {
+                // The previous request has completed. Never wait on an unarmed
+                // OVERLAPPED after its event has been reset.
+                let failed = ws.swap_remove(r as usize);
+                unsafe {
+                    let _ = CloseHandle(failed.dir);
+                    let _ = CloseHandle(failed.ev);
+                }
                 full = true;
+                retry_watches = true;
             }
-            continue;
+            if now0.wrapping_sub(last_check) < 2000 {
+                continue;
+            }
         }
         let (now, d) = unsafe { (GetTickCount(), GetLogicalDrives()) };
         let drives_changed = d != drives;
-        let calm = now.wrapping_sub(last_change) > 3000;
+        last_check = now;
+        if drives_changed || (retry_watches && now.wrapping_sub(last_retry) >= 30_000) {
+            let before = ws.len();
+            free_watches(&mut ws);
+            (ws, retry_watches) = make_watches();
+            last_retry = now;
+            // A folder that can never be watched must not rebuild the index on every retry.
+            full |= drives_changed || ws.len() > before;
+        }
+        let calm = now.wrapping_sub(last_change) > 3000 || now.wrapping_sub(last_batch) >= 30_000;
         // modo jogo: as pastas ficam anotadas em `pending` e entram quando o jogo fechar
         if jogo::ativo() && !drives_changed {
             continue;
@@ -612,11 +689,8 @@ fn watcher() {
             }
             pending.clear();
             full = false;
-            if drives_changed {
-                drives = d;
-                free_watches(&mut ws);
-                ws = make_watches();
-            }
+            last_batch = unsafe { GetTickCount() };
+            drives = d;
         }
         if unsaved && unsafe { GetTickCount() }.wrapping_sub(last_save) > 10 * 60 * 1000 {
             // o arquivo salvo, no máximo a cada 10 min
@@ -938,5 +1012,41 @@ pub fn teste(q: &str) {
     println!("índice: {n} itens lidos em {} ms; busca \"{q}\" em {} ms, {} resultados", t1 - t0, unsafe { GetTickCount() } - t1, hits.len());
     for h in hits.iter().take(5) {
         println!("  {} {} ({})", h.score, h.path, if h.dir { "pasta" } else { "arquivo" });
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn cache_checks_names_cycles_and_tombstones() {
+        let mut ix = Index {
+            nodes: vec![Node { parent: ROOT, len: 1, ..Default::default() }, Node { parent: 0, ..Default::default() }],
+            names: vec![65],
+        };
+        assert!(valid_nodes(&ix));
+        ix.nodes[1].parent = 1;
+        assert!(!valid_nodes(&ix));
+        ix.nodes[1].parent = 0;
+        ix.nodes[1].name = u32::MAX;
+        assert!(!valid_nodes(&ix));
+        ix.nodes[0].parent = 1;
+        assert!(!valid_nodes(&ix));
+    }
+
+    #[test]
+    fn cache_rejects_short_file_before_allocation() {
+        let path = std::env::temp_dir().join(format!("wacos-index-test-{}", std::process::id()));
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+        for bytes in [&MAGIC.to_le_bytes()[..], &VERSION.to_le_bytes(), &49_999_999u64.to_le_bytes(), &1_999_999_999u64.to_le_bytes()] {
+            f.write_all(bytes).unwrap();
+        }
+        std::io::Seek::rewind(&mut f).unwrap();
+        let mut ix = Index::default();
+        assert!(!read_index(&mut f, &mut ix));
+        assert_eq!(ix.nodes.capacity(), 0);
+        drop(f);
+        std::fs::remove_file(path).unwrap();
     }
 }

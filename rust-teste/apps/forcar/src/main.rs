@@ -494,7 +494,7 @@ fn paint() {
         let (title, info) = if a().sheet == 1 {
             (format!("{}{}{}", tr("Deseja forçar o encerramento de “"), tg.name, tr("”?")), tr("Você perderá as alterações não salvas."))
         } else {
-            (format!("{}{}”.", tr("Não foi possível forçar o encerramento de “"), tg.name), tr("O aplicativo pode estar rodando como administrador."))
+            (format!("{}{}{}.", tr("Não foi possível forçar o encerramento de “"), tg.name, tr("”")), tr("O aplicativo pode estar rodando como administrador."))
         };
         text(&title, tf("sheettitle"), rf(sh.left + 16.0, sh.top + 68.0, sh.right - 16.0, sh.top + 108.0), p.text);
         text(&info, tf("sheet"), rf(sh.left + 16.0, sh.top + 108.0, sh.right - 16.0, sh.top + 140.0), p.text);

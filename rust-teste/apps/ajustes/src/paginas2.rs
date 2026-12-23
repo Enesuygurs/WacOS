@@ -169,6 +169,9 @@ pub fn transparencia_efeitos() -> Page {
         comum::liquido::recarregar();
     });
     onde_liq.enabled = liquid && is1("vidro_animacoes", "1")();
+    // Alt+Tab: o Cmd+Tab do Mac não tem a bolha líquida; ela só entra com esta opção (alttab_liquido, padrão desligado)
+    let mut alttab_liq = toggle("Animação líquida no Alt+Tab", is1("alttab_liquido", "0"), flag_set_rb("alttab_liquido"), "A seleção do Alt+Tab anda e estica como uma gota. No Mac ela só pula de um app para o outro.");
+    alttab_liq.enabled = liquid && is1("vidro_animacoes", "1")();
     let vel_anim = crate::paginas3::velocidade_animacoes();
     let mut frosted = toggle("Vidro fosco", is1("vidro_fosco", "0"), flag_set_rb("vidro_fosco"), "Desfoque mais suave e ajuste de saturação e brilho nos modos Claro e Escuro. Desligado, usa o Liquid Glass padrão.");
     frosted.enabled = liquid;
@@ -237,12 +240,12 @@ pub fn transparencia_efeitos() -> Page {
         }
     }
     if liquid && !reduce && leve_on {
-        p.groups.push(g(vec![mat, lg, real, gpu, lente, liquidas, onde_liq.clone(), sem_liq.clone(), vel_anim.clone(), note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), frosted, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, gpu, lente, liquidas, onde_liq.clone(), alttab_liq.clone(), sem_liq.clone(), vel_anim.clone(), note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), frosted, refr, fio, redo], "Vidro", sub));
     } else if reduce {
         // issue #140: as opções de vidro ficam cinza; aqui diz por quê
-        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, gpu, lente, liquidas, onde_liq.clone(), sem_liq.clone(), vel_anim.clone(), frosted, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, gpu, lente, liquidas, onde_liq.clone(), alttab_liq.clone(), sem_liq.clone(), vel_anim.clone(), frosted, refr, fio, redo], "Vidro", sub));
     } else {
-        p.groups.push(g(vec![mat, lg, real, gpu, lente, liquidas, onde_liq.clone(), sem_liq.clone(), vel_anim.clone(), frosted, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, gpu, lente, liquidas, onde_liq.clone(), alttab_liq.clone(), sem_liq.clone(), vel_anim.clone(), frosted, refr, fio, redo], "Vidro", sub));
     }
     let red = toggle("Reduzir transparência", is1("reduzir_transparencia", "0"), flag_set_rb("reduzir_transparencia"), "Deixa o vidro quase opaco (e desliga o Liquid Glass).");
     let mut tint = slider("Transparência do vidro", 0.0, 1.0, || num("vidro_tinta", "0.5"), set_num2("vidro_tinta"), "Transparente", "Opaco");

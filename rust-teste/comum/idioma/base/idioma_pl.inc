@@ -1808,7 +1808,7 @@
 { L"Atalhos de Espaço do Mac", L"Skróty Spacji jak na Macu" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"Lewy Alt + Spacja otwiera Spotlight. Lewy Ctrl + Spacja przełącza język wprowadzania." },
 { L"Evitar conflitos com outros mapeadores", L"Unikaj konfliktów z innymi programami do mapowania" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Zatrzymuje Keyboard Manager z PowerToys, gdy mapowanie WacOS jest włączone. Aby go przywrócić, wyłącz tę opcję i ponownie włącz moduł w PowerToys. Zamknij skrypty AutoHotkey przed użyciem mapowania WacOS." },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Zatrzymuje Keyboard Manager z PowerToys, gdy mapowanie WacOS jest włączone, i automatycznie go uruchamia ponownie po wyłączeniu tej opcji lub zamknięciu WacOS. Zamknij skrypty AutoHotkey przed użyciem mapowania WacOS." },
 { L"Mapeamento do Teclado", L"Mapowanie klawiatury" },
 { L"Usar Ícone Estilizado", L"Użyj stylizowanej ikony" },
 { L"Restaurar Ícone Padrão", L"Przywróć domyślną ikonę" },

@@ -111,6 +111,8 @@ struct App {
     alarms: Vec<Alarm>,
     next_id: i32,
     file: std::path::PathBuf,
+    /// a data do arquivo lido; None = ainda não deu para ler (e então não se grava por cima dele)
+    lido_em: Option<Option<std::time::SystemTime>>,
     sw_run: bool,
     sw_start: u64,
     sw_acc: u64,
@@ -213,8 +215,14 @@ fn ft(st: &SYSTEMTIME) -> i64 {
     ((f.dwHighDateTime as i64) << 32) | f.dwLowDateTime as i64
 }
 
+fn data_do_arquivo() -> Option<std::time::SystemTime> {
+    std::fs::metadata(&a().file).and_then(|m| m.modified()).ok()
+}
 fn save() {
     let a = a();
+    if a.lido_em.is_none() {
+        return;
+    }
     let mut out = vec!["# Relógio do WacOS: W = cidade do Relógio Mundial, C = cidade própria (nome, fuso do Windows), A = alarme (id, hora, minuto, ligado, nome, dias)".to_string()];
     for c in &a.custom {
         out.push(format!("C\t{}\t{}", esc(&c.name), c.tz));
@@ -226,6 +234,7 @@ fn save() {
         out.push(format!("A\t{}\t{}\t{}\t{}\t{}\t{}", x.id, x.hh, x.mm, if x.on { 1 } else { 0 }, esc(&x.label), x.days));
     }
     write_lines(&a.file, &out);
+    a.lido_em = Some(data_do_arquivo());
 }
 /// o widget Relógio Mundial da mesa mostra as 4 primeiras cidades daqui (relogioCidades=Nome|fuso;...)
 fn grava_widget() {
@@ -243,11 +252,13 @@ fn grava_widget() {
 }
 fn load() {
     let a = a();
+    let em = data_do_arquivo();
+    let Ok(lines) = read_store(&a.file, true) else { return };
+    a.lido_em = Some(em);
     a.world.clear();
     a.alarms.clear();
     a.custom.clear();
     let mut any = false;
-    let lines = read_lines(&a.file);
     for l in &lines {
         let f = split(l);
         if f.len() >= 3 && f[0] == "C" {
@@ -467,7 +478,7 @@ fn timer_quick_menu(r: RectF) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         append_menu(menu, MF_GRAYED, 0, &tr_pick("Duração", "Duration"));
         for (i, minutes) in timer::PRESET_MINUTES.into_iter().enumerate() {
-            let label = if minutes == 60 { "1 h".into() } else { format!("{minutes} min") };
+            let label = if minutes == 60 { tr("{h} h").replace("{h}", "1") } else { tr("{m} min").replace("{m}", &minutes.to_string()) };
             append_menu(menu, MF_STRING, 10 + i, &label);
         }
         if !recent.is_empty() {
@@ -567,9 +578,9 @@ fn diff_texto(t: &SYSTEMTIME, here: &SYSTEMTIME) -> (String, String) {
     let off = if dh == 0 {
         String::new()
     } else if dh % 2 != 0 {
-        format!(", {:+} h 30", dh / 2)
+        format!(", {}", comum::tempodetela::horas_min(format!("{:+}", dh / 2), 30))
     } else {
-        format!(", {:+} h", dh / 2)
+        format!(", {}", comum::tempodetela::horas(format!("{:+}", dh / 2)))
     };
     (day, off)
 }
@@ -1321,8 +1332,19 @@ fn tick() {
         running |= matches!(item.state, TimerState::Running { .. });
     }
     app.tick_n += 1;
+    // o Shell desliga no arquivo o alarme de uma vez só que tocou: sem reler, a próxima gravação daqui o ligava de novo
+    if app.tick_n % 20 == 0 && !app2d::modo_foto() && app.lido_em != Some(data_do_arquivo()) {
+        load();
+        invalidate();
+    }
     let repaint = (app.tab == 2 && app.sw_run) || (app.tab == 3 && running) || app.tick_n % 20 == 0;
     if finished {
+        unsafe {
+            if !app2d::modo_foto() && !IsWindowVisible(wnd()).as_bool() {
+                app.tab = 3;
+                let _ = ShowWindow(wnd(), SW_SHOWNOACTIVATE); // a janela fechada volta para mostrar qual timer acabou
+            }
+        }
         flash_window();
         play_timer_tone(tone);
     }
@@ -1570,7 +1592,17 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 invalidate();
                 return LRESULT(0);
             }
+            WM_CLOSE if a().timers.iter().any(|t| matches!(t.state, TimerState::Running { .. })) => {
+                // como no Mac, o timer continua com o Relógio fechado. A marca diz ao Shell para não encerrar o processo
+                field_close();
+                let _ = SetPropW(h, w!("WacOSSegundoPlano"), HANDLE(1 as *mut _));
+                let _ = ShowWindow(h, SW_HIDE);
+                return LRESULT(0);
+            }
             WM_TIMER => {
+                if IsWindowVisible(h).as_bool() {
+                    let _ = RemovePropW(h, w!("WacOSSegundoPlano")); // voltou: encerrar volta a valer
+                }
                 tick();
                 return LRESULT(0);
             }
@@ -1831,6 +1863,9 @@ fn main() {
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 if let Ok(w) = FindWindowW(w!("RelogioJanela"), PCWSTR::null()) {
                     let _ = PostMessageW(w, reg_msg("WacOSRelogioAba"), WPARAM(aba.max(0) as usize), LPARAM(segundos as isize));
+                    if !IsWindowVisible(w).as_bool() {
+                        let _ = ShowWindow(w, SW_SHOW); // fechado com um timer contando
+                    }
                     if IsIconic(w).as_bool() {
                         let _ = ShowWindow(w, SW_RESTORE);
                     }

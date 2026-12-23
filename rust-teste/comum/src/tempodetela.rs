@@ -94,15 +94,31 @@ pub fn ler_dia(d: &str) -> HashMap<String, u64> {
 
 /// "1 h 05", "12 min", "40 s"
 pub fn dur(seg: u64) -> String {
+    dur_em(seg, crate::idioma::tr)
+}
+fn dur_em(seg: u64, tr: impl Fn(&str) -> String) -> String {
     let h = seg / 3600;
     let m = (seg % 3600) / 60;
     if h > 0 {
-        format!("{h} h {m:02}")
+        tr("{h} h {mm}").replace("{h}", &h.to_string()).replace("{mm}", &format!("{m:02}"))
     } else if m > 0 {
-        format!("{m} min")
+        tr("{m} min").replace("{m}", &m.to_string())
     } else {
-        format!("{seg} s")
+        tr("{s} s").replace("{s}", &seg.to_string())
     }
+}
+
+/// "5 min", no idioma do sistema
+pub fn minutos(m: impl std::fmt::Display) -> String {
+    crate::idioma::tr("{m} min").replace("{m}", &m.to_string())
+}
+/// "3 h", no idioma do sistema
+pub fn horas(h: impl std::fmt::Display) -> String {
+    crate::idioma::tr("{h} h").replace("{h}", &h.to_string())
+}
+/// "3 h 5 min", no idioma do sistema
+pub fn horas_min(h: impl std::fmt::Display, m: impl std::fmt::Display) -> String {
+    crate::idioma::tr("{h} h {m} min").replace("{h}", &h.to_string()).replace("{m}", &m.to_string())
 }
 
 /// o Tempo de Tela está ligado? (Ajustes > Tempo de Uso; desligado, o Shell não conta)
@@ -254,15 +270,21 @@ pub fn exportar(destino: &std::path::Path) -> std::io::Result<()> {
             Some((d, m))
         })
         .collect();
-    exportar_dias(&dados, destino)
+    exportar_dias(&cabecalho(), &dados, destino)
 }
 
-fn exportar_dias(dias: &[(String, HashMap<String, u64>)], destino: &std::path::Path) -> std::io::Result<()> {
-    std::fs::write(destino, exportar_linhas(dias))
+/// o título e os nomes das colunas do .txt exportado, no idioma da interface (antes saíam sempre em português)
+fn cabecalho() -> String {
+    use crate::idioma::tr;
+    format!("WacOS - {}\r\n{}\t{}\t{}\r\n", tr("Tempo de Tela"), tr("Data"), tr("Aplicativo"), tr("Segundos"))
 }
 
-fn exportar_linhas(dias: &[(String, HashMap<String, u64>)]) -> String {
-    let mut out = String::from("WacOS - Tempo de Tela\r\ndata\tapp\tsegundos\r\n");
+fn exportar_dias(cabecalho: &str, dias: &[(String, HashMap<String, u64>)], destino: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(destino, exportar_linhas(cabecalho, dias))
+}
+
+fn exportar_linhas(cabecalho: &str, dias: &[(String, HashMap<String, u64>)]) -> String {
+    let mut out = cabecalho.to_string();
     for (d, m) in dias {
         let mut v: Vec<_> = m.iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));
@@ -381,10 +403,12 @@ mod tests {
             ("2026-12-15".to_string(), HashMap::from([("A.exe".to_string(), 30)])),
         ];
         let destino = std::env::temp_dir().join(format!("wacos-tempo-teste-{}.txt", std::process::id()));
-        exportar_dias(&dias, &destino).unwrap();
+        // cabeçalho fixo: o de verdade depende do idioma, que outros testes trocam ao mesmo tempo
+        let cab = "WacOS - Tempo de Tela\r\nData\tAplicativo\tSegundos\r\n";
+        exportar_dias(cab, &dias, &destino).unwrap();
         let s = std::fs::read_to_string(&destino).unwrap();
         let _ = std::fs::remove_file(&destino);
-        assert!(s.starts_with("WacOS - Tempo de Tela\r\ndata\tapp\tsegundos\r\n"));
+        assert!(s.starts_with(cab));
         assert!(s.contains("2026-12-14\tA.exe\t90\r\n"));
         assert!(s.contains("2026-12-14\tB.exe\t10\r\n"));
         assert!(s.contains("2026-12-15\tA.exe\t30\r\n"));
@@ -393,15 +417,26 @@ mod tests {
     }
 
     #[test]
+    fn cabecalho_tem_titulo_e_tres_colunas() {
+        // vale em qualquer idioma: uma linha de título e uma com 3 colunas separadas por TAB
+        let c = cabecalho();
+        let linhas: Vec<&str> = c.split("\r\n").collect();
+        assert_eq!(linhas.len(), 3, "{c:?}");
+        assert!(linhas[0].starts_with("WacOS - ") && linhas[0].len() > "WacOS - ".len());
+        assert_eq!(linhas[1].split('\t').filter(|s| !s.is_empty()).count(), 3, "{c:?}");
+        assert_eq!(linhas[2], "");
+    }
+
+    #[test]
     fn dur_em_h_min_s() {
-        assert_eq!(dur(0), "0 s");
-        assert_eq!(dur(40), "40 s");
-        assert_eq!(dur(59), "59 s");
-        assert_eq!(dur(60), "1 min");
-        assert_eq!(dur(125), "2 min");
-        assert_eq!(dur(3599), "59 min");
-        assert_eq!(dur(3600), "1 h 00");
-        assert_eq!(dur(3600 + 5 * 60), "1 h 05");
-        assert_eq!(dur(2 * 3600 + 59 * 60), "2 h 59");
+        assert_eq!(dur_em(0, str::to_string), "0 s");
+        assert_eq!(dur_em(40, str::to_string), "40 s");
+        assert_eq!(dur_em(59, str::to_string), "59 s");
+        assert_eq!(dur_em(60, str::to_string), "1 min");
+        assert_eq!(dur_em(125, str::to_string), "2 min");
+        assert_eq!(dur_em(3599, str::to_string), "59 min");
+        assert_eq!(dur_em(3600, str::to_string), "1 h 00");
+        assert_eq!(dur_em(3600 + 5 * 60, str::to_string), "1 h 05");
+        assert_eq!(dur_em(2 * 3600 + 59 * 60, str::to_string), "2 h 59");
     }
 }

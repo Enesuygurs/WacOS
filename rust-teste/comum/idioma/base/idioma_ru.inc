@@ -1808,7 +1808,7 @@
 { L"Atalhos de Espaço do Mac", L"Сочетания с пробелом как на Mac" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"Левый Alt + пробел открывает Spotlight. Левый Ctrl + пробел переключает язык ввода." },
 { L"Evitar conflitos com outros mapeadores", L"Избегать конфликтов с другими программами переназначения" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Останавливает Keyboard Manager из PowerToys, пока переназначение WacOS включено. Чтобы вернуть его, выключите этот параметр и снова включите модуль в PowerToys. Закройте скрипты AutoHotkey перед использованием переназначения WacOS." },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Останавливает Keyboard Manager из PowerToys, пока переназначение WacOS включено, и автоматически перезапускает его при отключении этого параметра или закрытии WacOS. Закройте скрипты AutoHotkey перед использованием переназначения WacOS." },
 { L"Mapeamento do Teclado", L"Переназначение клавиш" },
 { L"Usar Ícone Estilizado", L"Использовать стилизованный значок" },
 { L"Restaurar Ícone Padrão", L"Восстановить значок по умолчанию" },

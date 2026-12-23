@@ -591,17 +591,61 @@ fn magnifier() -> Page {
     page
 }
 
+// O broadcast pode esperar por várias janelas ocupadas. Só a gravação fica no clique;
+// um aviso pendente basta, pois os destinatários leem o valor atual no registro.
+fn iniciar_avisos_audio(mut avisar: impl FnMut() + Send + 'static) -> std::sync::mpsc::SyncSender<()> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            avisar();
+        }
+    });
+    tx
+}
+
+fn avisar_audio() {
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+    let _ = TX.get_or_init(|| iniciar_avisos_audio(|| notify("Accessibility"))).try_send(());
+}
+
+#[cfg(test)]
+mod testes_aviso_audio {
+    use super::iniciar_avisos_audio;
+    use std::sync::mpsc::{channel, TrySendError};
+    use std::time::Duration;
+
+    #[test]
+    fn broadcast_lento_nao_bloqueia_e_so_acumula_um_aviso() {
+        let (comecou, inicio) = channel();
+        let (libera, espera) = channel();
+        let tx = iniciar_avisos_audio(move || {
+            let _ = comecou.send(());
+            let _ = espera.recv();
+        });
+        let limite = Duration::from_secs(10);
+        tx.try_send(()).unwrap();
+        inicio.recv_timeout(limite).unwrap();
+        tx.try_send(()).unwrap();
+        assert_eq!(tx.try_send(()), Err(TrySendError::Full(())));
+        libera.send(()).unwrap();
+        inicio.recv_timeout(limite).unwrap();
+        libera.send(()).unwrap();
+    }
+}
+
 fn audio() -> Page {
     let size = size_of::<SOUNDSENTRYW>() as u32;
     subpage(
         vec![
-            reg_toggle(
+            toggle(
                 "Áudio mono",
-                AUDIO,
-                "MonoMixState",
-                0,
-                false,
-                "Accessibility",
+                || read(AUDIO, "MonoMixState", 0) != 0,
+                |on| {
+                    if write(AUDIO, "MonoMixState", u32::from(on)) {
+                        avisar_audio();
+                    }
+                },
+                "",
             ),
             popup(
                 "Piscar a tela com notificações sonoras",

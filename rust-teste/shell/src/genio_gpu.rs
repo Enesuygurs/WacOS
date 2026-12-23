@@ -670,6 +670,20 @@ fn upload_texture(w: u32, h: u32, px_bgra: &[u32]) -> bool {
     g.tex_srv.is_some()
 }
 
+fn handoff_opacity(p: f32, restored: bool) -> f32 {
+    if !restored { return 1.0; }
+    let t = (p / 0.08).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[test]
+fn gpu_handoff_only_fades_the_last_part_of_a_successful_restore() {
+    assert_eq!(handoff_opacity(0.0, false), 1.0);
+    assert_eq!(handoff_opacity(0.10, true), 1.0);
+    assert_eq!(handoff_opacity(0.04, true), 0.5);
+    assert_eq!(handoff_opacity(0.0, true), 0.0);
+}
+
 fn render_at(p: f32) -> bool {
     let g = gs();
     let (Some(ctx), Some(swap), Some(rtv), Some(msaa_tex), Some(srv)) =
@@ -682,7 +696,12 @@ fn render_at(p: f32) -> bool {
     });
     let consts = Consts {
         size: [g.ov_w as f32, g.ov_h as f32],
-        alpha: genio::genie_fade(p),
+        // Fade the shadow with the image, only once there is a window
+        // underneath. The target can still be iconic after real_back().
+        alpha: genio::genie_fade(p) * handoff_opacity(p,
+            g.restore && g.raised && p < 0.08 && unsafe {
+                IsWindowVisible(g.target_hwnd).as_bool() && !IsIconic(g.target_hwnd).as_bool()
+            }),
         radius: g.corner_r,
         win: [g.win_w, g.win_h],
         sigma: g.sigma,

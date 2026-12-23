@@ -1658,6 +1658,13 @@ pub mod rg {
                 c.ritmo_cheio();
             }
         }
+        // uma janela que está no fundo montado sumiu (escondida para a animação de fechar, fechada): ela não manda
+        // quadro novo, e a montagem só refazia o fundo com um quadro novo de alguém. O último quadro dela ficava no
+        // vidro (o reflexo da janela fechada nos widgets da mesa) até outra coisa mexer. Agora o fundo é refeito já
+        if (ev == EVENT_OBJECT_HIDE || ev == EVENT_OBJECT_DESTROY) && rg().caps.iter().any(|c| c.h == h.0 as isize) {
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+        }
         post_frame(0);
     }
 
@@ -2393,9 +2400,10 @@ pub mod rg {
     static LIQ_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static LIQ_AVISOU: AtomicBool = AtomicBool::new(false);
     static LIQ_AVISOU_FALHA: AtomicBool = AtomicBool::new(false);
-    unsafe fn draw_camadas(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32) -> bool {
+    /// `win`: o tamanho da janela em px (a sombra do vidro só até onde cabe nela: `Vidro::sombra_que_cabe`)
+    unsafe fn draw_camadas(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32, win: (f32, f32)) -> bool {
         let t0 = std::time::Instant::now();
-        let ok = draw_camadas_cru(dc, p, ox, oy, wx, wy, px);
+        let ok = draw_camadas_cru(dc, p, ox, oy, wx, wy, px, win);
         if ok {
             LIQ_N.fetch_add(1, Ordering::Relaxed);
             LIQ_US.fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -2414,7 +2422,7 @@ pub mod rg {
         }
         ok
     }
-    unsafe fn draw_camadas_cru(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32) -> bool {
+    unsafe fn draw_camadas_cru(dc: &ID2D1DeviceContext, p: &Piece, ox: f32, oy: f32, wx: f32, wy: f32, px: f32, win: (f32, f32)) -> bool {
         use comum::liquido_gpu::{desenhar, Fundo};
         let Some(tela) = rg().tex.clone() else { return false };
         let mut old = comum::windows::Foundation::Numerics::Matrix3x2::default();
@@ -2424,6 +2432,8 @@ pub mod rg {
         for (i, c) in p.camadas.iter().enumerate() {
             match c {
                 Camada::Vidro(v, chave) => {
+                    let area = rf(0.0, 0.0, win.0 / px.max(0.01), win.1 / px.max(0.01));
+                    let v = &v.sombra_que_cabe(area);
                     let feito = desenhar(dc, v, Fundo::Textura { tex: &tela, desvio: (wx - ox, wy - oy) }, *chave);
                     if !feito && i == 0 {
                         ok = false;
@@ -2607,7 +2617,7 @@ pub mod rg {
                 // "Animações líquidas": todo vidro do Shell (painéis da barra, alertas, Quick Look, Prateleira...) vira o
                 // vidro do rust-glass; se o shader não der, o de sempre
                 let auto = vidro_automatico(rf(0.0, 0.0, e.w, e.h), e.radius, px);
-                if !(auto.is_some() && draw_camadas(&dc, auto.as_ref().unwrap(), ox, oy, wx, wy, px)) {
+                if !(auto.is_some() && draw_camadas(&dc, auto.as_ref().unwrap(), ox, oy, wx, wy, px, (e.w, e.h))) {
                     draw_piece_and_lentes(&dc, e, ox, oy, wx, wy, px, cromatico);
                 } else if !e.lentes.is_empty() {
                     draw_lentes(&dc, e, ox, oy, wx, wy, px, cromatico);
@@ -2616,7 +2626,7 @@ pub mod rg {
                 let liquido = comum::liquido::ligado();
                 for p0 in &e.pieces {
                     // "Animações líquidas": a peça pelo shader do rust-glass (vidro, trilho e lente); se não der, a de sempre
-                    if liquido && !p0.camadas.is_empty() && draw_camadas(&dc, p0, ox, oy, wx, wy, px) {
+                    if liquido && !p0.camadas.is_empty() && draw_camadas(&dc, p0, ox, oy, wx, wy, px, (e.w, e.h)) {
                         continue;
                     }
                     // a de sempre no lugar do vidro dela (não na janela inteira: a do Dock tem a margem da sombra em volta)
@@ -2631,7 +2641,7 @@ pub mod rg {
                     };
                     if p.camadas.is_empty() && !p.goo {
                         if let Some(a) = vidro_automatico(p.r, p.radius, px) {
-                            if draw_camadas(&dc, &a, ox, oy, wx, wy, px) {
+                            if draw_camadas(&dc, &a, ox, oy, wx, wy, px, (e.w, e.h)) {
                                 continue;
                             }
                         }
@@ -2673,7 +2683,7 @@ pub mod rg {
 
     /// liga o vidro real numa peça (ou volta ao fosco): a superfície do tamanho da janela vira o fundo
     /// o centro da janela está no monitor da montagem? (o vidro real só monta o fundo do monitor principal)
-    fn no_monitor(h: HWND) -> bool {
+    pub(super) fn no_monitor(h: HWND) -> bool {
         let w = win_rect(h);
         let m = rg().mon;
         let (cx, cy) = ((w.left + w.right) / 2, (w.top + w.bottom) / 2);

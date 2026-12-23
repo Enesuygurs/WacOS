@@ -1074,6 +1074,7 @@ struct SegLiq {
     quadro: Option<(RectF, comum::liquido::ThumbFrame)>,
     glow: comum::liquido::Spring,
     glow_at: comum::liquido::V2,
+    glow_rel: comum::liquido::Relogio,
 }
 /// os ícones dos modos dentro da bolha: na cor de destaque e maiores com ela levantada (a máscara da TabBar)
 unsafe fn icones_dentro(rt: &ID2D1RenderTarget, drop: RectF, cells: &[RectF], bb: &ID2D1Brush, lift: f32) {
@@ -1135,7 +1136,8 @@ unsafe fn seg_lente(rt: &ID2D1RenderTarget, _b: &ID2D1SolidColorBrush, pal: &Pal
             let k = comum::windows::Win32::UI::HiDpi::GetDpiForWindow(s().hwnd) as f32 / 96.0;
             st.glow_at = V2 { x: (p.x as f32 / k).clamp(bar.left, bar.right), y: (p.y as f32 / k).clamp(bar.top, bar.bottom) };
         }
-        let dt = 1.0 / 60.0;
+        // o tempo de verdade entre as pinturas: com 1/60 fixo a luz acendia 2,4× mais rápido numa tela de 144 Hz
+        let dt = st.glow_rel.dt();
         let mexe = st.glow.step(held as u32 as f32, if held { Tuning::new(0.16, 1.0) } else { Tuning::new(0.5, 1.0) }, dt);
         if mexe {
             crate::invalidate();

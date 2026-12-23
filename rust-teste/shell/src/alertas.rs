@@ -894,7 +894,12 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f
     for (i, r) in rects {
         st.btn[i] = r;
         let (def, down) = (i == 1, st.press == i as i32 && st.hover == i as i32);
-        let mut fill = if def {
+        // o botão padrão segue a cor de destaque, como no Mac (azul só com o destaque azul)
+        let destaque = !matches!(shell::setting("destaque", "azul").as_str(), "" | "azul");
+        let acc = crate::ui::destaque_ou(col(0.0, 0.48, 1.0, 1.0));
+        let mut fill = if def && destaque {
+            acc
+        } else if def {
             col(if dark { 0.04 } else { 0.0 }, if dark { 0.52 } else { 0.48 }, 1.0, 1.0)
         } else if dark {
             col(1.0, 1.0, 1.0, 0.20)
@@ -911,9 +916,13 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f
         }
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
         // claro: o azul do botão padrão desce de #488EF7 a #3478F7 (print do Mac)
-        let grad = (def && !dark && !down)
-            .then(|| linear(&rt, &[(0.0, col(72.0 / 255.0, 142.0 / 255.0, 247.0 / 255.0, 1.0)), (1.0, col(52.0 / 255.0, 120.0 / 255.0, 247.0 / 255.0, 1.0))], pt(0.0, r.top), pt(0.0, r.bottom)))
-            .flatten();
+        let (topo, base) = if destaque {
+            let claro = |c: f32| c + (1.0 - c) * 0.15;
+            (col(claro(acc.r), claro(acc.g), claro(acc.b), 1.0), acc)
+        } else {
+            (col(72.0 / 255.0, 142.0 / 255.0, 247.0 / 255.0, 1.0), col(52.0 / 255.0, 120.0 / 255.0, 247.0 / 255.0, 1.0))
+        };
+        let grad = (def && !dark && !down).then(|| linear(&rt, &[(0.0, topo), (1.0, base)], pt(0.0, r.top), pt(0.0, r.bottom))).flatten();
         if let Some(lb) = &grad {
             dc.FillRoundedRectangle(&rr(r, brr, brr), lb);
         } else {
@@ -1006,8 +1015,8 @@ fn paint() {
 fn abertura(_ms: f64) -> anim::Panel {
     anim::Panel { fade: 1.0, scale: 1.0, done: true }
 }
-/// opacidade da janela da sombra, acompanhando a do cartão
-fn sombra_alfa(h: HWND, a: f32) {
+/// opacidade da janela da sombra, acompanhando a do cartão (a Executar do Mac também usa)
+pub fn sombra_alfa(h: HWND, a: f32) {
     if h.0.is_null() {
         return;
     }
@@ -1031,7 +1040,7 @@ pub fn sombra(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32, k:
     sombra_com(slot, abaixo, x, y, w_, h, k, radius, 1.0);
 }
 #[allow(clippy::too_many_arguments)]
-fn sombra_com(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32, k: f32, radius: f32, alfa: f32) {
+pub fn sombra_com(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32, k: f32, radius: f32, alfa: f32) {
     unsafe {
         if slot.0.is_null() {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: shell::inst(), lpszClassName: w!("ShellAlertaSombra"), ..Default::default() });
@@ -1590,7 +1599,7 @@ fn take(dlg: HWND) {
         achou = true;
     }
     if achou {
-        st.title = if name.is_empty() { tr("Já existe um item com este nome. Deseja substituí-lo?") } else { format!("“{name}{}", tr("” já existe. Deseja substituí-lo?")) };
+        st.title = if name.is_empty() { tr("Já existe um item com este nome. Deseja substituí-lo?") } else { format!("{}{name}{}", tr("“"), tr("” já existe. Deseja substituí-lo?")) };
         st.info = tr("Já existe um arquivo com o mesmo nome. Substituí-lo irá sobrescrever o conteúdo atual.");
         st.yes = tr("Substituir");
         st.no = tr("Cancelar");
@@ -1638,7 +1647,7 @@ fn take(dlg: HWND) {
     let to_bin = !permanent && (lq.contains("recycle bin") || lq.contains("lixeira") || comeca_com(&lq, &sis().lixeira));
     let count: u32 = lq.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
     let what = if !file.is_empty() && count == 0 {
-        format!("“{file}”")
+        format!("{}{file}{}", tr("“"), tr("”"))
     } else if count > 1 {
         format!("{}{count}{}", tr("estes "), tr(" itens"))
     } else {

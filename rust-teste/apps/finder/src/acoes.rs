@@ -49,6 +49,12 @@ pub fn run_verb(verb: &str) {
     if crate::modo_foto() {
         return;
     }
+    if verb == "windows.modernshare" {
+        if comum::compartilhar::mostrar(s().hwnd, &paths).is_err() {
+            flash(&tr("Não foi possível concluir a ação"));
+        }
+        return;
+    }
     let hr = shellmenu::invoke_verb(s().hwnd, &folder, &paths, verb);
     if hr.is_err() {
         flash(&tr("Não foi possível concluir a ação"));
@@ -586,7 +592,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         if paths.len() == 1 {
             items.push(i_(tr("Renomear"), M_RENAME, 0xE8AC));
         }
-        let zl = if paths.len() == 1 { format!("{}{one}”", tr("Comprimir “")) } else { format!("{}{}{}", tr("Comprimir "), paths.len(), tr(" Itens")) };
+        let zl = if paths.len() == 1 { format!("{}{one}{}", tr("Comprimir “"), tr("”")) } else { format!("{}{}{}", tr("Comprimir "), paths.len(), tr(" Itens")) };
         items.push(i_(zl, M_ZIP, 0xF012));
         let utility = utility_on();
         if utility {
@@ -604,7 +610,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         items.push(i_(tr("Duplicar"), M_DUP, 0xF413));
         items.push(i_(tr("Criar Atalho"), M_ALIAS, 0xE71B));
         if paths.len() == 1 {
-            items.push(i_(format!("{}{one}”", tr("Visualização Rápida de “")), M_QL, 0xE890));
+            items.push(i_(format!("{}{one}{}", tr("Visualização Rápida de “"), tr("”")), M_QL, 0xE890));
         }
         items.push(Item::sep());
         items.push(i_(tr("Copiar"), M_COPY, 0xE8C8));

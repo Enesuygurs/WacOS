@@ -1746,7 +1746,7 @@
 { L"Atalhos de Espaço do Mac", L"اختصارات المسافة بنمط Mac" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"Alt الأيسر + مسافة يفتح Spotlight. Ctrl الأيسر + مسافة يبدّل لغة الإدخال." },
 { L"Evitar conflitos com outros mapeadores", L"تجنب التعارض مع برامج إعادة تعيين المفاتيح الأخرى" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"يوقف Keyboard Manager في PowerToys أثناء تفعيل إعادة تعيين WacOS. لإعادة تشغيله، أوقف هذا الخيار وأعد تفعيل الوحدة في PowerToys. أغلق نصوص AutoHotkey قبل استخدام إعادة تعيين WacOS." },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"يوقف Keyboard Manager في PowerToys أثناء تفعيل إعادة تعيين WacOS ويعيد تشغيله تلقائيًا عند إيقاف هذا الخيار أو إغلاق WacOS. أغلق نصوص AutoHotkey قبل استخدام إعادة تعيين WacOS." },
 { L"Mapeamento do Teclado", L"إعادة تعيين لوحة المفاتيح" },
 { L"Usar Ícone Estilizado", L"استخدام أيقونة منمّقة" },
 { L"Restaurar Ícone Padrão", L"استعادة الأيقونة الافتراضية" },

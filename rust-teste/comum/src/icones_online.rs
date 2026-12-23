@@ -199,6 +199,32 @@ enum Reply {
     Redirect(String),
 }
 
+/// mensagens de erro deste módulo (português, inglês); as funções devolvem sempre a inglesa
+const ERROS: &[(&str, &str)] = &[
+    ("Endereço HTTPS inválido", "Invalid HTTPS URL"),
+    ("Endereço não permitido", "Blocked host"),
+    ("Redirecionamento inesperado", "Unexpected redirect"),
+    ("Redirecionamentos demais", "Too many redirects"),
+    ("Não foi possível encontrar o servidor", "DNS resolution failed"),
+    ("Endereço de rede não permitido", "Blocked non-public address"),
+    ("Falha na conexão", "Connection failed"),
+    ("Falha na conexão", "WinHttpOpen failed"),
+    ("Falha na conexão", "WinHttpOpenRequest failed"),
+    ("Falha na rede", "Network request failed"),
+    ("Resposta grande demais", "Response exceeded size limit"),
+    ("O catálogo não trouxe ícones", "Catalog returned 0 icons"),
+    ("Formato de imagem não suportado", "Unsupported image format"),
+    ("Nenhuma chave de API do macOSicons.com configurada", "No macOSicons.com API key configured"),
+];
+
+/// o erro no idioma do sistema, para mostrar na tela; o que não está na lista ("HTTP 404") passa direto
+pub fn error_text(error: &str) -> String {
+    match ERROS.iter().find(|(_, en)| *en == error) {
+        Some((pt, en)) => crate::idioma::tr_pick(pt, en),
+        None => error.to_string(),
+    }
+}
+
 const MAX_REDIRECTS: usize = 3;
 
 /// HTTPS only, to an allow-listed host on a public address. Redirects are not followed by WinHTTP: each hop is

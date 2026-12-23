@@ -796,9 +796,16 @@ pub unsafe fn botao_em_vidro(rt: &ID2D1RenderTarget, r: RectF, rad: f32, escuro:
     let Some((g, luz)) = aperto_em_vidro(rt, r) else { return false };
     let k = if (r.bottom - r.top) > 0.0 { (g.bottom - g.top) / (r.bottom - r.top) } else { 1.0 };
     let raio = if rad >= (r.bottom - r.top).min(r.right - r.left) / 2.0 - 0.5 { (g.bottom - g.top).min(g.right - g.left) / 2.0 } else { rad * k };
-    let base = if escuro { col(1.0, 1.0, 1.0, 0.13) } else { col(0.0, 0.0, 0.0, 0.085) };
+    // no claro o botão é a cápsula branca do macOS 26 (o preto 8,5 % do rust-glass deixava Voltar/Avançar cinza-escuro)
+    let base = if escuro { col(1.0, 1.0, 1.0, 0.13) } else { col(1.0, 1.0, 1.0, 0.62) };
     if let Ok(b) = rt.CreateSolidColorBrush(&base, None) {
         rt.FillRoundedRectangle(&crate::rr(g, raio, raio), &b);
+        if !escuro {
+            b.SetColor(&col(0.0, 0.0, 0.0, 0.06));
+            let m = rf(g.left + 0.25, g.top + 0.25, g.right - 0.25, g.bottom - 0.25);
+            rt.DrawRoundedRectangle(&crate::rr(m, (raio - 0.25).max(0.0), (raio - 0.25).max(0.0)), &b, 0.5, None);
+            b.SetColor(&base);
+        }
         if luz > 0.001 {
             b.SetColor(&col(1.0, 1.0, 1.0, luz));
             rt.FillRoundedRectangle(&crate::rr(g, raio, raio), &b);

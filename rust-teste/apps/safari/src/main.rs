@@ -1472,6 +1472,7 @@ pub fn comando(c: u16) {
                     if let Some(wv) = wv_atual() {
                         let u2 = u.clone();
                         web::guardar_offline(&wv, &u, move |caminho| {
+                            reler_listas();
                             if let Some(l) = a().leitura.iter_mut().find(|l| l.url == u2) {
                                 l.offline = caminho;
                             }
@@ -1774,6 +1775,24 @@ pub fn marcar_janela() {
         let p = wz("SafariPerfil");
         let _ = SetPropW(a().hwnd, pc(&p), HANDLE(marca_perfil() as *mut _));
     }
+}
+/// cada janela é um processo com a sua cópia das listas: antes de mexer nelas, pega o que as outras gravaram. Sem isto,
+/// salvar aqui apagava o favorito que tinha acabado de entrar na outra janela
+fn reler_listas() {
+    static LIDAS: Global<[Option<std::time::SystemTime>; 2]> = Global::new([None, None]);
+    let em = dados::listas_em();
+    if em == *LIDAS.get() {
+        return;
+    }
+    let (f, l) = (dados::favoritos(), dados::leitura());
+    if (f.is_empty() && !dados::lista_vazia("favoritos.txt")) || (l.is_empty() && em[1].is_some() && !dados::lista_vazia("leitura.txt")) {
+        return; // outra janela está gravando: fica para a próxima
+    }
+    *LIDAS.get() = em;
+    a().favoritos = f;
+    a().leitura = l;
+    reconstruir_menu();
+    invalidar();
 }
 /// (janela, título, dá para juntar) das outras janelas do Safari
 fn outras_janelas() -> Vec<(HWND, String, bool)> {
@@ -3235,6 +3254,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let _ = SetWindowPos(h, if loword(w_.0) != 0 { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
                 if loword(w_.0) != 0 {
+                    reler_listas();
                     if let Some(ctl) = a().abas.get(a().atual).and_then(|t| t.ctl.clone()) {
                         if !a().cur().inicio && a().vista == Vista::Pagina && !a().editando {
                             let _ = ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);

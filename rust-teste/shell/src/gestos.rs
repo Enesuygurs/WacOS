@@ -680,19 +680,24 @@ fn tem_touchpad() -> bool {
 const CHAVE_PTP: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad");
 const VALOR_PTP: PCWSTR = w!("ThreeFingerSlideEnabled");
 const VALOR_PTP4: PCWSTR = w!("FourFingerSlideEnabled");
-fn le_ptp_val(valor: PCWSTR) -> Option<u32> {
+fn le_ptp_val(valor: PCWSTR) -> std::result::Result<Option<u32>, WIN32_ERROR> {
     let mut v = 0u32;
     let mut sz = 4u32;
     let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, CHAVE_PTP, valor, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut c_void), Some(&mut sz)) };
-    (r == ERROR_SUCCESS).then_some(v)
+    match r {
+        ERROR_SUCCESS => Ok(Some(v)),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        _ => Err(r),
+    }
 }
-fn grava_ptp_val(valor: PCWSTR, v: Option<u32>) {
+fn grava_ptp_val(valor: PCWSTR, v: Option<u32>) -> bool {
     unsafe {
         let r = match v {
             Some(v) => RegSetKeyValueW(HKEY_CURRENT_USER, CHAVE_PTP, valor, REG_DWORD.0, Some(&v as *const u32 as *const c_void), 4),
             None => RegDeleteKeyValueW(HKEY_CURRENT_USER, CHAVE_PTP, valor),
         };
         log!("gestos: PTP = {:?} ({})", v, r.0);
+        r == ERROR_SUCCESS || (v.is_none() && matches!(r, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND))
     }
 }
 fn arquivo_antes() -> std::path::PathBuf {
@@ -702,22 +707,32 @@ fn arquivo_antes_4() -> std::path::PathBuf {
     comum::data_path("gesto-quatro-dedos-antes.txt")
 }
 fn desliga_ptp(valor: PCWSTR, f: std::path::PathBuf, label: &str) {
+    let Ok(current) = le_ptp_val(valor) else { return };
     if !f.exists() {
-        let antes = le_ptp_val(valor).map(|v| v.to_string()).unwrap_or_else(|| "ausente".into());
+        let antes = current.map(|v| v.to_string()).unwrap_or_else(|| "ausente".into());
         if std::fs::write(&f, &antes).is_err() {
             log!("gestos: não deu para guardar {label}; o gesto do Windows fica como está");
             return;
         }
         log!("gestos: {label} do Windows guardado ({antes})");
     }
-    if le_ptp_val(valor) != Some(0) {
+    if current != Some(0) {
         grava_ptp_val(valor, Some(0));
     }
 }
 fn devolve_ptp(valor: PCWSTR, f: std::path::PathBuf, label: &str) {
     let Ok(antes) = std::fs::read_to_string(&f) else { return };
     let antes = antes.trim();
-    grava_ptp_val(valor, if antes == "ausente" { None } else { antes.parse().ok() });
+    let original = match antes {
+        "ausente" => None,
+        value => match value.parse() {
+            Ok(n) => Some(n),
+            Err(_) => return,
+        },
+    };
+    if !grava_ptp_val(valor, original) {
+        return; // preserve the original for retry on shutdown or next launch
+    }
     let _ = std::fs::remove_file(&f);
     log!("gestos: {label} do Windows devolvido ({antes})");
 }
@@ -732,6 +747,43 @@ fn desliga_gesto_4_do_windows() {
 }
 fn devolve_gesto_4_do_windows() {
     devolve_ptp(VALOR_PTP4, arquivo_antes_4(), "gesto de quatro dedos");
+}
+
+// Serialize registration acknowledgements with settings changes and shutdown.
+#[derive(Default)]
+struct NativeGestures {
+    requested: (bool, bool),
+    registered: bool,
+}
+
+impl NativeGestures {
+    fn suppress(&self) -> (bool, bool) {
+        if self.registered { self.requested } else { (false, false) }
+    }
+}
+
+fn update_native_gestures(request: Option<(bool, bool)>, registered: Option<bool>) {
+    static STATE: Mutex<NativeGestures> = Mutex::new(NativeGestures { requested: (false, false), registered: false });
+    let mut state = STATE.lock().unwrap();
+    if let Some(request) = request {
+        state.requested = request;
+    }
+    if let Some(ok) = registered {
+        state.registered = ok;
+    }
+    let (three, four) = state.suppress();
+    if three { desliga_gesto_do_windows(); } else { devolve_gesto_do_windows(); }
+    if four { desliga_gesto_4_do_windows(); } else { devolve_gesto_4_do_windows(); }
+}
+
+#[test]
+fn native_gestures_require_registered_input() {
+    let mut state = NativeGestures { requested: (true, false), registered: false };
+    assert_eq!(state.suppress(), (false, false));
+    state.registered = true;
+    assert_eq!(state.suppress(), (true, false));
+    state.requested = (false, false);
+    assert_eq!(state.suppress(), (false, false));
 }
 
 fn ensure_input_thread(need: bool) {
@@ -757,6 +809,7 @@ fn ensure_input_thread(need: bool) {
                     let _ = DestroyWindow(wnd);
                     break;
                 }
+                update_native_gestures(None, Some(true));
                 INP.with(|cell| {
                     let mut st = cell.borrow_mut();
                     st.wnd = wnd;
@@ -775,6 +828,7 @@ fn ensure_input_thread(need: bool) {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                update_native_gestures(None, Some(false));
                 let rem = RawInputDevice { usage_page: PAG_DIGITALIZADOR, usage: USO_TOUCHPAD, flags: RIDEV_REMOVE, target: HWND::default() };
                 let _ = RegisterRawInputDevices(&rem, 1, std::mem::size_of::<RawInputDevice>() as u32);
                 let _ = KillTimer(wnd, T_SCRUB_END);
@@ -825,21 +879,7 @@ pub fn sync() {
     CFG_SPACE_ANIMS.store(ws_anims, Ordering::Release);
     // A pinça sozinha não desliga os deslizes nativos do Windows.
     let quer = (want_input || quer_pinca) && tem_touchpad();
-    if quer {
-        if need_3_ptp_suppress {
-            desliga_gesto_do_windows();
-        } else {
-            devolve_gesto_do_windows();
-        }
-        if need_4_ptp_suppress {
-            desliga_gesto_4_do_windows();
-        } else {
-            devolve_gesto_4_do_windows();
-        }
-    } else {
-        devolve_gesto_do_windows();
-        devolve_gesto_4_do_windows();
-    }
+    update_native_gestures(Some((quer && need_3_ptp_suppress, quer && need_4_ptp_suppress)), None);
     ensure_input_thread(quer);
     let was = LAST_ON.swap(quer, Ordering::AcqRel);
     if quer != was {
@@ -852,10 +892,9 @@ pub fn sync() {
 }
 /// o Shell vai fechar: o gesto do Windows volta (o Shell sem rodar não pode deixar o touchpad sem gesto nenhum)
 pub fn sair() {
+    update_native_gestures(Some((false, false)), None);
     ensure_input_thread(false);
     LAST_ON.store(false, Ordering::Release);
-    devolve_gesto_do_windows();
-    devolve_gesto_4_do_windows();
 }
 
 fn ensure_dev(st: &mut InputState, h: HANDLE) -> bool {

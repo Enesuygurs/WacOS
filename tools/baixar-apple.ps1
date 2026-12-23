@@ -15,6 +15,13 @@ param([string]$Fontes = '', [string]$Sons = '', [string]$Cursor = '', [string]$P
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # a barra de progresso deixa o download muito lento
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ($SoSimbolos) {
+    # uma cópia por vez (issue #1077): o Shell chama isto a cada vez que abre, e um download lento de antes de ele
+    # reiniciar continua rodando sozinho. O Windows solta a trava quando este processo acaba, mesmo se ele cair
+    $trava = New-Object Threading.Mutex($false, 'Local\WacOS_BaixarSimbolos')
+    try { $minha = $trava.WaitOne(0) } catch [Threading.AbandonedMutexException] { $minha = $true }
+    if (-not $minha) { Write-Host '  Outro download da SF Pro já está em andamento.'; exit 0 }
+}
 $tmp = Join-Path $env:TEMP ('wacos-apple-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $tmp | Out-Null
 

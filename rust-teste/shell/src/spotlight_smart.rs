@@ -23,10 +23,11 @@ pub struct InstantAnswer {
 
 /// Folds Portuguese/Latin accents and lowercases for accent-insensitive matching.
 pub fn fold(t: &str) -> String {
-    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñ";
-    const TO: &str = "aaaaaeeeeiiiiooooouuuucn";
+    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñşğı";
+    const TO: &str = "aaaaaeeeeiiiiooooouuuucnsgi";
     t.to_lowercase()
         .chars()
+        .filter(|&c| c != '\u{307}') // "İ" em minúscula vira "i" + ponto combinante
         .map(|c| match FROM.chars().position(|f| f == c) {
             Some(i) => TO.chars().nth(i).unwrap(),
             None => c,
@@ -43,6 +44,9 @@ fn fold_char(c: char) -> char {
         'ú' | 'ù' | 'û' | 'ü' => 'u',
         'ç' => 'c',
         'ñ' => 'n',
+        'ş' => 's',
+        'ğ' => 'g',
+        'ı' => 'i',
         _ => c,
     }
 }
@@ -59,7 +63,7 @@ fn folded_chars_and_bounds(name: &str) -> (Vec<char>, Vec<bool>, String) {
     let mut prev_is_lower = false;
     for raw in name.chars() {
         let is_upper = raw.is_uppercase();
-        for lc in raw.to_lowercase() {
+        for lc in raw.to_lowercase().filter(|&c| c != '\u{307}') {
             let fc = fold_char(lc);
             let bound = prev_is_sep || (prev_is_lower && is_upper && fc.is_alphanumeric());
             chars.push(fc);
@@ -743,6 +747,53 @@ fn expand_env_vars(raw: &str) -> String {
     out
 }
 
+/// o caminho existe (e é pasta)? Na rede a resposta de um servidor desligado leva segundos e isto roda a cada letra, na
+/// thread da interface: a pergunta vai para outra thread e, se demorar, fica guardada para a próxima letra
+fn existe(caminho: &str) -> Option<bool> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+    type Resposta = (String, Option<bool>, Instant);
+    static VISTO: std::sync::Mutex<Vec<Resposta>> = std::sync::Mutex::new(Vec::new());
+    static ABERTAS: AtomicU32 = AtomicU32::new(0);
+    fn olha(c: &str) -> Option<bool> {
+        std::fs::metadata(c).ok().map(|m| m.is_dir())
+    }
+    if !de_rede(caminho) {
+        return olha(caminho);
+    }
+    if caminho.starts_with(r"\\") && caminho[2..].split('\\').filter(|p| !p.is_empty()).count() < 2 {
+        return None; // só o nome do servidor, ainda sendo digitado: não há pasta para abrir
+    }
+    {
+        let mut v = VISTO.lock().unwrap_or_else(|e| e.into_inner());
+        v.retain(|r| r.2.elapsed() < Duration::from_secs(15));
+        if let Some(r) = v.iter().find(|r| r.0 == caminho) {
+            return r.1;
+        }
+    }
+    if ABERTAS.load(Ordering::SeqCst) >= 4 {
+        return None;
+    }
+    ABERTAS.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c = caminho.to_string();
+    std::thread::spawn(move || {
+        let r = olha(&c);
+        VISTO.lock().unwrap_or_else(|e| e.into_inner()).push((c, r, Instant::now()));
+        ABERTAS.fetch_sub(1, Ordering::SeqCst);
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(Duration::from_millis(150)).ok().flatten()
+}
+fn de_rede(caminho: &str) -> bool {
+    if caminho.starts_with(r"\\") {
+        return true;
+    }
+    let raiz: Vec<u16> = caminho.chars().take(2).chain("\\\0".chars()).map(|c| c as u16).collect();
+    // 4 = DRIVE_REMOTE (a letra de uma pasta da rede)
+    caminho.as_bytes().get(1) == Some(&b':') && unsafe { comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(comum::windows::core::PCWSTR(raiz.as_ptr())) } == 4
+}
+
 pub fn eval_path(q: &str) -> Option<InstantAnswer> {
     let t = q.trim().trim_matches('"');
     if t.is_empty() {
@@ -763,10 +814,7 @@ pub fn eval_path(q: &str) -> Option<InstantAnswer> {
         resolved = if resolved == "~" { home } else { format!("{}{}", home.trim_end_matches('\\'), &resolved[1..]) };
     }
     let p = Path::new(&resolved);
-    if !p.exists() {
-        return None;
-    }
-    let is_dir = p.is_dir();
+    let is_dir = existe(&resolved)?;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| resolved.clone());
     let detail = p.parent().map(|par| par.to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| resolved.clone());
     Some(InstantAnswer { kind: AnswerKind::DirectPath { is_dir }, display: name, value: resolved, detail })
@@ -907,5 +955,16 @@ mod tests {
         let p = eval_path(&tmp.to_string_lossy()).unwrap();
         assert_eq!(p.kind, AnswerKind::DirectPath { is_dir: true });
         assert!(eval_path(r"Z:\definitely_not_a_real_path_987654321").is_none());
+    }
+}
+
+#[cfg(test)]
+mod fold_turco {
+    use super::*;
+    #[test]
+    fn i_com_ponto_e_letras_do_turco() {
+        assert_eq!(fold("İnternet"), "internet");
+        assert_eq!(fold("Işık Ağı ŞEKİL"), "isik agi sekil");
+        assert!(smart_score("İletişim", "ileti") > 0);
     }
 }

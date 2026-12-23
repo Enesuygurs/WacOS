@@ -435,6 +435,7 @@ fn apply_batch(gen: i32, batch: SearchBatch) {
                 s().items = merge_sorted_entries(std::mem::take(&mut s().items), added, group_by());
                 s().rows_dirty = true;
                 crate::vistas::clear_child();
+                crate::vistas::rename_segue();
                 let (focus, anchor) = restore_focus_anchor(&s().items, prev_focus.as_deref(), prev_anchor.as_deref());
                 s().focus = focus;
                 s().anchor = anchor;
@@ -473,28 +474,30 @@ mod tests {
         // Everything hit the unindexed match must come from the filesystem walk.
         let query = format!("\"{term}\" fuzzy:\"{term}\"");
         let indexed_path = search::path_key(&fixture);
+        // A filesystem walk can find the fixture even if Everything is unavailable.
+        let provider = everything::Everything::running().expect("Everything running");
         if let Some(unindexed) = &unindexed {
-            let provider = everything::Everything::running().expect("Everything running");
             assert!(!provider.covers(unindexed), "unindexed fixture drive");
-            let index_query = search::Query::parse(&query).everything_text("").unwrap();
-            let unindexed_path = search::path_key(unindexed);
-            let mut found_indexed = false;
-            assert!(provider.search(&index_query, &|| true, &mut |path| {
-                let path = search::path_key(path);
-                found_indexed |= path == indexed_path;
-                assert_ne!(path, unindexed_path, "unindexed fixture also in index");
-                true
-            }));
-            assert!(found_indexed, "fixture missing from live index");
         }
+        let index_query = search::Query::parse(&query).everything_text("").unwrap();
+        let unindexed_path = unindexed.as_deref().map(search::path_key);
+        let mut found_indexed = false;
+        assert!(provider.search(&index_query, &|| true, &mut |path| {
+            let path = search::path_key(path);
+            found_indexed |= path == indexed_path;
+            if let Some(unindexed_path) = &unindexed_path {
+                assert_ne!(&path, unindexed_path, "unindexed fixture also in index");
+            }
+            true
+        }));
+        assert!(found_indexed, "fixture missing from live index");
 
         let (matches, _) = live_query(query, String::new());
         let indexed_result = matches
             .iter()
             .position(|path| *path == indexed_path)
             .expect("indexed match");
-        if let Some(unindexed) = unindexed {
-            let unindexed_path = search::path_key(&unindexed);
+        if let Some(unindexed_path) = unindexed_path {
             let unindexed_result = matches
                 .iter()
                 .position(|path| *path == unindexed_path)

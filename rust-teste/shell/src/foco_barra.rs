@@ -221,8 +221,8 @@ fn escolhe(a: Alvo) {
         }
         Alvo::Hora | Alvo::Noite => {
             let ate = if a == Alvo::Hora { agora() + 3600 } else { menubar::foco_fim_noite().0 };
+            central::foco_definir(true); // antes da hora: ligar cancela a anterior
             shell::set_setting("foco_ate", &ate.to_string());
-            central::foco_definir(true);
             fechar();
         }
         Alvo::Ajustes => {

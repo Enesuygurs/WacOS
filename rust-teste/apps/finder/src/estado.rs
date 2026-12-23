@@ -219,6 +219,8 @@ pub struct S {
     pub anchor: i32,
     pub rename: TextField,
     pub rename_idx: i32,
+    /// o caminho do item em edição: a lista pode mudar de ordem enquanto se digita
+    pub rename_path: String,
     pub caret_on: bool,
     pub ui_family: String,
     pub icon_family: String,
@@ -445,6 +447,7 @@ pub fn init(f: Fonts, ui_family: String, icon_family: String, body_weight: DWRIT
         anchor: -1,
         rename: TextField::default(),
         rename_idx: -1,
+        rename_path: String::new(),
         caret_on: true,
         ui_family,
         icon_family,

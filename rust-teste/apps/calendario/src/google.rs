@@ -438,13 +438,13 @@ impl Login {
             let (status, message) = match &answer {
                 Some(Ok(_)) => (
                     "200 OK",
-                    "Authorization received. Return to WacOS Calendar to finish connecting.",
+                    tr_pick("Autorização recebida. Volte ao Calendário do WacOS para concluir a conexão.", "Authorization received. Return to WacOS Calendar to finish connecting."),
                 ),
                 Some(Err(_)) => (
                     "200 OK",
-                    "Google Calendar authorization was canceled. You can close this tab.",
+                    tr_pick("A autorização do Google Calendar foi cancelada. Você pode fechar esta aba.", "Google Calendar authorization was canceled. You can close this tab."),
                 ),
-                None => ("400 Bad Request", "Invalid Calendar sign-in request."),
+                None => ("400 Bad Request", tr_pick("Pedido de login do Calendário inválido.", "Invalid Calendar sign-in request.")),
             };
             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
             let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{message}", message.len());

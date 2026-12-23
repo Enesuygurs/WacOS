@@ -233,6 +233,95 @@ fn ja_tem(tid: u32) -> bool {
     st.nasc.remove(&tid);
     false
 }
+fn terminou32(tid: u32, nasc: u64) -> bool {
+    unsafe {
+        let th = match OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE, false, tid) {
+            Ok(th) => th,
+            // Acesso negado não prova que a thread morreu.
+            Err(e) => return e.code() == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0),
+        };
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        let fim = WaitForSingleObject(th, 0) == WAIT_OBJECT_0
+            || (nasc != 0 && GetThreadTimes(th, &mut c, &mut e, &mut k, &mut u).is_ok() && ft(&c) != nasc);
+        let _ = CloseHandle(th);
+        fim
+    }
+}
+
+impl S {
+    fn recolher32(&mut self) {
+        // O host é dono dos ganchos. Aqui só retiramos os registros de 32 bits.
+        self.hooks32.retain(|&tid| {
+            if terminou32(tid, self.nasc.get(&tid).copied().unwrap_or_default()) {
+                self.nasc.remove(&tid);
+                false
+            } else {
+                true
+            }
+        });
+        if self.hooks32.capacity() > 4 * self.hooks32.len().max(32) {
+            self.hooks32.shrink_to_fit();
+        }
+        if self.nasc.capacity() > 4 * self.nasc.len().max(32) {
+            self.nasc.shrink_to_fit();
+        }
+    }
+}
+
+/// Verifica só os registros confirmados, tanto no caminho direto quanto com fila.
+pub fn recolher32() {
+    let st = s();
+    if !st.hooks32.is_empty() {
+        st.recolher32();
+    }
+}
+
+#[cfg(test)]
+mod registros32_tests {
+    use super::*;
+
+    #[test]
+    fn remove_threads_encerradas_e_preserva_os_outros_registros() {
+        let mut st = S::default();
+        let atual = unsafe { GetCurrentThreadId() };
+        let inicio = nasc_thread(atual);
+        assert_ne!(inicio, 0);
+        st.nasc.insert(atual, inicio);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sair, fim) = std::sync::mpsc::channel();
+        let alvo = std::thread::spawn(move || {
+            tx.send(unsafe { GetCurrentThreadId() }).unwrap();
+            let _ = fim.recv();
+        });
+        let tid = rx.recv().unwrap();
+        let nasc = nasc_thread(tid);
+        assert_ne!(nasc, 0);
+        st.hooks32.insert(tid);
+        st.nasc.insert(tid, nasc);
+        st.recolher32();
+        assert_eq!(st.hooks32.len(), 1);
+        assert_eq!(st.nasc[&tid], nasc);
+        sair.send(()).unwrap();
+        alvo.join().unwrap();
+        st.recolher32();
+        assert!(st.hooks32.is_empty());
+        assert_eq!(st.nasc.len(), 1);
+        assert_eq!(st.nasc[&atual], inicio);
+    }
+
+    #[test]
+    fn distingue_tid_reutilizado() {
+        let mut st = S::default();
+        let tid = unsafe { GetCurrentThreadId() };
+        let inicio = nasc_thread(tid);
+        assert_ne!(inicio, 0);
+        st.hooks32.insert(tid);
+        st.nasc.insert(tid, inicio + 1);
+        st.recolher32();
+        assert!(st.hooks32.is_empty() && st.nasc.is_empty());
+    }
+}
+
 fn load_list(f: &str, criar: bool) {
     match std::fs::read_to_string(f) {
         Ok(t) => {
@@ -1013,6 +1102,7 @@ fn soltar() {
         }
     }
     st.hooks32.clear();
+    st.nasc.clear();
     st.proc_ok.clear();
     st.ultima_limpeza_proc = None;
     if let Some(host) = host32() {
@@ -1057,7 +1147,6 @@ pub fn stop() {
         let _ = EnumWindows(Some(undo_send_cb), LPARAM(undo as isize));
     }
     soltar();
-    st.nasc.clear();
 }
 
 // ---- Integração opcional do Zen Browser (userChrome.css + user.js): esconde os botões do Windows no topo direito

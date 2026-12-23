@@ -673,7 +673,8 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         }
         if cobre && !recusa {
             // No Word, o resto pode ser um comando do Acesso Rápido (como Salvar Automaticamente).
-            if class_name(h) == "OpusApp" && exe_name() == "winword.exe" {
+            // No Spotify, o desenho pequeno que sobrou pode ser o botão do menu.
+            if (class_name(h) == "OpusApp" && exe_name() == "winword.exe") || exe_name() == "spotify.exe" {
                 recusa = true;
                 porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16;
             } else if !i.sobra_avisada {
@@ -837,7 +838,7 @@ struct GanchoChromium {
     func: u32,
     sig: [u8; 16],
 }
-const G_GANCHOS: [GanchoChromium; 17] = [
+const G_GANCHOS: [GanchoChromium; 18] = [
     // Helium 0.23.3.1 (Chromium 159.0.8154.107, x64): a mesma assinatura e o mesmo slot da 0.23.1.1.
     GanchoChromium { dll: "chrome.dll", vt: 0x1013d150, slot: 123, func: 0x34e4530, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Helium 0.23.1.1 (Chromium 159.0.8154.58), informado no PR #347.
@@ -870,6 +871,10 @@ const G_GANCHOS: [GanchoChromium; 17] = [
     // 16 bytes (0x376a880) e um único ponteiro para ela (0x108871c8), precedido de 123 ponteiros de código: slot 123
     // da tabela de 144 entradas que começa em 0x10886df0
     GanchoChromium { dll: "chrome.dll", vt: 0x10886df0, slot: 123, func: 0x376a880, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
+    // Chrome 159.0.8154.108 (22/12/2026: sem a linha a faixa recusava e ficavam os botões do Windows), medido como a
+    // 159.0.8154.58 no arquivo do disco: uma única função com os 16 bytes (0x37895c0) e um único ponteiro para ela
+    // (0x108a16d0), precedido de 123 ponteiros de código: slot 123 da tabela de 144 entradas em 0x108a12f8
+    GanchoChromium { dll: "chrome.dll", vt: 0x108a12f8, slot: 123, func: 0x37895c0, sig: [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10] },
     // Chrome 159.0.8154.112 (18/12/2026, o do PC: sem a linha os botões do Mac e o ˅ da busca de abas cobriam o grupo da
     // 1ª aba), medido como a 159.0.8154.58 no arquivo do disco: uma única função com os 16 bytes (0x36e8340) e um único
     // ponteiro para ela (0x108ad200), precedido de 123 ponteiros de código: slot 123 da tabela de 144 entradas em 0x108ace28

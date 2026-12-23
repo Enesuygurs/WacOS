@@ -2044,7 +2044,7 @@
 { L"Atalhos de Espaço do Mac", L"Phím tắt Dấu cách kiểu Mac" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"Alt trái + Dấu cách mở Spotlight. Ctrl trái + Dấu cách chuyển ngôn ngữ nhập." },
 { L"Evitar conflitos com outros mapeadores", L"Tránh xung đột với công cụ ánh xạ phím khác" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Dừng Keyboard Manager của PowerToys khi ánh xạ phím của WacOS đang bật. Để bật lại, hãy tắt tùy chọn này và bật lại mô-đun trong PowerToys. Thoát các script AutoHotkey trước khi dùng ánh xạ phím của WacOS." },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"Dừng Keyboard Manager của PowerToys khi ánh xạ phím của WacOS đang bật và tự động khởi động lại khi bạn tắt tùy chọn này hoặc đóng WacOS. Thoát các script AutoHotkey trước khi dùng ánh xạ phím của WacOS." },
 { L"Mapeamento do Teclado", L"Ánh xạ bàn phím" },
 { L"Usar Ícone Estilizado", L"Dùng biểu tượng cách điệu" },
 { L"Restaurar Ícone Padrão", L"Khôi phục biểu tượng mặc định" },

@@ -937,10 +937,51 @@ impl Default for Job {
         Job { kind: JobKind::Screens, r: RECT::default(), w: HWND::default(), mon: -1, clip: false, shadow: true }
     }
 }
-fn run(j: Job, frozen: Option<&Shot>) {
+// Only the window thread touches the screenshot UI and output configuration.
+const WM_WINDOW_READY: u32 = WM_APP + 2;
+struct CaptureResult {
+    pixels: Img,
+    bounds: RECT,
+    scale: f32,
+    clip: bool,
+}
+static CAPTURE_RESULT: std::sync::Mutex<Option<CaptureResult>> = std::sync::Mutex::new(None);
+static WINDOW_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn capture_window(j: Job, frozen: Option<Shot>) {
+    use std::sync::atomic::Ordering;
+    if !unsafe { IsWindow(j.w).as_bool() } || WINDOW_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let bounds = efb_of(j.w);
+    let mons = monitors();
+    let scale = mon_index_at(&mons, center(&bounds)).map(|i| mons[i].sc).unwrap_or(1.0);
+    let (window, notify) = (j.w.0 as isize, a().msg.0 as isize);
+    let fallback = frozen.map(|s| (s.vr, s.img));
+    let (shadow, clip) = (j.shadow, j.clip);
+    if std::thread::Builder::new().name("screenshot-window".into()).spawn(move || {
+        let shot = fallback.map(|(vr, img)| Shot { vr, img, ..Default::default() });
+        let pixels = window_image(HWND(window as *mut _), bounds, shot.as_ref(), shadow, scale);
+        *CAPTURE_RESULT.lock().unwrap() = Some(CaptureResult { pixels, bounds, scale, clip });
+        unsafe {
+            if PostMessageW(HWND(notify as *mut _), WM_WINDOW_READY, WPARAM(0), LPARAM(0)).is_err() {
+                CAPTURE_RESULT.lock().unwrap().take();
+                WINDOW_BUSY.store(false, Ordering::Release);
+            }
+        }
+    }).is_err() {
+        WINDOW_BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn run(j: Job, frozen: Option<Shot>) {
+    if j.kind == JobKind::Window {
+        capture_window(j, frozen);
+        return;
+    }
     let mut fresh = Shot::default();
     let mons = monitors();
-    let shot: &Shot = match frozen {
+    let shot: &Shot = match frozen.as_ref() {
         Some(s) => s,
         None => {
             if j.kind != JobKind::Window {
@@ -988,16 +1029,7 @@ fn run(j: Job, frozen: Option<&Shot>) {
             ims.push(im);
             dpis.push(wh.map(|i| 96.0 * mons[i].sc).unwrap_or(96.0));
         }
-        JobKind::Window => {
-            if unsafe { !IsWindow(j.w).as_bool() } {
-                return;
-            }
-            let efb = efb_of(j.w);
-            wh = mon_index_at(&mons, center(&efb));
-            let sc = wh.map(|i| mons[i].sc).unwrap_or(1.0);
-            ims.push(window_image(j.w, efb, frozen, j.shadow, sc));
-            dpis.push(96.0 * sc);
-        }
+        JobKind::Window => return,
     }
     let Some(wh) = wh else { return };
     deliver(&mut ims, &dpis, j.clip, &mons[wh]);
@@ -1064,6 +1096,8 @@ struct Sess {
     hot: i32,
     press: i32,
     kb: HHOOK,
+    /// o jogo que segurava o ponteiro (ClipCursor) quando a captura abriu: volta para a frente no fim
+    jogo: HWND,
 }
 impl Default for Sess {
     fn default() -> Self {
@@ -1093,6 +1127,7 @@ impl Default for Sess {
             hot: -1,
             press: -1,
             kb: HHOOK::default(),
+            jogo: HWND::default(),
         }
     }
 }
@@ -1716,9 +1751,32 @@ fn end_session() {
             let _ = ShowWindow(o.h, SW_HIDE);
         }
     }
+    // a foto congelada também na GPU: cada camada guardava a tela inteira (≈15 MB por monitor de 2560×1440) depois da
+    // captura, e a última foto da tela ficava na memória do residente; a próxima captura a sobe de novo (upload)
+    for o in a().ov.iter_mut() {
+        o.bmp = None;
+    }
     s.wins.clear();
     s.drag = Drag::None;
     s.shot = Shot::default(); // a foto congelada da tela (~20 MB) não fica na memória do residente
+    let jogo = std::mem::take(&mut s.jogo);
+    unsafe {
+        if !jogo.0.is_null() && IsWindow(jogo).as_bool() {
+            let _ = SetForegroundWindow(jogo); // o jogo volta para a frente (e prende o ponteiro de novo)
+        }
+    }
+}
+/// o ponteiro está preso numa área menor que a tela toda (ClipCursor de um jogo em primeiro plano)
+fn ponteiro_preso() -> bool {
+    unsafe {
+        let mut c = RECT::default();
+        if GetClipCursor(&mut c).is_err() {
+            return false;
+        }
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        c.left > x || c.top > y || c.right < x + w || c.bottom < y + h
+    }
 }
 fn launch(mut j: Job) {
     let s = ss();
@@ -1742,7 +1800,7 @@ fn launch(mut j: Job) {
         start_countdown(j, timer);
         return;
     }
-    run(j, Some(&shot));
+    run(j, Some(shot));
 }
 fn capture_now() {
     let s = ss();
@@ -1878,7 +1936,7 @@ fn start_session(kind: i32, clip: bool) {
         if !snap(&mut sh) {
             return;
         }
-        run(Job { kind: JobKind::Screens, clip: clip || a().cfg.dest == 2, ..Default::default() }, Some(&sh));
+        run(Job { kind: JobKind::Screens, clip: clip || a().cfg.dest == 2, ..Default::default() }, Some(sh));
         return;
     }
     a().s = Sess::default();
@@ -1931,6 +1989,19 @@ fn start_session(kind: i32, clip: bool) {
         for o in &a().ov {
             let c = BOOL(0);
             let _ = DwmSetWindowAttribute(o.h, DWMWA_CLOAK, &c as *const _ as *const c_void, 4);
+        }
+        // um jogo (Minecraft e outros) prende o ponteiro na janela dele (ClipCursor) e o recentra a cada quadro enquanto
+        // está na frente: as camadas da captura não ativam (WS_EX_NOACTIVATE) e o ponteiro ficava preso no meio da tela,
+        // sem como escolher a área. Com o ponteiro preso, a captura vem para a frente (o jogo solta o ponteiro ao perder
+        // o foco) e o jogo volta para a frente no fim
+        if ponteiro_preso() {
+            let fg = GetForegroundWindow();
+            let i = a().ov.iter().position(|o| s.cur.x >= o.m.rc.left && s.cur.x < o.m.rc.right && s.cur.y >= o.m.rc.top && s.cur.y < o.m.rc.bottom).unwrap_or(0);
+            if let Some(o) = a().ov.get(i) {
+                focus_for_menu(o.h);
+            }
+            let _ = ClipCursor(None);
+            ss().jogo = fg;
         }
         SetCursor(cursor_now());
     }
@@ -2364,10 +2435,10 @@ fn thumb_menu(h: HWND) {
             }
         }
         5 => {
-            // para a Lixeira (dá para desfazer)
+            // para a Lixeira (dá para desfazer); o que não cabe nela seria apagado de vez e aí o Windows pergunta
             let mut from = w(&path);
             from.extend([0, 0]);
-            let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16, ..Default::default() };
+            let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16, ..Default::default() };
             unsafe {
                 let _ = SHFileOperationW(&mut op);
             }
@@ -2570,7 +2641,7 @@ extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             let kind = w_.0 as i32;
             let clip = l.0 & 1 != 0;
             if matches!(kind, 3..=5) {
-                if a().count.is_some() {
+                if a().count.is_some() || WINDOW_BUSY.load(std::sync::atomic::Ordering::Acquire) {
                     return LRESULT(0); // contagem em andamento
                 }
                 if ss().on {
@@ -2587,6 +2658,14 @@ extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             return LRESULT(0);
         }
         match m {
+            WM_WINDOW_READY => {
+                let Some(result) = CAPTURE_RESULT.lock().unwrap().take() else { return LRESULT(0) };
+                WINDOW_BUSY.store(false, std::sync::atomic::Ordering::Release);
+                let mons = monitors();
+                if let Some(i) = mon_index_at(&mons, center(&result.bounds)) {
+                    deliver(&mut [result.pixels], &[96.0 * result.scale], result.clip, &mons[i]);
+                }
+            }
             WM_APP_KEY => on_key(w_.0 as u16, l.0 != 0),
             WM_TIMER if w_.0 == T_COUNT => tick_count(),
             WM_DISPLAYCHANGE => {

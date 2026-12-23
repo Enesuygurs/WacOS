@@ -351,9 +351,10 @@ fn apagar() {
     if a().itens_sinteticos {
         return;
     }
-    // para o Lixo (dá para desfazer), sem confirmação, como o Photo Booth do Mac
+    // para o Lixo (dá para desfazer), sem confirmação, como o Photo Booth do Mac; o que não cabe nele seria apagado de
+    // vez e aí o Windows pergunta
     let dbl: Vec<u16> = it.caminho.encode_utf16().chain([0, 0]).collect();
-    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16, ..Default::default() };
+    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16, ..Default::default() };
     unsafe {
         let _ = SHFileOperationW(&mut op);
     }
@@ -362,16 +363,9 @@ fn apagar() {
     recarregar(false);
     atualizar_menu();
 }
-fn verbo(v: &str, p: &str) {
-    let (vw, pw) = (wz(v), wz(p));
-    let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_INVOKEIDLIST, hwnd: wnd(), lpVerb: pc(&vw), lpFile: pc(&pw), nShow: SW_SHOWNORMAL.0, ..Default::default() };
-    unsafe {
-        let _ = ShellExecuteExW(&mut se);
-    }
-}
 fn compartilhar() {
     if let Some(it) = sel_item() {
-        verbo("windows.modernshare", &it.caminho);
+        let _ = comum::compartilhar::mostrar(wnd(), &[it.caminho.clone()]);
     }
 }
 fn abrir_item() {

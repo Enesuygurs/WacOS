@@ -61,6 +61,7 @@ features = [
     "Win32_Storage_EnhancedStorage",
     "UI",
     "ApplicationModel",
+    "ApplicationModel_DataTransfer",
     "UI_Notifications_Management",
     "UI_Notifications",
     "Win32_System_WinRT_Composition",

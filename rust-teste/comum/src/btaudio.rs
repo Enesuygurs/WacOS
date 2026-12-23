@@ -275,18 +275,66 @@ mod tests {
         assert_eq!(std::mem::size_of::<KsProperty>(), 24);
     }
 
+    fn round_trip(
+        initial: bool,
+        mut toggle: impl FnMut(bool) -> bool,
+        mut connected: impl FnMut() -> Option<bool>,
+    ) -> Result<(), &'static str> {
+        // A timed-out request can still change the device. Defer assertions
+        // until the test has tried to leave it in its original state.
+        let changed = toggle(!initial);
+        let observed = connected();
+        if observed != Some(initial) {
+            let restored = toggle(initial);
+            let final_state = connected();
+            if !restored || final_state != Some(initial) {
+                return Err("could not restore the original Bluetooth state");
+            }
+        }
+        if !changed || observed != Some(!initial) {
+            return Err("Bluetooth transition failed or could not be verified");
+        }
+        Ok(())
+    }
+
     #[test]
-    #[ignore]
+    fn restores_a_late_transition_or_an_unreadable_state_before_failing() {
+        for initial in [true, false] {
+            for (changed, observed) in [(false, Some(!initial)), (true, None)] {
+                let mut requests = Vec::new();
+                let mut readings = [observed, Some(initial)].into_iter();
+                let result = round_trip(initial, |target| {
+                    requests.push(target);
+                    target == initial || changed
+                }, || readings.next().unwrap());
+                assert!(result.is_err());
+                assert_eq!(requests, [!initial, initial]);
+                assert_eq!(readings.len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn round_trip_requires_both_state_changes_and_verifies_cleanup() {
+        let mut readings = [Some(true), Some(false)].into_iter();
+        assert!(round_trip(false, |_| true, || readings.next().unwrap()).is_ok());
+        assert!(round_trip(false, |_| true, || Some(true)).is_err());
+        let mut readings = [Some(true), Some(false)].into_iter();
+        assert!(round_trip(false, |target| target, || readings.next().unwrap()).is_err());
+        let mut requests = Vec::new();
+        assert!(round_trip(false, |target| { requests.push(target); false }, || Some(false)).is_err());
+        assert_eq!(requests, [true]);
+    }
+
+    #[test]
+    #[ignore = "temporarily changes the connection of the paired audio device in WACOS_TEST_BT_MAC"]
     fn live_toggle_device_from_env_mac() {
         let mac = std::env::var("WACOS_TEST_BT_MAC").expect("WACOS_TEST_BT_MAC");
         let clean: String = mac.chars().filter(|c| c.is_ascii_hexdigit()).collect();
         let addr = u64::from_str_radix(&clean, 16).expect("valid 48-bit hex MAC");
         assert!(has_audio_filters(addr), "no KS audio filters found for {clean}");
         let initial = is_connected(addr).expect("paired device not found");
-        let target = !initial;
-        assert!(toggle_and_wait(addr, target, 8000), "failed to transition to connected={target}");
-        assert_eq!(is_connected(addr), Some(target));
-        assert!(toggle_and_wait(addr, initial, 8000), "failed to restore connected={initial}");
-        assert_eq!(is_connected(addr), Some(initial));
+        round_trip(initial, |target| toggle_and_wait(addr, target, 8000), || is_connected(addr))
+            .unwrap_or_else(|reason| panic!("{reason} (initial connected={initial})"));
     }
 }

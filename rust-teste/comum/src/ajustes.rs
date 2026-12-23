@@ -379,18 +379,111 @@ pub fn ler_padrao() -> BTreeMap<String, String> {
 /// Ajustes > Aparência > Cor de destaque em RGB; None no azul e no multicor (cada lugar fica com o próprio azul).
 /// Lida do arquivo no máximo a cada 2 s: os menus pedem a cor a cada quadro
 pub fn destaque_rgb() -> Option<(f32, f32, f32)> {
-    const CORES: [(&str, u32); 8] = [("roxo", 0x953D96), ("rosa", 0xF74F9E), ("vermelho", 0xE0383E), ("laranja", 0xF7821B), ("amarelo", 0xFCB827), ("verde", 0x62BA46), ("grafite", 0x8C8C8C), ("lavanda", 0x98A8D9)];
-    static C: std::sync::Mutex<Option<(std::time::Instant, Option<(f32, f32, f32)>)>> = std::sync::Mutex::new(None);
-    if let Some((t, v)) = *C.lock().unwrap() {
-        if t.elapsed().as_secs() < 2 {
-            return v;
+    destaque_cache().1
+}
+/// (nome do destaque, cor do destaque) lidos no máximo a cada 2 s, com o tema claro/escuro da mesma leitura: os menus
+/// pedem a cor a cada quadro, então nem o arquivo nem o registro são lidos aqui fora da janela de 2 s
+fn destaque_cache() -> (String, Option<(f32, f32, f32)>) {
+    type Cache = Option<(std::time::Instant, String, Option<(f32, f32, f32)>)>;
+    static C: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+    if let Ok(g) = C.lock() {
+        if let Some((t, n, v)) = g.as_ref() {
+            if t.elapsed().as_secs() < 2 {
+                return (n.clone(), *v);
+            }
         }
     }
+    let escuro = crate::app2d::dark();
     let d = setting("destaque", "azul");
-    let v = CORES.iter().find(|(n, _)| *n == d).map(|(_, c)| (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0));
-    *C.lock().unwrap() = Some((std::time::Instant::now(), v));
-    v
+    let v = if d == "azul" { None } else { destaque_hex(&d, escuro) }.map(|c| (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0));
+    if let Ok(mut g) = C.lock() {
+        *g = Some((std::time::Instant::now(), d.clone(), v));
+    }
+    (d, v)
 }
+/// as cores de destaque do macOS 15 (o controlAccentColor lido no Sequoia, em sRGB): nome, tema claro, tema escuro. No
+/// escuro o vermelho, o roxo e o amarelo ficam mais vivos e o grafite mais escuro; a lavanda não existe no Mac
+pub const DESTAQUES: [(&str, u32, u32); 9] = [
+    ("azul", 0x007AFF, 0x007AFF),
+    ("roxo", 0x953D96, 0xA550A7),
+    ("rosa", 0xF74F9E, 0xF74F9E),
+    ("vermelho", 0xE0383E, 0xFF5257),
+    ("laranja", 0xF7821B, 0xF7821B),
+    ("amarelo", 0xFFC726, 0xFFC600),
+    ("verde", 0x62BA46, 0x62BA46),
+    ("grafite", 0x989898, 0x8C8C8C),
+    ("lavanda", 0x98A8D9, 0x98A8D9),
+];
+/// o fundo da linha escolhida no Sequoia (o item do menu e a barra lateral dos Ajustes do Sistema): o Mac não pinta
+/// com a cor de destaque, e sim com um tom mais escuro e mais saturado. Medido no macOS 15, na barra lateral dos Ajustes
+/// do Sistema: nome, tema claro, tema escuro (o vermelho bate com o do menu)
+pub const SELECOES: [(&str, u32, u32); 8] = [
+    ("azul", 0x0064E1, 0x0052D2),
+    ("roxo", 0x8D108F, 0xB717B5),
+    ("rosa", 0xCE4182, 0xD2347A),
+    ("vermelho", 0xC2151A, 0xDA292C),
+    ("laranja", 0xD86000, 0xE05F00),
+    ("amarelo", 0xD49E00, 0xD69D00),
+    ("verde", 0x339815, 0x349C16),
+    ("grafite", 0xB6B6B6, 0x787878),
+];
+/// a cor dos controles cheios do Sequoia (chave ligada, botão de opção, caixa marcada, trilho do controle deslizante): o
+/// Mac usa um tom mais fundo que o destaque, em degradê de cima para baixo. Medido na chave dos Ajustes do Sistema do
+/// macOS 15: nome, (claro: topo, meio, base), (escuro: topo, meio, base)
+pub const CONTROLES: [(&str, [u32; 3], [u32; 3]); 8] = [
+    ("azul", [0x027AFC, 0x1284FF, 0x248DFC], [0x145FCE, 0x1664D8, 0x1769E5]),
+    ("roxo", [0x9D14A1, 0xA623AA, 0xA932AD], [0xB729B7, 0xC02BC0, 0xCA2DCA]),
+    ("rosa", [0xE84B93, 0xEB579C, 0xEA63A2], [0xCE4382, 0xD8478A, 0xE54A90]),
+    ("vermelho", [0xD91920, 0xDE282F, 0xDD373E], [0xD6393D, 0xE03D41, 0xED4044]),
+    ("laranja", [0xF36C00, 0xF67608, 0xF37E1B], [0xDA6700, 0xE76C00, 0xF27200]),
+    ("amarelo", [0xECB100, 0xF2B70A, 0xEFBA1D], [0xD29D03, 0xDCA604, 0xE7AF04]),
+    ("verde", [0x3CAB1A, 0x49B329, 0x56B738], [0x439F28, 0x47A82B, 0x4CAF2D]),
+    ("grafite", [0x7B7B7B, 0x848484, 0x8A8A8A], [0x959595, 0x959595, 0x959595]),
+];
+/// os três tons (topo, meio, base) dos controles cheios pelo nome do destaque; a lavanda não existe no Mac
+pub fn controle_hex(nome: &str, escuro: bool) -> Option<[u32; 3]> {
+    CONTROLES.iter().find(|d| d.0 == nome).map(|d| if escuro { d.2 } else { d.1 })
+}
+/// o tom da linha escolhida (0xRRGGBB) pelo nome do destaque; a lavanda não existe no Mac e fica sem tom
+pub fn selecao_hex(nome: &str, escuro: bool) -> Option<u32> {
+    SELECOES.iter().find(|d| d.0 == nome).map(|d| if escuro { d.2 } else { d.1 })
+}
+/// o fundo do item escolhido nos menus do Sequoia; o azul continua com o tom de sempre dos menus
+pub fn destaque_menu_rgb(escuro: bool) -> Option<(f32, f32, f32)> {
+    let rgb = |c: u32| (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+    // destaque_cache guarda a leitura do arquivo (os menus pedem a cor a cada quadro)
+    let (nome, v) = destaque_cache();
+    v?;
+    selecao_hex(&nome, escuro).map(rgb).or(v)
+}
+/// a cor de destaque do tema: no Golden Gate os tons Claro/Escuro do macOS 27 (crate::accent_rgb), nos outros destaque_hex
+pub fn destaque_tema(nome: &str, escuro: bool, golden: bool) -> Option<u32> {
+    if golden {
+        crate::util::accent_rgb(nome, escuro, true)
+    } else {
+        destaque_hex(nome, escuro)
+    }
+}
+/// a cor de destaque (0xRRGGBB) pelo nome do ajuste "destaque", no tema claro ou escuro
+pub fn destaque_hex(nome: &str, escuro: bool) -> Option<u32> {
+    // os valores medidos valem só no Sequoia; os outros temas ficam com as cores de antes
+    if !crate::tema::sequoia() || crate::tema::system1() {
+        return DESTAQUES_ANTIGOS.iter().find(|d| d.0 == nome).map(|d| d.1);
+    }
+    DESTAQUES.iter().find(|d| d.0 == nome).map(|d| if escuro { d.2 } else { d.1 })
+}
+/// as cores de destaque de antes (uma só para o claro e o escuro), dos temas que não são o Sequoia
+const DESTAQUES_ANTIGOS: [(&str, u32); 9] = [
+    ("azul", 0x007AFF),
+    ("roxo", 0x953D96),
+    ("rosa", 0xF74F9E),
+    ("vermelho", 0xE0383E),
+    ("laranja", 0xF7821B),
+    ("amarelo", 0xFCB827),
+    ("verde", 0x62BA46),
+    ("grafite", 0x8C8C8C),
+    ("lavanda", 0x98A8D9),
+];
 /// shell::Setting(chave, padrão) lendo o arquivo na hora
 pub fn setting(chave: &str, padrao: &str) -> String {
     ler_padrao().get(chave).cloned().unwrap_or_else(|| padrao.to_string())

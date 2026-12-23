@@ -455,7 +455,7 @@ pub fn wifi() -> Page {
         p.groups.push(other);
     }
     if !cur.is_empty() {
-        p.groups.push(g0(vec![button(&format!("{}{}”", tr("Desconectar de “"), cur), "Desconectar", || {
+        p.groups.push(g0(vec![button(&format!("{}{}{}", tr("Desconectar de “"), cur, tr("”")), "Desconectar", || {
             sys::wifi_disconnect();
             rebuild();
         }, "")]));
@@ -612,7 +612,6 @@ pub fn energia() -> Page {
     }
     p.groups.push(g0(vec![popup("Modo de Energia", &["Economia de Energia", "Equilibrado", "Melhor Desempenho"], sys::power_mode, sys::set_power_mode)]));
     p.groups.push(g0(vec![
-        popup_v("Desligar a tela quando inativo", minute_labels("Após "), || minute_index(sys::display_off_minutes()), |i| sys::set_display_off_minutes(MINUTES[i as usize])),
         popup_v("Repousar quando inativo", minute_labels("Após "), || minute_index(sys::sleep_minutes()), |i| sys::set_sleep_minutes(MINUTES[i as usize])),
     ]));
     // App Nap do Mac (shell\memoria.cpp): o Shell põe no modo eficiência do Windows quem está fora de vista
@@ -690,7 +689,7 @@ pub fn sobre() -> Page {
     p
 }
 // ---- Atualização do WacOS pelo GitHub (tools\atualizar-github.ps1). Ao abrir a página o Ajustes confere sozinho,
-// numa thread, a versão instalada (bin\versao.txt), a mais nova publicada e os commits que faltam; o botão só
+// numa thread, a versão instalada (bin\versao.txt), a mais nova publicada e as notas da versão; o botão só
 // aparece quando há o que instalar e roda o mesmo script, que baixa e troca só o que mudou.
 #[derive(Clone, Default)]
 struct Upd {
@@ -845,7 +844,7 @@ pub fn atualizacao() -> Page {
         }),
     ];
     if tem {
-        let label = if u.faltam.is_empty() { tr("Há uma versão nova do WacOS.") } else { format!("{}{}", u.faltam.len(), tr(if u.faltam.len() == 1 { " mudança para instalar." } else { " mudanças para instalar." })) };
+        let label = tr("Há uma versão nova do WacOS.");
         rows.push(button(&label, "Atualizar Agora", || {
             // o instalador do WacOS (WacOSSetup.exe, na pasta da instalação): baixa, confere e instala, com janela própria
             let setup = format!("{}\\WacOSSetup.exe", upd_root());
@@ -891,9 +890,9 @@ pub fn atualizacao() -> Page {
     if tem && !u.faltam.is_empty() {
         let mut ch: Vec<Row> = u.faltam.iter().take(15).map(|f| note(&format!("• {f}"))).collect();
         if u.faltam.len() > 15 {
-            ch.push(note(&format!("… +{}", u.faltam.len() - 15)));
+            ch.push(note("…"));
         }
-        p.groups.push(g(ch, "O que falta", ""));
+        p.groups.push(g(ch, &tr_pick("Notas da versão", "Release notes"), ""));
     }
     crate::w_update::adicionar(&mut p, &format!("{} ({})", i.windows, i.build));
     p
@@ -1686,7 +1685,8 @@ pub fn aparencia_golden() -> Page {
                     c.rt.FillGeometry(&pg, &c.br, None);
                 }
             } else {
-                fill_ellipse(c, m, 11.75, gg_rgb(GG_COLS[k]));
+                let color = if crate::golden() { comum::accent_rgb(GG_KEYS[k], c.dark, true).unwrap_or(GG_COLS[k]) } else { GG_COLS[k] };
+                fill_ellipse(c, m, 11.75, gg_rgb(color));
             }
             if k == sel {
                 // anel na cor de destaque, com um respiro da cor da caixa
@@ -1771,7 +1771,7 @@ pub fn aparencia_golden() -> Page {
                 let on = (k == 1) == auto_on;
                 let m = pt(*x, cy);
                 if on {
-                    fill_ellipse(c, m, 7.0, c.accent);
+                    fill_ellipse(c, m, 7.0, crate::cor_controle(c));
                     fill_ellipse(c, m, 2.8, col(1.0, 1.0, 1.0, 1.0));
                 } else {
                     fill_ellipse(c, m, 7.0, if c.dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.08) });

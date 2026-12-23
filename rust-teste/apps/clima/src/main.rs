@@ -1223,6 +1223,21 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 fn main() {
+    // uma janela só, como no Mac: um segundo clique traz a janela aberta para a frente
+    if arg_valor("--foto").is_none() {
+        unsafe {
+            let _ = comum::windows::Win32::System::Threading::CreateMutexW(None, true, comum::windows::core::w!("ClimaMacUmaJanela"));
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                if let Some(wd) = find_window("ClimaJanela") {
+                    if IsIconic(wd).as_bool() {
+                        let _ = ShowWindow(wd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(wd);
+                }
+                return;
+            }
+        }
+    }
     if !app2d::init() {
         std::process::exit(1);
     }

@@ -517,7 +517,7 @@ fn active_hours() -> Vec<Row> {
                 "$k='HKLM:\\{UX}'; Set-ItemProperty -Path $k -Name ActiveHoursStart -Type DWord -Value {a}; \
                  Set-ItemProperty -Path $k -Name ActiveHoursEnd -Type DWord -Value {b}"
             ));
-        }, &format!("{} {limit} h", tr("Duração máxima:"))));
+        }, &format!("{} {}", tr("Duração máxima:"), tr("{h} h").replace("{h}", &limit.to_string()))));
     }
     rows
 }

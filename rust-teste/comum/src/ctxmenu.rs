@@ -264,8 +264,8 @@ fn golden() -> bool {
     t && if *GLASS_SET.get() { GLASS.get().golden } else { FILE_THEME.lock().unwrap().2 }
 }
 /// macOS Sequoia (sem o Liquid Glass e sem o Leopard): as medidas do menu da barra tiradas de um print do Sequoia
-/// (a 2x): linha de 22, separador de 11 com o fio de 1 pt a 14,5 das bordas, texto a 15, atalho a 16 da direita, seta a
-/// 18 da direita, menu com canto 6
+/// (a 2x) e conferidas no macOS 15: linha de 22, separador de 11 com o fio de 1 pt a 14,5 das bordas, texto a 15 (a 24
+/// com a coluna do visto), atalho e seta a 16 da direita, menu com canto 6
 fn sequoia() -> bool {
     !tahoe() && !leopard() && !system1()
 }
@@ -987,6 +987,7 @@ struct Level {
     root: Option<ContainerVisual>,
     content_s: Option<CompositionDrawingSurface>,
     shadow_s: Option<CompositionDrawingSurface>,
+    shadow_v: Option<SpriteVisual>,
     back_v: Option<SpriteVisual>,
     /// o Shell pôs o Liquid Glass do Dock atrás deste menu (menu_vidro=1): sem desfoque próprio
     ext: bool,
@@ -998,8 +999,12 @@ struct Level {
     surgir: crate::liquido::Surgir,
     rel: crate::liquido::Relogio,
     origem: RectF,
+    /// a opacidade da sombra com o menu crescendo (só sobe: a mola passa do ponto e volta)
+    sombra: f32,
 }
 const T_LIQ: usize = 0x4C51;
+/// o canto do menu com o vidro líquido do Shell (pt), o mesmo que o Shell dá ao vidro (menus::mv_liq_quadro)
+const RAIO_LIQ: f32 = 22.0;
 /// Discord (Azeil, build-66): um menu mais alto que a tela era cortado embaixo e os últimos itens ficavam fora de
 /// alcance. Agora ele rola: roda do mouse, setas do teclado e o ponteiro parado na borda de cima/de baixo
 fn rolar(l: &mut Level, d: f32) -> bool {
@@ -1186,7 +1191,9 @@ fn draw_shadow(l: &Level) {
         let mut off = POINT::default();
         let Ok(dc) = si.BeginDraw::<ID2D1DeviceContext>(None, &mut off) else { return };
         let (sc, m) = (l.scale, l.margin as f32);
-        let r = card_r() * sc;
+        // no canto do vidro que está atrás: com o card_r (menor), a sombra saía mais quadrada que o vidro de 22 pt e
+        // sobrava um contorno escuro em volta dos cantos do menu
+        let r = if l.liq { RAIO_LIQ } else { card_r() } * sc;
         dc.SetTransform(&mat::trans(off.x as f32, off.y as f32));
         dc.PushAxisAlignedClip(&rf(0.0, 0.0, l.mw + 2.0 * m, l.mh + 2.0 * m), D2D1_ANTIALIAS_MODE_ALIASED);
         dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
@@ -1263,6 +1270,24 @@ fn draw_shadow(l: &Level) {
         let _ = si.EndDraw();
     }
 }
+/// A sombra do menu que cresce ("Animações líquidas") entra só quando ele está chegando ao tamanho final. Ela é do tamanho
+/// final desde o começo: aparecia inteira, vazia, antes do vidro crescer. Não segue a forma quadro a quadro porque o
+/// vidro é do Shell, outro processo, e anda uns quadros à frente: a sombra atrasada aparecia por dentro do vidro
+fn sombra_do_quadro(l: &mut Level, q: &crate::liquido::QuadroSurgir) {
+    use crate::liquido::smoothstep;
+    let a = if q.movendo {
+        let cresceu = ((q.shape.right - q.shape.left) / l.mw.max(1.0)).min((q.shape.bottom - q.shape.top) / l.mh.max(1.0));
+        smoothstep(0.88, 1.0, cresceu) * smoothstep(0.5, 1.0, q.t)
+    } else {
+        1.0
+    };
+    if a > l.sombra {
+        l.sombra = a;
+        if let Some(v) = &l.shadow_v {
+            let _ = v.SetOpacity(a);
+        }
+    }
+}
 fn setup_comp(l: &mut Level) -> bool {
     let Some(c) = COMP.get().as_ref() else { return false };
     let r = (|| -> Result<()> {
@@ -1306,6 +1331,7 @@ fn setup_comp(l: &mut Level) -> bool {
         l.root = Some(root);
         l.content_s = Some(content_s);
         l.back_v = Some(back);
+        l.shadow_v = Some(shadow_v);
         Ok(())
     })();
     r.is_ok()
@@ -1469,7 +1495,11 @@ unsafe fn layout(l: &mut Level, sc: f32, field_width: Option<i32>) -> (f32, f32)
             ICON_TEXT_L
         }
     } else if has_check {
-        26.0
+        if sequoia() {
+            24.0
+        } else {
+            26.0
+        }
     } else if golden() {
         16.0
     } else if tahoe() {
@@ -1508,7 +1538,8 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
     let Some(s) = ses() else { return };
     let mut l = Level { items, hover: -1, open_child: -1, dot_hover: -1, ..Default::default() };
     unsafe {
-        let mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+        // submenu: o monitor do pai; a borda direita dele, encostada na divisa, já é o primeiro pixel do outro monitor
+        let mon = MonitorFromPoint(POINT { x: anchor.x - parent_win.is_some() as i32, y: anchor.y }, MONITOR_DEFAULTTONEAREST);
         let (mut dx, mut dy) = (96u32, 96u32);
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let sc = dx as f32 / 96.0;
@@ -1611,6 +1642,7 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
             l.root = None;
             l.content_s = None;
             l.shadow_s = None;
+            l.shadow_v = None;
             l.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("MenuTestePopup"), w!(""), WS_POPUP, x, top, w_, h, s.owner, None, hi, None).unwrap_or_default();
         }
         if !l.comp {
@@ -1619,7 +1651,7 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
         if l.comp && ask_shell_glass(&l, s.dark) {
             // o vidro do Shell já está atrás: o desfoque do Windows sai
             l.ext = true;
-            if crate::liquido::ligado() {
+            if crate::liquido::em_tudo() {
                 let mut c = POINT::default();
                 let _ = GetCursorPos(&mut c);
                 let k = l.scale;
@@ -1628,6 +1660,10 @@ fn open_level(items: *mut Vec<MItem>, anchor: POINT, parent_win: Option<RECT>, i
                 let (cx, cy) = ((c.x as f32 - ox).clamp(d, (l.mw - d).max(d)), (c.y as f32 - oy).clamp(d, (l.mh - d).max(d)));
                 l.origem = rf(cx - d, cy - d, cx + d, cy + d);
                 l.liq = true;
+                draw_shadow(&l); // de novo, com o canto do vidro
+                if let Some(v) = &l.shadow_v {
+                    let _ = v.SetOpacity(0.0); // entra no fim do crescimento (sombra_do_quadro)
+                }
                 SetTimer(l.hwnd, T_LIQ, crate::liquido::QUADRO_MS, None);
             }
             if let Some(b) = &l.back_v {
@@ -1666,6 +1702,7 @@ fn free_level(l: &mut Level) {
         l.root = None;
         l.content_s = None;
         l.shadow_s = None;
+        l.shadow_v = None;
         l.back_v = None;
         if IsWindow(l.hwnd).as_bool() {
             let _ = DestroyWindow(l.hwnd);
@@ -1959,17 +1996,20 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         bg = col(1.0, 1.0, 1.0, 1.0); // System 1: branco chapado, sem vidro (nem o do Shell atrás)
     }
     let dkt = dk && !leo && !s1;
-    let sc_dim = brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.40) } else { col(0.0, 0.0, 0.0, 0.40) });
+    // Sequoia: texto a 85 % e item desativado e atalho a 25 % (labelColor e tertiaryLabelColor, medidos no macOS 15
+    // nos dois temas)
+    let seq = sequoia();
+    let sc_dim = brush(rt, if dkt { col(1.0, 1.0, 1.0, if seq { 0.25 } else { 0.40 }) } else { col(0.0, 0.0, 0.0, if seq { 0.25 } else { 0.40 }) });
     let Some(sc_dim) = sc_dim else { return };
     let (Some(text), Some(dim), Some(sep), Some(hdr), Some(accent), Some(white)) = (
-        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, if leo || s1 { 1.0 } else { 0.88 }) }),
-        brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.30) } else { col(0.0, 0.0, 0.0, if s1 { 0.5 } else { 0.30 }) }),
+        brush(rt, if dkt { col(1.0, 1.0, 1.0, if seq { 0.85 } else { 0.92 }) } else { col(0.0, 0.0, 0.0, if leo || s1 { 1.0 } else if seq { 0.85 } else { 0.88 }) }),
+        brush(rt, if dkt { col(1.0, 1.0, 1.0, if seq { 0.25 } else { 0.30 }) } else { col(0.0, 0.0, 0.0, if s1 { 0.5 } else if seq { 0.25 } else { 0.30 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.12) } else { col(0.0, 0.0, 0.0, if leo { 0.14 } else { 0.10 }) }),
         brush(rt, if dkt { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.45) }),
         // Sequoia: o azul do destaque com a vibração do menu por baixo (no print, o #007AFF sai 81,147,244 sobre o
         // fundo claro: ~72% de opacidade); nos outros temas, a cor cheia. A cor de destaque escolhida nos Ajustes vale
         // antes de tudo
-        brush(rt, crate::ajustes::destaque_rgb().map(|(r, g, b)| col(r, g, b, 1.0)).unwrap_or(if sequoia() { if dkt { col(0.0, 0.478, 1.0, 0.72) } else { AZUL_SEQUOIA } } else { col(0.0, 0.39, 0.88, 1.0) })),
+        brush(rt, if sequoia() { crate::ajustes::destaque_menu_rgb(dkt) } else { crate::ajustes::destaque_rgb() }.map(|(r, g, b)| col(r, g, b, 1.0)).unwrap_or(if sequoia() { if dkt { col(0.0, 0.478, 1.0, 0.72) } else { AZUL_SEQUOIA } } else { col(0.0, 0.39, 0.88, 1.0) })),
         brush(rt, col(1.0, 1.0, 1.0, 1.0)),
     ) else {
         return;
@@ -2067,7 +2107,29 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
             rt.FillRectangle(&rf(0.0, r.top, ww, r.top + sc), &white);
             white.SetOpacity(1.0);
         } else if hot && !m.disabled {
+            // o destaque do primeiro/último item encostado no canto do cartão: o canto dele (hot_r) é menor que o do
+            // cartão (card_r) e ficava para fora da curva do menu ("突出来了", 21/12). Recortado pelo cartão
+            // (com o vidro líquido do Shell atrás, o canto que se vê é o do vidro: 22 pt)
+            let raio = if l.ext && l.liq { 22.0 } else { card_r() } * l.scale;
+            let card = rr(rf(0.0, 0.0, l.mw, l.mh), raio, raio);
+            let clip = rt.GetFactory().ok().and_then(|f| f.CreateRoundedRectangleGeometry(&card).ok());
+            if let Some(g) = &clip {
+                let lp = D2D1_LAYER_PARAMETERS {
+                    contentBounds: rf(-1e7, -1e7, 1e7, 1e7),
+                    geometricMask: std::mem::ManuallyDrop::new(g.cast().ok()),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: mat::ident(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                };
+                rt.PushLayer(&lp, None);
+                drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask)); // a camada guarda a dela
+            }
             rt.FillRoundedRectangle(&rr(rf(inset() * sc, r.top, ww - inset() * sc, r.bottom), hot_r() * sc, hot_r() * sc), &accent);
+            if clip.is_some() {
+                rt.PopLayer();
+            }
         }
         let fg = if m.disabled {
             &dim
@@ -2136,8 +2198,8 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
         if has_sub(m) {
             // seta ›
             if sequoia() {
-                // Sequoia: 5,5 de largura e 9 de altura, a ponta a 18 da borda direita
-                let x = ww - 18.0 * sc - 5.5 * sc + 0.75 * sc;
+                // Sequoia: 5,5 de largura e 9 de altura, a ponta a 16 da borda direita (como o atalho)
+                let x = ww - 16.0 * sc - 5.5 * sc + 0.75 * sc;
                 draw_polyline(rt, fg, &[pt(x, cy - 4.5 * sc + 0.75 * sc), pt(x + 4.0 * sc, cy), pt(x, cy + 4.5 * sc - 0.75 * sc)], 1.5 * sc, false, None);
             } else {
                 let x = ww - INSET * sc - 12.0 * sc;
@@ -2205,7 +2267,8 @@ fn draw_level(li: usize) {
         }
         let quadro = if l.liq && csi.is_some() {
             let dt = l.rel.dt();
-            let q = l.surgir.passo(true, l.origem, rf(0.0, 0.0, l.mw, l.mh), 22.0 * l.scale, dt);
+            let q = l.surgir.passo(true, l.origem, rf(0.0, 0.0, l.mw, l.mh), RAIO_LIQ * l.scale, dt);
+            sombra_do_quadro(l, &q);
             if !q.movendo {
                 l.liq_parou();
             }
@@ -2663,6 +2726,22 @@ unsafe fn invoke_cmd(owner: HWND, cm: &IContextMenu, cmd: u32, p: POINT, folder:
 }
 /// Menu dos itens `paths` (todos da mesma pasta) ou, com `paths` vazio, do fundo de `folder`, no visual do macOS
 /// (as extensões do Windows reorganizadas em até 3 grupos). full = todas as opções na ordem do Windows (Shift).
+/// os itens vão para a Lixeira com o "delete" do Windows: todos num disco fixo, nenhum dentro de $Recycle.Bin, Shift solto
+fn vai_para_o_lixo(paths: &[String]) -> bool {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+    if paths.is_empty() || unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+        return false;
+    }
+    paths.iter().all(|p| {
+        let b = p.as_bytes();
+        if b.len() < 3 || b[1] != b':' || p.to_ascii_lowercase().contains("\\$recycle.bin") {
+            return false;
+        }
+        let raiz: Vec<u16> = format!("{}:\\", &p[..1]).encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { GetDriveTypeW(PCWSTR(raiz.as_ptr())) == 3 } // DRIVE_FIXED
+    })
+}
 pub fn show(owner: HWND, p: POINT, folder: &str, paths: &[String], full: bool) -> Resultado {
     let mut res = Resultado::default();
     let bg = paths.is_empty();
@@ -2683,6 +2762,13 @@ pub fn show(owner: HWND, p: POINT, folder: &str, paths: &[String], full: bool) -
     let raw = read_menu(&sm.cm, sm.hmenu, 0, &mut no_text);
     dump_tree(&raw, 0);
     let mut items = if full { full_list(&raw) } else { organize(&raw) };
+    // o "delete" vira "Mover para o Lixo" quando vai mesmo para o Lixo: tudo num disco fixo, fora da Lixeira e sem o Shift
+    // (com ele, num pendrive ou na própria Lixeira o Windows apaga de vez e fica o rótulo dele)
+    if vai_para_o_lixo(paths) {
+        for it in items.iter_mut().filter(|m| m.verb == "delete") {
+            it.label = tr("Mover para o Lixo");
+        }
+    }
     // itens do próprio app (extra_next): logo depois do primeiro grupo (Abrir / Abrir com)
     let extra = std::mem::take(EXTRA_NEXT.get());
     if !extra.is_empty() {

@@ -1,27 +1,52 @@
 //! Folha "Propriedades" do Windows (de um arquivo ou pasta) trocada pelo "Obter Informações" do Finder, por fora:
 //! qualquer programa que peça as propriedades de um arquivo (SHObjectProperties, o verbo "properties", Alt+Enter)
 //! recebe a janela do Mac. `propriedades_mac=0` desliga; ligada por padrão; fica de fora no Leopard.
-//!  1. O gancho da Executar (executar.rs) vê uma #32770 de primeiro nível aparecer; se tem abas (SysTabControl32) e
-//!     título de propriedades ("x Properties", "Propriedades de x"), ela sai da tela na hora. O título pode chegar um
-//!     instante depois: uma thread olha de novo por meio segundo.
-//!  2. Numa thread: a aba Geral mostra o nome e o "Local:" (a pasta). Com os dois, e o item existindo no disco, o
-//!     Finder abre o Obter Informações dele (--info-arquivo, só essa janela) no lugar da folha, que fecha.
-//!  3. Unidade ("Drive C:" ao lado da pizza): o Obter Informações do volume. Atalho: a folha abre na aba Atalho, então
-//!     a aba Geral é pedida (PSM_SETCURSEL) antes de ler. Vários itens ("3 Files, 1 Folder", "All in C:\x"): a seleção do Explorador de onde veio
-//!     abre um Obter Informações por item (até 10, --info-arquivos). Sem caminho (impressora, rede...): a folha do
-//!     Windows volta para onde estava.
-//! Porte de e1d28e4 (branch nativo, testado na VM). Nada disto roda na thread da interface.
-use std::collections::HashSet;
+//! A folha fica no lugar enquanto lemos a página Geral e esperamos a janela do Finder.
+//! Só fechamos a folha depois que o processo iniciado para esse pedido exibir Obter Informações.
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
+use comum::windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
 use crate::{liquid, log, shell};
 
-static VISTAS: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
+// O gancho de diálogos e a thread que resolve a folha podem receber o SHOW em qualquer ordem.
+// Só a thread da interface retira o véu; a thread de leitura publica o resultado aqui.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fase {
+    Lendo,
+    Fechando,
+    Nativa,
+}
+type Folhas = HashMap<(isize, u32), Fase>;
+static VISTAS: Mutex<Option<Folhas>> = Mutex::new(None);
+
+fn fase(h: HWND, tid: u32) -> Option<Fase> {
+    VISTAS.lock().unwrap().as_ref()?.get(&(h.0 as isize, tid)).copied()
+}
+fn manter(fase: Option<Fase>, ms: u32) -> bool {
+    match fase {
+        None => ms < 700, // ainda na fila da Executar
+        Some(Fase::Lendo | Fase::Fechando) => ms < 2500,
+        Some(Fase::Nativa) => false,
+    }
+}
+pub fn aguarda_info(h: HWND, tid: u32, ms: u32) -> bool {
+    let mut g = VISTAS.lock().unwrap();
+    let v = g.get_or_insert_with(HashMap::new);
+    let chave = (h.0 as isize, tid);
+    if manter(v.get(&chave).copied(), ms) {
+        return true;
+    }
+    // A leitura pode estar bloqueada (por exemplo, uma pasta de rede). Depois do prazo
+    // não abra o Finder nem feche a folha devolvida ao usuário.
+    v.insert(chave, Fase::Nativa);
+    false
+}
 
 pub fn ligado() -> bool {
     shell::setting("propriedades_mac", "1") == "1" && !liquid::leopard()
@@ -56,37 +81,52 @@ pub fn titulo_de_propriedades(t: &str) -> bool {
 fn tem_abas(h: HWND) -> bool {
     unsafe { FindWindowExW(h, None, w!("SysTabControl32"), PCWSTR::null()).map(|c| !c.0.is_null()).unwrap_or(false) }
 }
-/// é a folha? (o título e as abas podem chegar um instante depois de ela aparecer)
-fn e_folha(h: HWND) -> bool {
-    let viva = unsafe { IsWindow(h).as_bool() };
-    viva && shell::class_name(h) == "#32770" && titulo_de_propriedades(&texto(h)) && tem_abas(h)
+// Controles da página Geral do shell32. Os rótulos, a direção do texto e o título variam com o idioma.
+// Na página Atalho os mesmos IDs de tipo e local descrevem o DESTINO, não o arquivo .lnk.
+const ID_NOME: i32 = 13156;
+const ID_TIPO: i32 = 13059;
+const ID_LOCAL: i32 = 13065;
+const ID_NOME_ATALHO: i32 = 102;
+const ID_DESTINO: i32 = 13058;
+
+fn campo(pagina: HWND, id: i32) -> Option<HWND> {
+    let c = unsafe { GetDlgItem(pagina, id) }.ok()?;
+    let classe = shell::class_name(c);
+    (classe.eq_ignore_ascii_case("Edit") || classe.eq_ignore_ascii_case("Static")).then_some(c)
+}
+enum Pagina {
+    Geral(HWND, HWND, HWND),
+    Atalho,
+}
+/// No SHOW só inspecionamos a estrutura. Texto, disco e criação de processo ficam na thread.
+pub fn candidata(h: HWND) -> bool {
+    tem_abas(h) && ligado() && pagina(h).is_some()
+}
+fn pagina(h: HWND) -> Option<Pagina> {
+    unsafe {
+        let mut p = HWND::default();
+        while let Ok(filha) = FindWindowExW(h, p, w!("#32770"), PCWSTR::null()) {
+            p = filha;
+            if IsWindowVisible(h).as_bool() && !IsWindowVisible(p).as_bool() {
+                continue;
+            }
+            if let (Some(local), Some(tipo)) = (campo(p, ID_LOCAL), campo(p, ID_TIPO)) {
+                if let Some(nome) = campo(p, ID_NOME) {
+                    return Some(Pagina::Geral(nome, local, tipo));
+                }
+                if campo(p, ID_NOME_ATALHO).is_some() && campo(p, ID_DESTINO).is_some() {
+                    return Some(Pagina::Atalho);
+                }
+            }
+        }
+    }
+    None
 }
 unsafe extern "system" fn junta(c: HWND, l: LPARAM) -> BOOL {
-    let v = &mut *(l.0 as *mut Vec<(isize, RECT)>);
-    let mut r = RECT::default();
-    if IsWindowVisible(c).as_bool() && GetWindowRect(c, &mut r).is_ok() {
-        v.push((c.0 as isize, r));
+    if IsWindowVisible(c).as_bool() && (GetDlgCtrlID(c) == ID_LOCAL || shell::class_name(c).eq_ignore_ascii_case("Static")) {
+        (*(l.0 as *mut Vec<HWND>)).push(c);
     }
     TRUE
-}
-/// o valor na mesma linha do rótulo, à direita dele (a ordem das janelas não é a da tela)
-fn valor_ao_lado(todas: &[(isize, RECT)], rot: &RECT) -> String {
-    let meio = (rot.top + rot.bottom) / 2;
-    let mut melhor: Option<(i32, HWND)> = None;
-    for (c, r) in todas {
-        if r.left < rot.right - 2 || meio < r.top || meio > r.bottom {
-            continue;
-        }
-        let c = HWND(*c as *mut _);
-        if texto(c).is_empty() {
-            continue;
-        }
-        let d = r.left - rot.right;
-        if melhor.map_or(true, |m| d < m.0) {
-            melhor = Some((d, c));
-        }
-    }
-    melhor.map(|m| texto(m.1)).unwrap_or_default()
 }
 #[derive(Default, Debug)]
 struct Lido {
@@ -121,84 +161,183 @@ pub fn letra_de_unidade(t: &str) -> Option<char> {
     let n = c.len();
     (n >= 4 && n <= 24 && c[n - 1] == ':' && c[n - 2].is_ascii_alphabetic() && c[n - 3] == ' ').then(|| c[n - 2].to_ascii_uppercase())
 }
-fn ler(h: HWND) -> Lido {
-    let mut todas: Vec<(isize, RECT)> = Vec::new();
+// Volumes e seleções têm outro modelo de página, sem o campo de nome de um item.
+fn ler_especial(h: HWND) -> Lido {
+    let mut todas: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumChildWindows(h, Some(junta), LPARAM(&mut todas as *mut _ as isize));
     }
     let mut b = Lido::default();
-    let mut topo = i32::MAX;
-    for (c, r) in &todas {
-        let c = HWND(*c as *mut _);
-        let cls = shell::class_name(c);
+    for c in todas {
         let t = texto(c);
-        if cls.eq_ignore_ascii_case("Static") {
-            match t.trim_start_matches('&') {
-                "Location:" | "Local:" => b.local = valor_ao_lado(&todas, r),
-                "Type of file:" | "Tipo de arquivo:" => b.tipo = valor_ao_lado(&todas, r),
-                outro if quantos_itens(outro) > 1 && b.varios == 0 => b.varios = quantos_itens(outro),
-                outro => {
-                    if b.unidade.is_none() {
-                        b.unidade = letra_de_unidade(outro);
-                    }
-                }
-            }
-        }
-        // o nome: o campo de texto mais alto da aba Geral (o nome do arquivo, editável)
-        if cls.eq_ignore_ascii_case("Edit") && !t.is_empty() && r.top < topo && !t.contains('\\') {
-            topo = r.top;
-            b.nome = t;
+        if unsafe { GetDlgCtrlID(c) } == ID_LOCAL {
+            b.local = t;
+        } else if let Some(unidade) = letra_de_unidade(&t) {
+            b.unidade = Some(unidade);
+        } else if b.varios == 0 {
+            b.varios = quantos_itens(&t);
         }
     }
     b
 }
 /// o caminho do item da folha: pasta + nome; com a extensão escondida, a do tipo ("Application (.exe)")
 pub fn caminho_de(local: &str, nome: &str, tipo: &str, existe: impl Fn(&str) -> bool) -> Option<String> {
-    if nome.is_empty() && local.len() == 3 && local.ends_with(":\\") && existe(local) {
+    if nome.is_empty() && local.len() == 3 && local.as_bytes()[0].is_ascii_alphabetic() && local.ends_with(":\\") && existe(local) {
         return Some(local[..2].to_string()); // a unidade ("C:"), como o Finder a reconhece
     }
-    if local.is_empty() || nome.is_empty() {
+    if !std::path::Path::new(local).is_absolute() || local.starts_with(r"\\.\") || local.starts_with(r"\\?\")
+        || local.contains(['"', '|']) || nome.is_empty() || matches!(nome, "." | "..") || nome.contains(['\\', '/', ':', '"', '|']) {
         return None;
     }
-    let mut c = local.to_string();
-    if !c.ends_with('\\') {
-        c.push('\\');
+    let c = format!("{}\\{}", local.trim_end_matches('\\'), nome);
+    if let Some((_, resto)) = tipo.rsplit_once("(.") {
+        if let Some((ext, _)) = resto.split_once(')') {
+            if !ext.is_empty() && !ext.contains(['\\', '/', ':', '"', '|', '*', '?']) {
+                let sufixo = format!(".{ext}");
+                let com = format!("{c}{sufixo}");
+                if !nome.to_lowercase().ends_with(&sufixo.to_lowercase()) {
+                    return existe(&com).then_some(com);
+                }
+                if !existe(&c) {
+                    return existe(&com).then_some(com);
+                }
+            }
+        }
     }
-    c.push_str(nome);
-    if existe(&c) {
-        return Some(c);
-    }
-    let (a, z) = (tipo.rfind("(."), tipo.rfind(')'));
-    if let (Some(a), Some(z)) = (a, z) {
-        if z > a + 1 {
-            let com = format!("{c}{}", &tipo[a + 1..z]);
-            if existe(&com) {
-                return Some(com);
+    existe(&c).then_some(c)
+}
+
+// A abertura é assíncrona: iniciar o processo não garante que ele conseguiu criar a janela.
+// Uma janela de outra instância do Finder não confirma este pedido.
+fn info_visivel(pid: u32) -> Option<HWND> {
+    unsafe {
+        let mut h = HWND::default();
+        while let Ok(info) = FindWindowExW(None, h, w!("ArquivosInfo"), PCWSTR::null()) {
+            h = info;
+            let mut dono = 0;
+            GetWindowThreadProcessId(h, Some(&mut dono));
+            if dono == pid && IsWindowVisible(h).as_bool() {
+                return Some(h);
             }
         }
     }
     None
 }
-fn trocar(h: isize, onde: RECT) {
-    let hw = HWND(h as *mut _);
-    // as páginas da folha nascem e se preenchem logo depois dela: tenta por até 1 s
-    let mut b = Lido::default();
-    for i in 0..12 {
-        if !unsafe { IsWindow(hw).as_bool() } {
-            return;
+// Só reutilize fichas de um único item iniciadas por este Shell. O título pode
+// ser igual para duas pastas diferentes. Não há ponteiros nem handles de processo aqui.
+static FICHAS: Mutex<Vec<(String, u32, isize)>> = Mutex::new(Vec::new());
+
+fn ficha_aberta(fichas: &mut Vec<(String, u32, isize)>, caminho: &str, viva: impl Fn(u32, isize) -> bool) -> Option<isize> {
+    fichas.retain(|&(_, pid, hwnd)| viva(pid, hwnd));
+    fichas.iter().find(|(p, _, _)| p == caminho).map(|f| f.2)
+}
+fn reativar(caminho: &str) -> bool {
+    let aberta = ficha_aberta(&mut FICHAS.lock().unwrap(), caminho, |pid, hwnd| unsafe {
+        let w = HWND(hwnd as *mut _);
+        let mut dono = 0;
+        GetWindowThreadProcessId(w, Some(&mut dono));
+        dono == pid && IsWindowVisible(w).as_bool() && shell::class_name(w) == "ArquivosInfo"
+    });
+    let Some(hwnd) = aberta else { return false };
+    let w = HWND(hwnd as *mut _);
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindowAsync(w, SW_RESTORE);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        b = ler(hw);
-        if (!b.local.is_empty() && !b.nome.is_empty()) || b.unidade.is_some() || (b.varios > 1 && !b.local.is_empty()) {
+        let _ = SetForegroundWindow(w);
+        IsWindowVisible(w).as_bool()
+    }
+}
+fn mesma_folha(h: HWND, tid: u32) -> bool {
+    unsafe { tid != 0 && GetWindowThreadProcessId(h, None) == tid && IsWindowVisible(h).as_bool() && tem_abas(h) }
+}
+// A folha continua utilizável enquanto o Finder inicia. Não descarte alterações feitas nesse intervalo.
+fn pode_trocar(h: HWND, tid: u32) -> bool {
+    const ID_APPLY_NOW: i32 = 0x3021;
+    fase(h, tid) == Some(Fase::Lendo) && mesma_folha(h, tid) && unsafe {
+        IsWindowEnabled(h).as_bool() && !GetDlgItem(h, ID_APPLY_NOW).is_ok_and(|c| IsWindowEnabled(c).as_bool())
+    }
+}
+fn mostrar_info(h: HWND, tid: u32, onde: RECT, opcao: &str, alvo: &str) -> bool {
+    if !pode_trocar(h, tid) || !ligado() || shell::foto() {
+        return false;
+    }
+    let unico = opcao == "--info-arquivo";
+    if unico && reativar(alvo) {
+        log!("propriedades: ficha já aberta");
+        return pode_trocar(h, tid) && unsafe { PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() };
+    }
+    let dir = shell::dir();
+    let finder = std::path::Path::new(&dir).join(nomes::EXE_FINDER);
+    let Ok(mut filho) = std::process::Command::new(finder).current_dir(dir)
+        .arg(opcao).arg(alvo).arg(onde.left.to_string()).arg(onde.top.to_string()).spawn() else {
+        log!("propriedades: não iniciou o Finder, fica a do Windows");
+        return false;
+    };
+    for _ in 0..100 {
+        if !mesma_folha(h, tid) || fase(h, tid) != Some(Fase::Lendo) {
+            return false;
+        }
+        if let Some(info) = info_visivel(filho.id()) {
+            if !pode_trocar(h, tid) {
+                return false;
+            }
+            if unico {
+                let mut fichas = FICHAS.lock().unwrap();
+                if fichas.len() >= 64 {
+                    fichas.remove(0);
+                }
+                fichas.push((alvo.to_owned(), filho.id(), info.0 as isize));
+            }
+            let fechando = unsafe { PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() };
+            log!("propriedades: Obter Informações visível (pid {})", filho.id());
+            return fechando;
+        }
+        if !matches!(filho.try_wait(), Ok(None)) {
             break;
         }
-        if i == 3 {
-            // a folha de um atalho abre na aba Atalho, sem o "Local:": pede a primeira aba (Geral), que só nasce quando
-            // é mostrada (PSM_SETCURSEL, índice 0; passa entre processos por ser só números)
-            unsafe {
-                let _ = PostMessageW(hw, WM_USER + 101, WPARAM(0), LPARAM(0));
-            }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    log!("propriedades: sem janela do Finder, fica a do Windows");
+    false
+}
+fn trocar(hw: HWND, tid: u32, onde: RECT) -> bool {
+    let mut b = Lido::default();
+    let mut pediu_geral = false;
+    let mut pronto = false;
+    for _ in 0..25 {
+        if !mesma_folha(hw, tid) || fase(hw, tid) != Some(Fase::Lendo) {
+            return false;
         }
+        match pagina(hw) {
+            Some(Pagina::Geral(nome, local, tipo)) => {
+                b = Lido { nome: texto(nome), local: texto(local), tipo: texto(tipo), ..Default::default() };
+                if !b.local.is_empty() && !b.nome.is_empty() && !b.tipo.is_empty() {
+                    pronto = true;
+                    break;
+                }
+            }
+            Some(Pagina::Atalho) => {
+                if !pediu_geral {
+                    // Só o modelo de atalho precisa materializar a página Geral (PSM_SETCURSEL).
+                    unsafe { let _ = PostMessageW(hw, WM_USER + 101, WPARAM(0), LPARAM(0)); }
+                    pediu_geral = true;
+                }
+            }
+            None if !pediu_geral => {
+                b = ler_especial(hw);
+                if (b.unidade.is_some() && b.local.is_empty()) || (b.varios > 1 && !b.local.is_empty()) {
+                    pronto = true;
+                    break;
+                }
+            }
+            None => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if !pronto {
+        log!("propriedades: página incompleta, fica a do Windows");
+        return false;
     }
     if let Some(l) = b.unidade.filter(|_| b.local.is_empty()) {
         // uma unidade: o Obter Informações do volume
@@ -209,74 +348,75 @@ fn trocar(h: isize, onde: RECT) {
     if b.varios > 1 {
         // vários itens: um Obter Informações por item, como o Cmd+I do Finder (a seleção vem do Explorador de onde veio)
         let pasta = pasta_de_todos(&b.local);
-        unsafe {
-            let _ = comum::windows::Win32::System::Com::CoInitializeEx(None, comum::windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
-        }
+        use comum::windows::Win32::System::Com::*;
+        let Ok(()) = (unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }) else { return false };
         let sel = crate::semwin::selecao_provavel(|e| e.sel.len() == b.varios && pasta.as_ref().map_or(true, |p| e.sel.iter().all(|x| x.to_lowercase().starts_with(&p.to_lowercase()))));
+        unsafe { CoUninitialize() };
         if let Some(e) = sel {
             let lista: Vec<String> = e.sel.into_iter().take(10).collect();
-            let finder = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
-            shell::abrir(Some("open"), &finder, &format!("--info-arquivos \"{}\" {} {}", lista.join("|"), onde.left, onde.top), "", SW_SHOWNORMAL);
-            unsafe {
-                let _ = PostMessageW(hw, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            log!("propriedades: {} itens -> Obter Informações do Finder", lista.len());
-            return;
+            return mostrar_info(hw, tid, onde, "--info-arquivos", &lista.join("|"));
         }
-        log!("propriedades: {} itens, mas a seleção não foi achada", b.varios);
+        return false;
     }
     let Some(caminho) = caminho_de(&b.local, &b.nome, &b.tipo, existe) else {
-        // não é um item só no disco: a do Windows volta
-        unsafe {
-            if IsWindow(hw).as_bool() {
-                let _ = SetWindowPos(hw, None, onde.left, onde.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-            }
-        }
-        log!("propriedades: sem caminho (local '{}', nome '{}'): fica a do Windows", b.local, b.nome);
-        return;
+        log!("propriedades: sem caminho, fica a do Windows");
+        return false;
     };
-    let finder = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
-    shell::abrir(Some("open"), &finder, &format!("--info-arquivo \"{caminho}\" {} {}", onde.left, onde.top), "", SW_SHOWNORMAL);
-    unsafe {
-        let _ = PostMessageW(hw, WM_CLOSE, WPARAM(0), LPARAM(0));
-    }
-    log!("propriedades: {caminho} -> Obter Informações do Finder");
+    mostrar_info(hw, tid, onde, "--info-arquivo", &caminho)
 }
-fn pegar(h: HWND) {
+/// o caminho para o --info-arquivo, se o item existe no disco (a raiz vai sem a barra, que escaparia a aspa)
+fn caminho_direto(caminho: &str, existe: impl Fn(&str) -> bool) -> Option<String> {
+    (!caminho.is_empty() && existe(caminho)).then(|| caminho.trim_end_matches('\\').to_string())
+}
+/// issue #151: as propriedades pedidas pela própria mesa. A folha nasceria neste processo, que o gancho ignora
+/// (WINEVENT_SKIPOWNPROCESS), e a do Windows ficava na tela: abre direto o Obter Informações do Finder
+pub fn direto(caminho: &str) -> bool {
+    if !ligado() {
+        return false;
+    }
+    let finder = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
+    let existe = |p: &str| std::path::Path::new(p).exists();
+    let Some(c) = caminho_direto(caminho, existe).filter(|_| existe(&finder)) else { return false };
+    shell::abrir(Some("open"), &finder, &format!("--info-arquivo \"{c}\""), "", SW_SHOWNORMAL);
+    true
+}
+fn pegar(h: HWND, tid: u32) {
+    let chave = (h.0 as isize, tid);
     {
         let mut g = VISTAS.lock().unwrap();
-        let v = g.get_or_insert_with(HashSet::new);
+        let v = g.get_or_insert_with(HashMap::new);
         if v.len() > 64 {
-            v.clear();
+            v.retain(|_, fase| *fase == Fase::Lendo);
         }
-        if !v.insert(h.0 as isize) {
+        if v.contains_key(&chave) {
             return;
         }
+        v.insert(chave, Fase::Lendo);
     }
     let mut r = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(h, &mut r);
-        // fora da tela já (a troca acontece na thread)
-        let _ = SetWindowPos(h, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    let fechando = unsafe { GetWindowRect(h, &mut r).is_ok() } && trocar(h, tid, r);
+    if let Some(fase) = VISTAS.lock().unwrap().as_mut().and_then(|v| v.get_mut(&chave)) {
+        if *fase == Fase::Lendo {
+            *fase = if fechando { Fase::Fechando } else { Fase::Nativa };
+        }
     }
-    let hh = h.0 as isize;
-    std::thread::spawn(move || trocar(hh, r));
 }
-/// uma #32770 de primeiro nível apareceu (chamado pelo gancho da Executar, fora do evento): é a folha agora, ou olha de
-/// novo por meio segundo numa thread (o título "x Properties" chega depois de a janela aparecer)
+/// As abas e os controles podem chegar depois do SHOW. O título só é necessário para
+/// os modelos antigos (volume ou seleção), nunca para identificar um arquivo ou pasta.
 pub fn olhar(h: HWND) {
     if !ligado() {
         return;
     }
+    let tid = unsafe { GetWindowThreadProcessId(h, None) };
     let hh = h.0 as isize;
     std::thread::spawn(move || {
         let h = HWND(hh as *mut _);
         for _ in 0..25 {
-            if !unsafe { IsWindow(h).as_bool() } {
+            if tid == 0 || unsafe { GetWindowThreadProcessId(h, None) } != tid {
                 return;
             }
-            if e_folha(h) {
-                pegar(h);
+            if mesma_folha(h, tid) && shell::class_name(h) == "#32770" && (pagina(h).is_some() || titulo_de_propriedades(&texto(h))) {
+                pegar(h, tid);
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -289,6 +429,34 @@ mod testes {
     use super::*;
 
     #[test]
+    fn veu_ate_fechar_ou_devolver() {
+        assert!(manter(None, 0));
+        assert!(!manter(None, 700));
+        assert!(manter(Some(Fase::Lendo), 900));
+        assert!(manter(Some(Fase::Fechando), 1100));
+        assert!(!manter(Some(Fase::Nativa), 15));
+        assert!(!manter(Some(Fase::Fechando), 2500));
+    }
+    #[test]
+    fn leitura_atrasada_nao_fecha_a_folha_devolvida() {
+        let h = HWND::default();
+        let chave = (0, 7);
+        VISTAS.lock().unwrap().get_or_insert_with(HashMap::new).insert(chave, Fase::Lendo);
+        assert!(aguarda_info(h, 7, 2499));
+        assert!(!aguarda_info(h, 7, 2500));
+        assert_eq!(fase(h, 7), Some(Fase::Nativa));
+        assert!(!aguarda_info(h, 7, 10));
+        VISTAS.lock().unwrap().as_mut().unwrap().remove(&chave);
+    }
+    #[test]
+    fn ficha_se_distingue_por_caminho_e_dono() {
+        let mut fichas = vec![(r"C:\A\Menu.txt".into(), 1, 11), (r"C:\B\Menu.txt".into(), 2, 22)];
+        assert_eq!(ficha_aberta(&mut fichas, r"C:\B\Menu.txt", |_, _| true), Some(22));
+        assert_eq!(ficha_aberta(&mut fichas, r"C:\C\Menu.txt", |_, _| true), None);
+        assert_eq!(ficha_aberta(&mut fichas, r"C:\A\Menu.txt", |pid, h| pid == 2 && h == 22), None);
+        assert_eq!(fichas.len(), 1);
+    }
+    #[test]
     fn unidades() {
         assert_eq!(letra_de_unidade("Drive C:"), Some('C'));
         assert_eq!(letra_de_unidade("Unidade d:"), Some('D'));
@@ -296,6 +464,14 @@ mod testes {
         assert_eq!(letra_de_unidade("C:"), None);
         let existe = |p: &str| p == "C:\\";
         assert_eq!(caminho_de("C:\\", "", "", existe), Some("C:".into()));
+    }
+    #[test]
+    fn caminho_pedido_pela_mesa() {
+        let existe = |p: &str| p == "D:\\" || p == "C:\\Users\\x\\Desktop";
+        assert_eq!(caminho_direto("D:\\", existe), Some("D:".into()));
+        assert_eq!(caminho_direto("C:\\Users\\x\\Desktop", existe), Some("C:\\Users\\x\\Desktop".into()));
+        assert_eq!(caminho_direto("::{645FF040-5081-101B-9F08-00AA002F954E}", existe), None);
+        assert_eq!(caminho_direto("", existe), None);
     }
     #[test]
     fn titulos() {
@@ -316,6 +492,39 @@ mod testes {
         assert_eq!(caminho_de("C:\\Users\\x\\", "a.txt", "Text Document (.txt)", existe), Some("C:\\Users\\x\\a.txt".into()));
         assert_eq!(caminho_de("", "a.txt", "", existe), None);
         assert_eq!(caminho_de("C:\\", "nada", "", existe), None);
+    }
+    #[test]
+    fn caminho_independe_do_idioma() {
+        let pasta = r"E:\Загрузка тест";
+        for tipo in ["Текстовый документ (.txt)", "Text Document (.txt)", "文書 (.txt)", "مستند (.txt)"] {
+            let path = r"E:\Загрузка тест\План 2.txt";
+            assert_eq!(caminho_de(pasta, "План 2", tipo, |p| p == path), Some(path.into()));
+            assert_eq!(caminho_de(pasta, "План 2.txt", tipo, |p| p == path), Some(path.into()));
+        }
+        assert_eq!(caminho_de(pasta, "Фото", "Папка с файлами", |_| true), Some(r"E:\Загрузка тест\Фото".into()));
+        assert_eq!(caminho_de(r"\\servidor\pasta", "a.txt", "", |_| true), Some(r"\\servidor\pasta\a.txt".into()));
+    }
+    #[test]
+    fn atalho_nao_abre_alvo_nem_homonimo() {
+        let existe = |p: &str| p == r"C:\test\editor" || p == r"C:\test\editor.lnk";
+        assert_eq!(caminho_de(r"C:\test", "editor", "Ярлык (.lnk)", existe), Some(r"C:\test\editor.lnk".into()));
+        assert_eq!(caminho_de("Windows", "editor", "", existe), None);
+        assert_eq!(caminho_de(r"C:\test", "editor", "Ярлык (.lnk)", |p| p == r"C:\test\editor"), None);
+    }
+    #[test]
+    fn extensao_repetida() {
+        let path = r"C:\tmp\a.txt.txt";
+        assert_eq!(caminho_de(r"C:\tmp", "a.txt", "Text (.txt)", |p| p == path), Some(path.into()));
+    }
+    #[test]
+    fn rejeita_caminhos_incompletos() {
+        for pasta in ["", "C:", r"..\pasta", r"\\.\com1", r"\\?\C:\temp"] {
+            assert_eq!(caminho_de(pasta, "file", "", |_| true), None);
+        }
+        for nome in ["", ".", "..", r"..\private", "a/b", "f:stream", "a|b", "a\"b"] {
+            assert_eq!(caminho_de(r"C:\test", nome, "", |_| true), None);
+        }
+        assert_eq!(caminho_de(r"C:\test", "a", r"(.txt\foo)", |p| p.ends_with("foo")), None);
     }
     #[test]
     fn varios_itens() {

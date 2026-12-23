@@ -1808,7 +1808,7 @@
 { L"Atalhos de Espaço do Mac", L"Mac 風のスペースショートカット" },
 { L"Alt esquerdo + Espaço abre o Spotlight. Ctrl esquerdo + Espaço alterna o idioma de entrada.", L"左 Alt + スペースで Spotlight を開きます。左 Ctrl + スペースで入力言語を切り替えます。" },
 { L"Evitar conflitos com outros mapeadores", L"ほかのキー割り当てツールとの競合を避ける" },
-{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo. Para reativá-lo, desligue esta opção e reative o módulo no PowerToys. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"WacOS のキー割り当てが有効なあいだ PowerToys の Keyboard Manager を停止します。再開するには、このオプションをオフにして PowerToys でモジュールを再度有効にしてください。WacOS のキー割り当てを使う前に AutoHotkey のスクリプトを終了してください。" },
+{ L"Encerra o Keyboard Manager do PowerToys enquanto o mapeamento do WacOS está ativo e o reinicia automaticamente ao desligar esta opção ou fechar o WacOS. Saia dos scripts do AutoHotkey antes de usar o mapeamento do WacOS.", L"WacOS のキー割り当てが有効なあいだ PowerToys の Keyboard Manager を停止し、このオプションをオフにするか WacOS を終了すると自動で再開します。WacOS のキー割り当てを使う前に AutoHotkey のスクリプトを終了してください。" },
 { L"Mapeamento do Teclado", L"キーボードの割り当て" },
 { L"Usar Ícone Estilizado", L"スタイル化されたアイコンを使用" },
 { L"Restaurar Ícone Padrão", L"デフォルトのアイコンに戻す" },

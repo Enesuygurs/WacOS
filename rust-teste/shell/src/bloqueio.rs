@@ -588,9 +588,9 @@ fn battery_line() -> String {
     let txt = if secs != u32::MAX {
         let m = secs / 60;
         if m >= 60 {
-            format!("{}h {}m", m / 60, m % 60)
+            comum::tempodetela::horas_min(m / 60, m % 60)
         } else {
-            format!("{m}m")
+            comum::tempodetela::minutos(m)
         }
     } else {
         format!("{}%", ps.BatteryLifePercent)

@@ -148,7 +148,7 @@ fn persist() -> bool {
 fn configure() -> Option<DesktopClient> {
     let Some(path) = pick_file(
         false,
-        &[("OAuth Desktop client (*.json)", "*.json")],
+        &[(&tr_pick("Cliente OAuth para computador (*.json)", "OAuth Desktop client (*.json)"), "*.json")],
         None,
         None,
     ) else {

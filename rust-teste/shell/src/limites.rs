@@ -19,7 +19,11 @@ use comum::*;
 use crate::palco;
 use crate::{anim, apps, log, principal, shell};
 
-static SLIDING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// Odd generations are active. Workers from a previous start cannot resume.
+static EPOCH: AtomicUsize = AtomicUsize::new(0);
+static SLIDING: Mutex<Vec<(isize, usize)>> = Mutex::new(Vec::new());
 /// maximizadas de moldura própria recortadas na área de trabalho (janela, recorte relativo à janela)
 static RECORTADAS: Mutex<Vec<(isize, RECT)>> = Mutex::new(Vec::new());
 /// tira o recorte posto por nós (a janela saiu de maximizada ou voltou a caber)
@@ -34,7 +38,7 @@ unsafe fn tira_recorte(h: HWND) {
 struct S {
     hook_move: HWINEVENTHOOK,
     hook_show: HWINEVENTHOOK,
-    rechecks: Vec<(isize, u32)>,
+    rechecks: Vec<(isize, u32, u32)>,
     timer: usize,
     feitas: Vec<isize>,
     antes: HashMap<isize, (RECT, i32, u32)>,
@@ -114,18 +118,26 @@ fn candidate(h: HWND) -> bool {
         !shell::nossa(h) && !palco::estacionada(h) && GetPropW(h, w!("MacJanelaAmpliada")).is_invalid()
     }
 }
-/// volta deslizando (ease-out, ~0,18 s), a cada quadro da tela (DwmFlush)
-fn slide_thread(h: isize, from: RECT, to: RECT) {
+fn can_move(h: HWND, tid: u32, epoch: usize) -> bool {
+    unsafe {
+        epoch & 1 != 0 && EPOCH.load(Ordering::Acquire) == epoch && tid != 0
+            && GetWindowThreadProcessId(h, None) == tid && IsWindowVisible(h).as_bool()
+            && !IsZoomed(h).as_bool() && !IsIconic(h).as_bool() && !in_move_size(h)
+    }
+}
+fn slide_thread(h: isize, from: RECT, to: RECT, tid: u32, epoch: usize) {
     let hw = HWND(h as *mut _);
     let t0 = anim::now();
     loop {
         unsafe {
-            let _ = DwmFlush();
+            if DwmFlush().is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
             let u = ((anim::now() - t0) / 180.0).min(1.0);
             let e = 1.0 - (1.0 - u).powi(3); // desacelera no fim
-            let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * e).round() as i32;
+            let lerp = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * e).round() as i32;
             // virou tela cheia sem borda no meio do caminho (o jogo tirou a barra e foi para o monitor inteiro): para
-            if !IsWindow(hw).as_bool() || IsZoomed(hw).as_bool() || IsIconic(hw).as_bool() || sem_borda_cobrindo(hw) || in_move_size(hw) {
+            if !can_move(hw, tid, epoch) || sem_borda_cobrindo(hw) {
                 break;
             }
             let (l, t, r, b) = (lerp(from.left, to.left), lerp(from.top, to.top), lerp(from.right, to.right), lerp(from.bottom, to.bottom));
@@ -135,7 +147,6 @@ fn slide_thread(h: isize, from: RECT, to: RECT) {
             }
         }
     }
-    SLIDING.lock().unwrap().retain(|x| *x != h);
 }
 /// o usuário está arrastando/redimensionando esta janela agora; não reposicione até o gesto terminar
 fn in_move_size(h: HWND) -> bool {
@@ -146,12 +157,13 @@ fn in_move_size(h: HWND) -> bool {
 }
 /// na_hora = janela que acabou de aparecer: vai direto para o lugar (issue #29)
 fn clamp(h: HWND, na_hora: bool) {
-    if !candidate(h) || crate::revelar::parked(h) || in_move_size(h) {
+    let epoch = EPOCH.load(Ordering::Acquire);
+    if epoch & 1 == 0 || !candidate(h) || crate::revelar::parked(h) || in_move_size(h) {
         return;
     }
     unsafe {
         let mut wr = RECT::default();
-        let _ = GetWindowRect(h, &mut wr);
+        if GetWindowRect(h, &mut wr).is_err() { return; }
         let mut vis = RECT::default();
         if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vis as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
             vis = wr;
@@ -203,25 +215,43 @@ fn clamp(h: HWND, na_hora: bool) {
         if dy == 0 && dx == 0 {
             return;
         }
-        {
+        let key = (h.0 as isize, epoch);
+        let immediate = {
             let mut sl = SLIDING.lock().unwrap();
-            if sl.contains(&(h.0 as isize)) {
-                return; // já deslizando
+            if sl.contains(&key) { return; }
+            if na_hora || sl.len() >= 8 {
+                true
+            } else {
+                sl.push(key);
+                false
             }
-            sl.push(h.0 as isize);
-        }
+        };
         let to = RECT { left: wr.left + dx, top: wr.top + dy, right: wr.right + dx, bottom: wr.bottom + dy };
         let msg_move = RegisterWindowMessageW(w!("MacJanelaMover"));
-        let mut ok = 0usize;
-        // a DLL das janelas só sabe deslizar na vertical: na horizontal a janela anda pela thread
-        if na_hora {
+        if immediate {
             let _ = SetWindowPos(h, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-            SLIDING.lock().unwrap().retain(|x| *x != h.0 as isize);
-        } else if dx == 0 && mac && SendMessageTimeoutW(h, msg_move, WPARAM(dy as isize as usize), LPARAM((to.bottom - to.top) as isize), SMTO_ABORTIFHUNG, 300, Some(&mut ok)).0 != 0 && ok != 0 {
-            SLIDING.lock().unwrap().retain(|x| *x != h.0 as isize);
+            SLIDING.lock().unwrap().retain(|x| *x != key);
         } else {
             let hv = h.0 as isize;
-            std::thread::spawn(move || slide_thread(hv, wr, to));
+            let native = dx == 0 && mac;
+            let tid = GetWindowThreadProcessId(h, None);
+            // A slow owner must not block the WinEvent thread or other displays.
+            if std::thread::Builder::new().spawn(move || {
+                let target = HWND(hv as *mut _);
+                let mut ok = 0usize;
+                let current = || {
+                    let mut rect = RECT::default();
+                    can_move(target, tid, epoch) && GetWindowRect(target, &mut rect).is_ok() && rect == wr
+                };
+                let accepted = current() && native && SendMessageTimeoutW(target, msg_move, WPARAM(dy as isize as usize),
+                    LPARAM((to.bottom - to.top) as isize), SMTO_ABORTIFHUNG, 300, Some(&mut ok)).0 != 0 && ok != 0;
+                if !accepted && current() {
+                    slide_thread(hv, wr, to, tid, epoch);
+                }
+                SLIDING.lock().unwrap().retain(|x| *x != key);
+            }).is_err() {
+                SLIDING.lock().unwrap().retain(|x| *x != key);
+            }
         }
         log!("limites: {} voltando para dentro do monitor{} (dx {dx}, dy {dy})", shell::class_name(h), if na_hora { " na hora" } else { "" });
     }
@@ -324,42 +354,74 @@ unsafe extern "system" fn enum_clamp(h: HWND, _: LPARAM) -> BOOL {
     TRUE
 }
 /// confere de novo um pouco depois: apps como o Ableton aparecem pequenos e só depois crescem
-unsafe extern "system" fn recheck_tick(_: HWND, _: u32, _: usize, _: u32) {
-    let st = s();
-    let now = GetTickCount();
+fn take_due(queue: &mut Vec<(isize, u32, u32)>, now: u32) -> Vec<(isize, u32)> {
     let mut due = Vec::new();
-    st.rechecks.retain(|(h, at)| {
-        if now.wrapping_sub(*at) as i32 >= 0 {
-            due.push(*h);
+    queue.retain(|&(h, tid, at)| {
+        if now.wrapping_sub(at) as i32 >= 0 {
+            due.push((h, tid));
             false
         } else {
             true
         }
     });
+    due.sort_unstable();
+    due.dedup();
+    if due.first() == Some(&(0, 0)) { due.truncate(1); }
+    due
+}
+
+#[test]
+fn delayed_checks_merge_across_tick_wrap_and_preserve_future_checks() {
+    let mut q = vec![(1, 2, u32::MAX), (1, 2, 1), (1, 3, 1), (2, 4, 5)];
+    assert_eq!(take_due(&mut q, 1), [(1, 2), (1, 3)]);
+    assert_eq!(q, [(2, 4, 5)]);
+    q.push((0, 0, 4));
+    assert_eq!(take_due(&mut q, 5), [(0, 0)]);
+    assert!(q.is_empty());
+}
+
+unsafe extern "system" fn recheck_tick(_: HWND, _: u32, id: usize, _: u32) {
+    let st = s();
+    if id == 0 || id != st.timer || EPOCH.load(Ordering::Acquire) & 1 == 0 { return; }
+    let due = take_due(&mut st.rechecks, GetTickCount());
     if st.rechecks.is_empty() && st.timer != 0 {
         let _ = KillTimer(None, st.timer);
         st.timer = 0;
     }
-    for h in due {
+    for (h, tid) in due {
         if h != 0 {
-            clamp(HWND(h as *mut _), false);
+            let hwnd = HWND(h as *mut _);
+            if GetWindowThreadProcessId(hwnd, None) == tid { clamp(hwnd, false); }
         } else {
             clamp_agora();
         }
     }
 }
 fn later(h: isize, delays: &[u32]) {
+    if EPOCH.load(Ordering::Acquire) & 1 == 0 { return; }
+    let tid = if h == 0 { 0 } else { unsafe { GetWindowThreadProcessId(HWND(h as *mut _), None) } };
+    if h != 0 && tid == 0 { return; }
     let st = s();
     let now = unsafe { GetTickCount() };
     for d in delays {
-        st.rechecks.push((h, now.wrapping_add(*d)));
+        let at = now.wrapping_add(*d);
+        if st.rechecks.iter().any(|&(hw, owner, t)| hw == h && owner == tid && (at.wrapping_sub(t) as i32).unsigned_abs() < 150) {
+            continue;
+        }
+        if st.rechecks.len() >= 512 {
+            // A single full enumeration replaces a burst of window events.
+            st.rechecks.clear();
+            st.rechecks.push((0, 0, now));
+        }
+        st.rechecks.push((h, tid, at));
     }
     if st.timer == 0 {
         st.timer = unsafe { SetTimer(None, 0, 150, Some(recheck_tick)) };
+        if st.timer == 0 { st.rechecks.clear(); }
     }
 }
 unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
-    if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || !candidate(h) {
+    if EPOCH.load(Ordering::Acquire) & 1 == 0 || obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || !candidate(h) {
         return;
     }
     if !GetPropW(h, w!("ShellLimiteVisto")).is_invalid() {
@@ -410,7 +472,7 @@ pub fn reconferir_todas() {
     }
     clamp_agora();
     let st = s();
-    if st.rechecks.iter().filter(|(h, _)| *h == 0).count() >= 6 {
+    if st.rechecks.iter().filter(|(h, ..)| *h == 0).count() >= 6 {
         return; // já há conferências marcadas
     }
     later(0, &[80, 300, 1200]);
@@ -419,6 +481,7 @@ pub fn start() {
     if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
         return;
     }
+    EPOCH.fetch_or(1, Ordering::Release);
     let st = s();
     unsafe {
         let f = WINEVENT_OUTOFCONTEXT | shell::sem_proprio();
@@ -434,6 +497,7 @@ pub fn start() {
     later(0, &[2500, 8000, 20000]); // ao ligar o PC os apps ainda estão abrindo e se ajeitando
 }
 pub fn stop() {
+    if EPOCH.load(Ordering::Acquire) & 1 != 0 { EPOCH.fetch_add(1, Ordering::AcqRel); }
     let st = s();
     unsafe {
         if !st.hook_move.is_invalid() {
@@ -450,6 +514,10 @@ pub fn stop() {
         }
     }
     st.rechecks.clear();
+    st.antes.clear();
+    st.saiu_max.clear();
+    st.era_max.clear();
+    st.feitas.clear();
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MaxAction {
@@ -486,6 +554,7 @@ fn decide_maximized_action(sem_titulo: bool, topo_cliente: i32, fb: RECT, wa: RE
 /// maximizada por cima da barra de menus e do Dock (issue #24): volta para a área de trabalho, com as bordas invisíveis
 /// para fora; até 3 vezes a cada maximizar, e quem volta exatamente para onde estava insiste no lugar dele
 pub fn maximizada(h: HWND) {
+    if EPOCH.load(Ordering::Acquire) & 1 == 0 { return; }
     let st = s();
     let k = h.0 as isize;
     unsafe {

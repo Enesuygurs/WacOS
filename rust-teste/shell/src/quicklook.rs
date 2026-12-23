@@ -145,6 +145,10 @@ struct S {
     ql_anim_t0: f64,
     ql_anim_out: bool,
     away: i32,
+    /// a folha de Compartilhar aberta por aqui e quando foi pedida (ver folha_passo)
+    folha: Folha,
+    folha_em: u32,
+    folha_pid: u32,
     // Word, PowerPoint, Excel: o preview handler do Windows numa janela comum por cima do vidro (ph_wnd)
     ph: Option<IPreviewHandler>,
     ph_wnd: HWND,
@@ -417,6 +421,23 @@ fn want_top() -> bool {
 fn is_topmost(h: HWND) -> bool {
     unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Folha {
+    #[default]
+    Nao,
+    Pedida,
+    Aberta,
+}
+/// a folha de Compartilhar é de outro processo: com ela na frente, o Quick Look (o dono dela) não pode fechar. Acaba
+/// quando a janela da frente deixa de ser a dela, ou se ela não apareceu em 10 s
+fn folha_passo(f: Folha, nossa_na_frente: bool, a_folha: bool, ha_ms: u32) -> Folha {
+    match f {
+        Folha::Pedida if !nossa_na_frente => Folha::Aberta,
+        Folha::Pedida if ha_ms > 10_000 => Folha::Nao,
+        Folha::Aberta if !a_folha => Folha::Nao,
+        f => f,
+    }
+}
 fn keep_top() {
     let st = s();
     if !visible(st.wnd) {
@@ -425,7 +446,16 @@ fn keep_top() {
     let want = want_top();
     // como no Mac: saiu do Finder (outro app na frente), o Quick Look fecha. Duas leituras seguidas (0,6 s)
     unsafe {
-        if !want && !GetForegroundWindow().0.is_null() {
+        if st.folha != Folha::Nao {
+            let (f, mut pid) = (GetForegroundWindow(), 0u32);
+            GetWindowThreadProcessId(f, Some(&mut pid));
+            let antes = st.folha;
+            st.folha = folha_passo(antes, want || f.0.is_null(), f.0.is_null() || pid == st.folha_pid, GetTickCount().wrapping_sub(st.folha_em));
+            if antes == Folha::Pedida && st.folha == Folha::Aberta {
+                st.folha_pid = pid;
+            }
+        }
+        if !want && st.folha == Folha::Nao && !GetForegroundWindow().0.is_null() {
             st.away += 1;
             if st.away >= 2 {
                 st.away = 0;
@@ -1543,10 +1573,15 @@ fn load_preview(path: &str, px: i32, icon: bool, dir: bool, photo: bool, screen:
             log!("quick look: SVG não abriu ({path})");
         }
     }
-    if dir && !crate::mesa::icone_proprio(path) {
+    let pasta = if dir { crate::dock::folder_icon(path) } else { "" };
+    if dir && (!crate::mesa::icone_proprio(path) || pasta != "folder default" && crate::mesa::icone_do_windows(path)) {
         // a pasta do Mac (pacote de ícones) em todos os temas, como na mesa; antes só no Golden Gate, e nos outros vinha a
-        // pasta amarela do Windows
-        let png = ui::pack_icon("folder default");
+        // pasta amarela do Windows. Mesa, Documentos etc. têm desktop.ini com o ícone do Windows: o desenho do pacote, como
+        // no Dock (issue #174)
+        let mut png = ui::pack_icon(pasta);
+        if png.is_empty() {
+            png = ui::pack_icon("folder default");
+        }
         if !png.is_empty() {
             got = ui::load_png(&png);
         }
@@ -2178,9 +2213,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 open_path(&p);
             } else if st.hover_share {
                 // a janela de Compartilhar do Windows
-                let f = wz(&st.path);
-                let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_INVOKEIDLIST, lpVerb: w!("windows.modernshare"), lpFile: pc(&f), nShow: SW_SHOWNORMAL.0, ..Default::default() };
-                let _ = ShellExecuteExW(&mut se);
+                match comum::compartilhar::mostrar(st.wnd, &[st.path.clone()]) {
+                    Ok(()) => (st.folha, st.folha_em) = (Folha::Pedida, GetTickCount()),
+                    Err(e) => log!("visualização rápida: compartilhar falhou: {e}"),
+                }
             }
             LRESULT(0)
         }
@@ -2293,6 +2329,7 @@ pub fn path() -> String {
 }
 fn close_now() {
     let st = s();
+    st.folha = Folha::Nao;
     if st.wnd.0.is_null() {
         return;
     }
@@ -2414,4 +2451,18 @@ pub fn foto(tela_w: f32, tela_h: f32, path: &str) {
     let wr = RECT { left: cx - w_ / 2, top: cy - h / 2, right: cx - w_ / 2 + w_, bottom: cy - h / 2 + h };
     st.s.foto_pos = (wr.left as f32, wr.top as f32);
     paint_at(wr);
+}
+#[cfg(test)]
+mod testes_folha {
+    use super::*;
+    #[test]
+    fn folha_de_compartilhar_segura_o_quick_look_aberto() {
+        assert_eq!(folha_passo(Folha::Nao, false, false, 0), Folha::Nao);
+        assert_eq!(folha_passo(Folha::Pedida, true, false, 300), Folha::Pedida); // ainda abrindo
+        assert_eq!(folha_passo(Folha::Pedida, false, false, 600), Folha::Aberta);
+        assert_eq!(folha_passo(Folha::Aberta, false, true, 60_000), Folha::Aberta);
+        assert_eq!(folha_passo(Folha::Aberta, false, false, 900), Folha::Nao); // foi para outro app
+        assert_eq!(folha_passo(Folha::Aberta, true, false, 60_000), Folha::Nao); // o foco voltou
+        assert_eq!(folha_passo(Folha::Pedida, true, false, 10_001), Folha::Nao); // nunca apareceu
+    }
 }

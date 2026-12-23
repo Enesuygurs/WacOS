@@ -284,6 +284,29 @@ fn wake_nap(pid: u32, n: &mut Nap, why: &str) {
     }
     restore_nap(pid, n, why);
 }
+/// Acorda da soneca o app da janela `h` agora, antes de ela vir para a frente. O Finder e o Ajustes ficam abertos sem
+/// janela (residentes) e entram na soneca; a janela nova nascia e animava ainda no modo de eficiência (núcleos lentos,
+/// timers estrangulados) e o app só acordava quando a janela chegava na frente, depois da animação: a janela ficava
+/// lenta e sem arrastar por um tempo, e o Dock pulava o ícone até ela contar como aberta
+pub fn acordar_janela(h: HWND, why: &str) {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    if pid != 0 {
+        wake(pid, why);
+    }
+}
+/// o mesmo pelo .exe (o clique no Dock num app aberto ou residente, antes de qualquer janela)
+pub fn acordar_exe(exe: &str, why: &str) {
+    let e = exe.trim_matches('"').to_lowercase();
+    let nome = e.rsplit(['\\', '/']).next().unwrap_or(&e).to_string();
+    if nome.is_empty() {
+        return;
+    }
+    let pids: Vec<u32> = s().procs.iter().filter(|(_, n)| n.napped && n.exe.to_lowercase().rsplit(['\\', '/']).next() == Some(nome.as_str())).map(|(p, _)| *p).collect();
+    if let Some(p) = pids.first() {
+        wake(*p, why); // acorda o grupo do .exe inteiro
+    }
+}
 fn wake(pid: u32, why: &str) {
     let st = s();
     let exe = st.procs.get(&pid).map(|n| n.exe.clone()).unwrap_or_default();

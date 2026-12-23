@@ -525,7 +525,7 @@ fn fmt2(f: &str, a: &str, b: &str) -> String {
 fn make_row(t: &Tile) -> Row {
     let mut r = Row { win: t.win, id: t.id.clone(), kind: kind_of(&t.start), pct: -1.0, ..Default::default() };
     let n = count_of(&t.start);
-    let what = if n == "1" && !t.item.is_empty() { format!("“{}”", t.item) } else { fmt1("%ls itens", &n) };
+    let what = if n == "1" && !t.item.is_empty() { format!("{}{}{}", tr("“"), t.item, tr("”")) } else { fmt1("%ls itens", &n) };
     r.line1 = match r.kind {
         Kind::Copy if t.to.is_empty() => fmt1("Copiando %ls", &what),
         Kind::Copy => fmt2("Copiando %ls para “%ls”", &what, &t.to),
