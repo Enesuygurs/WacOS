@@ -1095,8 +1095,8 @@ pub fn key(vk: u32) {
             }
             st.sel = st.sel.min(st.list.len() - 1);
             fechar_janelas();
-            st.visible = false; // o painel encolhe: mostra de novo, recentrado
-            show();
+            // o painel encolhe e fica no meio. O show() aqui punha o vidro por cima dos ícones, com a janela já na tela
+            reposition();
         }
         x if x == 'H' as u32 => {
             if let Some(a) = selected_id().and_then(|i| apps::find_by_id(&i)) {
