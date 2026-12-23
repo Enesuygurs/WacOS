@@ -1818,3 +1818,5 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Menü çubuğundaki orijinal uygulama simgelerine tek renkli gri tonlama filtresi uygular. Minimal stil yalnızca desteklenen uygulamalar için yerleşik macOS tarzı simgeler kullanır." },
 { L"Armazenamento na Nuvem", L"Bulut Depolama" },
 { L"Locais Remotos", L"Uzak Konumlar" },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"Bu pencerede çalışan işlemleri sonlandırmak istiyor musunuz?" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"Bu pencereyi kapatmak, çalışan şu işlemleri sonlandıracak:" },

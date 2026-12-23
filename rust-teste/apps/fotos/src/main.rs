@@ -1146,8 +1146,9 @@ fn trash() {
         return;
     }
     let dbl: Vec<u16> = p.encode_utf16().chain([0, 0]).collect();
-    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION).0 as u16, ..Default::default() };
-    if unsafe { SHFileOperationW(&mut op) } == 0 {
+    // o que não cabe na Lixeira seria apagado de vez: aí o Windows pergunta, como o Finder
+    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING).0 as u16, ..Default::default() };
+    if unsafe { SHFileOperationW(&mut op) } == 0 && !op.fAnyOperationsAborted.as_bool() {
         a().all.retain(|i| i.path != p);
     }
     filter();

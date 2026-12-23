@@ -1818,3 +1818,5 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Nakłada monochromatyczny filtr na oryginalne ikony aplikacji na pasku menu. Styl Minimalny używa wbudowanych ikon w stylu macOS tylko dla obsługiwanych aplikacji." },
 { L"Armazenamento na Nuvem", L"Przechowywanie w chmurze" },
 { L"Locais Remotos", L"Lokalizacje zdalne" },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"Czy chcesz zakończyć procesy działające w tym oknie?" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"Zamknięcie tego okna zakończy działające procesy:" },

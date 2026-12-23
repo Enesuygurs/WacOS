@@ -2057,3 +2057,5 @@
 { L"Todos os monitores", L"所有显示器" },
 { L"Armazenamento na Nuvem", L"云存储" },
 { L"Locais Remotos", L"远程位置" },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"要终止此窗口中正在运行的进程吗？" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"关闭此窗口将终止正在运行的进程：" },

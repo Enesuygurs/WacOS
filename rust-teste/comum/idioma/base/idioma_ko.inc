@@ -1818,3 +1818,5 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"메뉴 막대의 원본 앱 아이콘에 단색 회색조 필터를 적용합니다. 미니멀 스타일은 지원되는 앱에만 내장된 macOS 스타일 아이콘을 사용합니다." },
 { L"Armazenamento na Nuvem", L"클라우드 저장 공간" },
 { L"Locais Remotos", L"원격 위치" },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"이 윈도우에서 실행 중인 프로세스를 종료하겠습니까?" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"이 윈도우를 닫으면 실행 중인 프로세스가 종료됩니다:" },

@@ -1078,6 +1078,9 @@ fn pega_status() {
     if let Some(st) = ST_LIDO.lock().unwrap().clone() {
         s().st = st;
     }
+    if let Some(on) = central::foco_pedido() {
+        s().st.foco = on; // a leitura pode ser de antes do clique
+    }
     // fonte de entrada (teclado) do app da frente
     unsafe {
         let fg = GetForegroundWindow();
@@ -4166,6 +4169,16 @@ pub fn sound_changed(device: bool) {
         AUDIO_STALE.store(true, Ordering::Relaxed);
     }
     refresh_status();
+    if s().open < 0 {
+        render_all();
+    }
+}
+/// o Foco foi ligado ou desligado (Central de Controle, Ilha ou o próprio item): o ícone muda na hora
+pub fn foco_mudou() {
+    if s().bar.0.is_null() {
+        return;
+    }
+    pega_status();
     if s().open < 0 {
         render_all();
     }

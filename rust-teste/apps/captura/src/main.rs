@@ -2364,10 +2364,10 @@ fn thumb_menu(h: HWND) {
             }
         }
         5 => {
-            // para a Lixeira (dá para desfazer)
+            // para a Lixeira (dá para desfazer); o que não cabe nela seria apagado de vez e aí o Windows pergunta
             let mut from = w(&path);
             from.extend([0, 0]);
-            let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16, ..Default::default() };
+            let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16, ..Default::default() };
             unsafe {
                 let _ = SHFileOperationW(&mut op);
             }

@@ -269,6 +269,9 @@ struct Coleta {
     c_adapter: isize,
     gpu_name: String,
     gpu_total_mem: u64,
+    /// a placa mostrada, como os contadores a escrevem ("luid_0x..._0x...")
+    gpu_luid: String,
+    swap: u64,
     gpu_used_mem: u64,
     gpu_total: f64,
     engines: BTreeMap<String, f64>,
@@ -504,6 +507,10 @@ fn engine_name(t: &str) -> String {
 fn pid_of(inst: &str) -> u32 {
     inst.find("pid_").map(|i| inst[i + 4..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)).unwrap_or(0)
 }
+/// a placa de um contador
+fn luid_of(inst: &str) -> String {
+    inst.to_ascii_lowercase().find("luid_").and_then(|i| inst.get(i..i + 26)).map(str::to_ascii_lowercase).unwrap_or_default()
+}
 fn engtype_of(inst: &str) -> String {
     inst.find("engtype_").map(|i| inst[i + 8..].to_string()).unwrap_or_default()
 }
@@ -524,6 +531,7 @@ fn gpu_init(co: &mut Coleta) {
                 if let Ok(d) = ad.GetDesc1() {
                     if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 && d.DedicatedVideoMemory as u64 > co.gpu_total_mem {
                         co.gpu_total_mem = d.DedicatedVideoMemory as u64;
+                        co.gpu_luid = format!("luid_0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart, d.AdapterLuid.LowPart);
                         co.gpu_name = from_w(&d.Description);
                     }
                 }
@@ -573,18 +581,22 @@ fn gpu_sample(co: &mut Coleta) {
     if co.q == 0 || unsafe { PdhCollectQueryData(co.q) } != 0 {
         return;
     }
-    let mut per: HashMap<u32, BTreeMap<String, f64>> = HashMap::new();
+    // com duas placas, somar as duas dava um uso que nenhuma delas tinha
+    let mut per: HashMap<u32, BTreeMap<(String, String), f64>> = HashMap::new();
+    let da_placa = |co: &Coleta, inst: &str| co.gpu_luid.is_empty() || luid_of(inst) == co.gpu_luid;
     for (name, v, ok) in pdh_array(co.c_util, false) {
         let eng = engine_name(&engtype_of(&name));
         if !ok || eng.is_empty() {
             continue;
         }
-        *per.entry(pid_of(&name)).or_default().entry(eng.clone()).or_default() += v;
-        *co.engines.entry(eng).or_default() += v;
+        *per.entry(pid_of(&name)).or_default().entry((luid_of(&name), eng.clone())).or_default() += v;
+        if da_placa(co, &name) {
+            *co.engines.entry(eng).or_default() += v;
+        }
     }
     for (pid, engs) in per {
         if let Some(p) = co.procs.get_mut(&pid) {
-            for (e, v) in engs {
+            for ((_, e), v) in engs {
                 if v > p.gpu_pct {
                     p.gpu_pct = v.min(100.0);
                     p.engine = e;
@@ -606,8 +618,49 @@ fn gpu_sample(co: &mut Coleta) {
             p.gpu_mem += v as u64;
         }
     }
-    for (_, v, _) in pdh_array(co.c_adapter, true) {
-        co.gpu_used_mem = co.gpu_used_mem.max(v as u64);
+    for (name, v, _) in pdh_array(co.c_adapter, true) {
+        if da_placa(co, &name) {
+            co.gpu_used_mem = co.gpu_used_mem.max(v as u64);
+        }
+    }
+}
+/// o que está mesmo nos arquivos de paginação. O "confirmado" menos a RAM em uso contava também memória só reservada
+unsafe fn swap_usado(q: NtQsi, pagina: u64) -> u64 {
+    // SystemPageFileInformation (18): próximo, total, em uso e pico, em páginas, e o nome (alinhado em 8 bytes)
+    let mut b = vec![0u64; 512];
+    let mut n = 0u32;
+    if q(18, b.as_mut_ptr() as *mut c_void, 4096, &mut n) < 0 {
+        return 0;
+    }
+    soma_paginas(&b, n as usize) * pagina
+}
+fn soma_paginas(b: &[u64], n: usize) -> u64 {
+    let d = |i: usize| if i % 8 == 0 { b[i / 8] as u32 } else { (b[i / 8] >> 32) as u32 };
+    let (mut i, mut soma) = (0usize, 0u64);
+    while i + 16 <= n.min(b.len() * 8) {
+        soma += d(i + 8) as u64;
+        match d(i) {
+            0 => break,
+            prox => i += prox as usize & !7,
+        }
+    }
+    soma
+}
+#[cfg(test)]
+mod testes_valores {
+    use super::*;
+    #[test]
+    fn soma_o_uso_de_todos_os_arquivos_de_paginacao() {
+        // dois registros de 32 bytes: em uso 300 e 40 páginas
+        let par = |a: u64, c: u64| a | c << 32;
+        let b = [par(32, 1000), par(300, 500), 0, 0, par(0, 200), par(40, 60), 0, 0];
+        assert_eq!(soma_paginas(&b, 64), 340);
+        assert_eq!(soma_paginas(&b, 0), 0);
+    }
+    #[test]
+    fn a_placa_sai_do_nome_do_contador() {
+        assert_eq!(luid_of("pid_12_luid_0x00000000_0x0000D3F1_phys_0_eng_0_engtype_3D"), "luid_0x00000000_0x0000d3f1");
+        assert_eq!(luid_of("_Total"), "");
     }
 }
 fn sample(co: &mut Coleta) {
@@ -726,6 +779,7 @@ fn sample(co: &mut Coleta) {
         let _ = GlobalMemoryStatusEx(&mut co.ms);
         co.pi.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
         let _ = GetPerformanceInfo(&mut co.pi, co.pi.cb);
+        co.swap = swap_usado(q, co.pi.PageSize as u64);
         // disco (soma dos processos)
         let secs = elapsed / 1e7;
         let rate = |a: u64, b: u64| if secs > 0.0 && a >= b { (a - b) as f64 / secs } else { 0.0 };
@@ -869,6 +923,22 @@ fn bytes(b: f64) -> String {
         format!("{:.2} GB", b / 1e9)
     } else {
         format!("{:.2} TB", b / 1e12)
+    })
+}
+/// a memória em unidades de 1024, como no Mac: 16 GB são "16,00 GB"
+fn mem_bytes(b: f64) -> String {
+    const G: f64 = 1073741824.0;
+    if b < 1024.0 {
+        return bytes(b);
+    }
+    comma(if b < 1048576.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else if b < G {
+        format!("{:.1} MB", b / 1048576.0)
+    } else if b < G * 1024.0 {
+        format!("{:.2} GB", b / G)
+    } else {
+        format!("{:.2} TB", b / G / 1024.0)
     })
 }
 fn pct(v: f64) -> String {
@@ -1090,7 +1160,7 @@ fn cell(p: &Proc, k: K) -> String {
         K::CpuTime => cpu_time(p.cpu),
         K::Threads => thousands(p.threads as u64),
         K::Handles => thousands(p.handles as u64),
-        K::Mem => bytes(p.mem as f64),
+        K::Mem => mem_bytes(p.mem as f64),
         K::Energy => pct(p.energy),
         K::Written => bytes(p.wr as f64),
         K::Read => bytes(p.rd as f64),
@@ -1102,8 +1172,8 @@ fn cell(p: &Proc, k: K) -> String {
         K::Kind => p.kind.clone(),
         K::Gpu => pct(p.gpu_pct),
         K::GpuTime => cpu_time(p.gpu_time),
-        K::Commit => bytes(p.commit as f64),
-        K::GpuMem => bytes(p.gpu_mem as f64),
+        K::Commit => mem_bytes(p.commit as f64),
+        K::GpuMem => mem_bytes(p.gpu_mem as f64),
         K::RdOps => thousands(p.rd_ops),
         K::WrOps => thousands(p.wr_ops),
         K::Engine => {
@@ -1720,10 +1790,9 @@ unsafe fn draw_panel(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &Pa
             };
             let page = co.pi.PageSize as f64;
             let used = co.ms.ullTotalPhys - co.ms.ullAvailPhys;
-            let swap = (co.pi.CommitTotal as f64 * page - used as f64).max(0.0);
             let g = panel(
-                &[s("Memória Física:", bytes(co.ms.ullTotalPhys as f64), t), s("Memória Usada:", bytes(used as f64), t), s("Arquivos em Cache:", bytes(co.pi.SystemCache as f64 * page), t), s("Swap Usado:", bytes(swap), t)],
-                &[s("Memória de Apps:", bytes(co.app_mem as f64), t), s("Memória do Kernel:", bytes(co.pi.KernelTotal as f64 * page), t), s("Comprimida:", bytes(co.compressed as f64), t)],
+                &[s("Memória Física:", mem_bytes(co.ms.ullTotalPhys as f64), t), s("Memória Usada:", mem_bytes(used as f64), t), s("Arquivos em Cache:", mem_bytes(co.pi.SystemCache as f64 * page), t), s("Swap Usado:", mem_bytes(co.swap as f64), t)],
+                &[s("Memória de Apps:", mem_bytes(co.app_mem as f64), t), s("Memória do Kernel:", mem_bytes(co.pi.KernelTotal as f64 * page), t), s("Comprimida:", mem_bytes(co.compressed as f64), t)],
                 "PRESSÃO DE MEMÓRIA",
             );
             graph(rt, br, g, &co.h_mem, pcor, None, pcor, false, false);
@@ -1775,7 +1844,7 @@ unsafe fn draw_panel(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &Pa
                 rows.push((tr("Motores:"), "—".into(), t));
             }
             let g = panel(
-                &[s("Placa:", name, t), s("Uso:", pc_(co.gpu_total), blue), s("Memória da GPU:", bytes(co.gpu_used_mem as f64), t), s("Total:", bytes(co.gpu_total_mem as f64), t)],
+                &[s("Placa:", name, t), s("Uso:", pc_(co.gpu_total), blue), s("Memória da GPU:", mem_bytes(co.gpu_used_mem as f64), t), s("Total:", mem_bytes(co.gpu_total_mem as f64), t)],
                 &rows,
                 "USO DA GPU",
             );
@@ -1867,7 +1936,7 @@ unsafe fn draw_sheet(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &Pa
             ("Caminho:", if p.path.is_empty() { "—".into() } else { p.path.clone() }),
             ("% CPU:", pct(p.cpu_pct)),
             ("Tempo de CPU:", cpu_time(p.cpu)),
-            ("Memória:", bytes(p.mem as f64)),
+            ("Memória:", mem_bytes(p.mem as f64)),
             ("Threads:", thousands(p.threads as u64)),
             ("Identificadores:", thousands(p.handles as u64)),
             ("Bytes lidos:", bytes(p.rd as f64)),

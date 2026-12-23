@@ -828,6 +828,8 @@ fn aplica_foco(on: bool) {
     reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
     if !shell::foto() {
         assistente_de_foco(on);
+        *FOCO_PEDIDO.get() = Some((on, unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() }));
+        menubar::foco_mudou(); // o ícone da barra muda na hora, por qualquer botão
     }
 }
 /// o Assistente de Foco do Windows pelo estado WNF que o próprio Configurações publica
@@ -5283,7 +5285,14 @@ pub fn ilha_brilho(v: f32) {
 }
 /// o item Foco da barra de menus: o Não Perturbe está ligado (as notificações do Windows silenciadas)?
 pub fn foco_ligado() -> bool {
-    !toasts_do_windows_ligados() || assistente_ligado()
+    foco_pedido().unwrap_or_else(|| !toasts_do_windows_ligados() || assistente_ligado())
+}
+/// o estado pedido por último e quando: o Windows leva 2–3 s para refletir a mudança e, até lá, a barra e os menus
+/// mostravam o estado antigo
+static FOCO_PEDIDO: Global<Option<(bool, u32)>> = Global::new(None);
+pub fn foco_pedido() -> Option<bool> {
+    let (v, t) = (*FOCO_PEDIDO.get())?;
+    (unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() }.wrapping_sub(t) < 6000).then_some(v)
 }
 /// o Assistente de Foco do Windows está ligado (pelo WacOS, pelo Windows ou por uma regra automática dele)?
 fn assistente_ligado() -> bool {

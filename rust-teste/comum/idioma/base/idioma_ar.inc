@@ -1826,3 +1826,5 @@
 { L" — buscando…", L" — جارٍ البحث…" },
 { L"Abrir “Downloads”", L"فتح “التنزيلات”" },
 { L"Você pode abrir esta janela pressionando Ctrl + Alt + Esc.", L"يمكنك فتح هذه النافذة بالضغط على Ctrl + Alt + Esc." },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"هل تريد إنهاء العمليات الجارية في هذه النافذة؟" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"سيؤدي إغلاق هذه النافذة إلى إنهاء العمليات الجارية:" },

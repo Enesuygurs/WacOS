@@ -686,7 +686,7 @@ fn after_extract(path: &Path, complete: bool) {
             hwnd: ui::wnd(),
             wFunc: FO_DELETE,
             pFrom: pc(&from),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_NOERRORUI | FOF_SILENT).0 as u16,
             ..Default::default()
         };
         if unsafe { SHFileOperationW(&mut op) } != 0 || op.fAnyOperationsAborted.as_bool() {
@@ -750,7 +750,8 @@ fn after_create(output: PathBuf) {
                     CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
                 let flags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOFX_EARLYFAILURE;
                 op.SetOperationFlags(if action == 1 {
-                    flags | FOFX_RECYCLEONDELETE
+                    // o que não cabe na Lixeira seria apagado de vez: aí o Windows pergunta
+                    flags | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING
                 } else {
                     flags
                 })?;

@@ -1832,3 +1832,5 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"Applies a monochrome grayscale filter to original app icons in the menu bar. Minimal style uses built-in macOS-style icons for supported apps only." },
 { L"Armazenamento na Nuvem", L"Cloud Storage" },
 { L"Locais Remotos", L"Remote Locations" },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"Do you want to terminate running processes in this window?" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"Closing this window will terminate the running processes:" },

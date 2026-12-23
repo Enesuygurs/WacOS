@@ -807,6 +807,14 @@ pub fn set_note(n: *mut Note) {
         nn().paras.push(Para::body());
     }
 }
+/// os parágrafos da nota aberta foram trocados: refaz o desenho e segura o cursor dentro do texto novo
+pub fn recarregada() {
+    if has_note() && nn().paras.is_empty() {
+        nn().paras.push(Para::body());
+    }
+    release_layouts();
+    clamp_pos();
+}
 pub fn place_caret_at_end() {
     if !has_note() {
         return;

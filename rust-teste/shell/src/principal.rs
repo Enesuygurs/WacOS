@@ -601,6 +601,15 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         post(WM_APP_SWITCH, if shift { usize::MAX } else { 1 }, 0);
         return LRESULT(1);
     }
+    // Q segurado: a repetição da tecla encerrava um app atrás do outro. Um aperto, um app
+    static Q_PRESA: AtomicBool = AtomicBool::new(false);
+    if vk == 'Q' as u32 {
+        if !down {
+            Q_PRESA.store(false, Ordering::Relaxed);
+        } else if ALT_TAB.load(Ordering::Relaxed) && Q_PRESA.swap(true, Ordering::Relaxed) {
+            return LRESULT(1);
+        }
+    }
     if ALT_TAB.load(Ordering::Relaxed) && down && ['Q' as u32, 'H' as u32, VK_ESCAPE.0 as u32, VK_LEFT.0 as u32, VK_RIGHT.0 as u32, VK_UP.0 as u32, VK_DOWN.0 as u32].contains(&vk) {
         if is(VK_ESCAPE) {
             ALT_TAB.store(false, Ordering::Relaxed);

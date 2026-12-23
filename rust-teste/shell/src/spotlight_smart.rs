@@ -743,6 +743,53 @@ fn expand_env_vars(raw: &str) -> String {
     out
 }
 
+/// o caminho existe (e é pasta)? Na rede a resposta de um servidor desligado leva segundos e isto roda a cada letra, na
+/// thread da interface: a pergunta vai para outra thread e, se demorar, fica guardada para a próxima letra
+fn existe(caminho: &str) -> Option<bool> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+    type Resposta = (String, Option<bool>, Instant);
+    static VISTO: std::sync::Mutex<Vec<Resposta>> = std::sync::Mutex::new(Vec::new());
+    static ABERTAS: AtomicU32 = AtomicU32::new(0);
+    fn olha(c: &str) -> Option<bool> {
+        std::fs::metadata(c).ok().map(|m| m.is_dir())
+    }
+    if !de_rede(caminho) {
+        return olha(caminho);
+    }
+    if caminho.starts_with(r"\\") && caminho[2..].split('\\').filter(|p| !p.is_empty()).count() < 2 {
+        return None; // só o nome do servidor, ainda sendo digitado: não há pasta para abrir
+    }
+    {
+        let mut v = VISTO.lock().unwrap_or_else(|e| e.into_inner());
+        v.retain(|r| r.2.elapsed() < Duration::from_secs(15));
+        if let Some(r) = v.iter().find(|r| r.0 == caminho) {
+            return r.1;
+        }
+    }
+    if ABERTAS.load(Ordering::SeqCst) >= 4 {
+        return None;
+    }
+    ABERTAS.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let c = caminho.to_string();
+    std::thread::spawn(move || {
+        let r = olha(&c);
+        VISTO.lock().unwrap_or_else(|e| e.into_inner()).push((c, r, Instant::now()));
+        ABERTAS.fetch_sub(1, Ordering::SeqCst);
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(Duration::from_millis(150)).ok().flatten()
+}
+fn de_rede(caminho: &str) -> bool {
+    if caminho.starts_with(r"\\") {
+        return true;
+    }
+    let raiz: Vec<u16> = caminho.chars().take(2).chain("\\\0".chars()).map(|c| c as u16).collect();
+    // 4 = DRIVE_REMOTE (a letra de uma pasta da rede)
+    caminho.as_bytes().get(1) == Some(&b':') && unsafe { comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(comum::windows::core::PCWSTR(raiz.as_ptr())) } == 4
+}
+
 pub fn eval_path(q: &str) -> Option<InstantAnswer> {
     let t = q.trim().trim_matches('"');
     if t.is_empty() {
@@ -763,10 +810,7 @@ pub fn eval_path(q: &str) -> Option<InstantAnswer> {
         resolved = if resolved == "~" { home } else { format!("{}{}", home.trim_end_matches('\\'), &resolved[1..]) };
     }
     let p = Path::new(&resolved);
-    if !p.exists() {
-        return None;
-    }
-    let is_dir = p.is_dir();
+    let is_dir = existe(&resolved)?;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| resolved.clone());
     let detail = p.parent().map(|par| par.to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| resolved.clone());
     Some(InstantAnswer { kind: AnswerKind::DirectPath { is_dir }, display: name, value: resolved, detail })

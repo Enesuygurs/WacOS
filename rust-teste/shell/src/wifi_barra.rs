@@ -138,6 +138,8 @@ fn s() -> &'static mut S {
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static LAST_SCAN: AtomicU32 = AtomicU32::new(0);
 static CONN_SEQ: AtomicU32 = AtomicU32::new(0);
+/// a rede da tentativa mais nova
+static CONN_ALVO: Mutex<String> = Mutex::new(String::new());
 static SCAN_RES: Mutex<Option<WifiScan>> = Mutex::new(None);
 static CONN_RES: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
@@ -255,10 +257,14 @@ enum Join {
 }
 
 impl WifiNet {
+    /// rede pessoal, com uma senha só
+    fn psk(&self) -> bool {
+        self.secure && [DOT11_AUTH_ALGO_WPA_PSK.0, DOT11_AUTH_ALGO_RSNA_PSK.0, DOT11_AUTH_ALGO_WPA3_SAE.0].contains(&self.auth)
+    }
     fn join(&self) -> Join {
         if self.known || !self.secure || self.auth == DOT11_AUTH_ALGO_OWE.0 {
             Join::Direct
-        } else if [DOT11_AUTH_ALGO_WPA_PSK.0, DOT11_AUTH_ALGO_RSNA_PSK.0, DOT11_AUTH_ALGO_WPA3_SAE.0].contains(&self.auth) {
+        } else if self.psk() {
             Join::Password
         } else {
             // 802.1X exige credenciais/certificados específicos, nunca uma chave PSK.
@@ -430,20 +436,73 @@ unsafe fn perfil_existe(h: HANDLE, g: &GUID, nome: &str) -> bool {
     }
     r == 0
 }
-/// tira o perfil que o painel acabou de criar e não conectou (senha errada): na próxima tentativa ele é escrito de novo
-fn apagar_perfil_criado(g: GUID, nome: &str) {
+/// o perfil que o painel escreveu nesta tentativa; `antes`: o que havia no lugar dele
+struct Escrito {
+    g: GUID,
+    nome: String,
+    antes: Option<(String, u32)>,
+}
+/// o perfil salvo da rede com a senha nova: (nome, XML de agora, opções, XML novo). A chave de agora vem cifrada pelo
+/// Windows e volta do mesmo jeito se a senha nova não servir
+unsafe fn troca_de_senha(h: HANDLE, g: &GUID, net: &WifiNet, senha: &str) -> Option<(String, String, u32, String)> {
+    if senha.is_empty() || !net.psk() {
+        return None;
+    }
+    let nome = if net.known && !net.profile.is_empty() { net.profile.clone() } else { net.ssid.clone() };
+    let nw = wz(&nome);
+    let (mut xml, mut flags) = (PWSTR::null(), 0u32);
+    let r = WlanGetProfile(h, g, pc(&nw), None, &mut xml, Some(&mut flags), None);
+    let velho = if xml.is_null() { String::new() } else { xml.to_string().unwrap_or_default() };
+    if !xml.is_null() {
+        WlanFreeMemory(xml.0 as *const c_void);
+    }
+    // 1 = perfil da política da empresa (não se mexe); 2 = perfil só deste usuário
+    if r != 0 || flags & 1 != 0 {
+        return None;
+    }
+    let novo = com_senha(&velho, senha)?;
+    Some((nome, velho, flags & 2, novo))
+}
+fn com_senha(xml: &str, senha: &str) -> Option<String> {
+    let i = xml.find("<sharedKey>")?;
+    let f = i + xml[i..].find("</sharedKey>")? + "</sharedKey>".len();
+    Some(format!("{}<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>{}", &xml[..i], xml_escape(senha), &xml[f..]))
+}
+#[cfg(test)]
+mod testes_senha {
+    use super::com_senha;
+    #[test]
+    fn a_senha_nova_troca_so_a_chave() {
+        let x = "<P><name>Casa</name><connectionMode>manual</connectionMode><security><sharedKey><keyType>passPhrase</keyType><protected>true</protected><keyMaterial>01AB</keyMaterial></sharedKey></security></P>";
+        let n = com_senha(x, "a<b&c").unwrap();
+        assert!(n.contains("<connectionMode>manual</connectionMode>") && n.ends_with("</sharedKey></security></P>"));
+        assert!(n.contains("<protected>false</protected>") && !n.contains("01AB") && !n.contains("a<b"));
+        assert_eq!(com_senha("<P></P>", "x"), None);
+    }
+}
+/// a tentativa não conectou (senha errada): devolve o perfil que havia ou tira o que o painel criou
+fn desfaz_perfil(e: Escrito) {
+    let (g, nome) = (e.g, e.nome);
     unsafe {
         let (mut ver, mut h) = (0u32, HANDLE::default());
         if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
             return;
         }
-        let nw = wz(nome);
-        let _ = WlanDeleteProfile(h, &g, pc(&nw), None);
+        if let Some((xml, flags)) = e.antes {
+            let (xw, mut reason) = (wz(&xml), 0u32);
+            let r = WlanSetProfile(h, &g, flags, pc(&xw), PCWSTR::null(), true, None, &mut reason);
+            if r != 0 {
+                crate::log!("wi-fi: não deu para devolver o perfil salvo (erro {r})");
+            }
+        } else {
+            let nw = wz(&nome);
+            let _ = WlanDeleteProfile(h, &g, pc(&nw), None);
+        }
         WlanCloseHandle(h, None);
     }
 }
 /// conecta; devolve se o pedido foi aceito e, quando o perfil foi criado aqui, a placa onde ele ficou
-fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
+fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<Escrito>) {
     unsafe {
         let (mut ver, mut h) = (0u32, HANDLE::default());
         if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
@@ -458,6 +517,16 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
                 let g = net.adapter;
                 let profile = if net.known && !net.profile.is_empty() && password.is_empty() {
                     Some(net.profile.clone())
+                } else if let Some((nome, velho, flags, novo)) = troca_de_senha(h, &g, net, password) {
+                    // rede salva com a senha antiga: só a chave muda no perfil dela
+                    let xw = wz(&novo);
+                    let mut reason = 0u32;
+                    if WlanSetProfile(h, &g, flags, pc(&xw), PCWSTR::null(), true, None, &mut reason) == 0 {
+                        criado = Some(Escrito { g, nome: nome.clone(), antes: Some((velho, flags)) });
+                        Some(nome)
+                    } else {
+                        None
+                    }
                 } else if perfil_existe(h, &g, &net.ssid) {
                     // já há um perfil salvo com o nome da rede (pelo Windows ou outro programa, talvez com outra
                     // segurança ou opções): usa ele em vez de sobrescrever sem avisar
@@ -479,7 +548,7 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
                         "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{0}</name><SSIDConfig><SSID><name>{0}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security><authEncryption><authentication>{au}</authentication><encryption>{enc}</encryption><useOneX>false</useOneX></authEncryption>",
                         xml_escape(&net.ssid)
                     );
-                    if net.join() == Join::Password {
+                    if net.psk() {
                         x += &format!(
                             "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
                             xml_escape(password)
@@ -490,7 +559,7 @@ fn connect_wifi_sync(net: &WifiNet, password: &str) -> (bool, Option<GUID>) {
                     let mut reason = 0u32;
                     // sem sobrescrever (false): o perfil com esse nome não existia logo acima
                     if WlanSetProfile(h, &g, 0, pc(&xw), PCWSTR::null(), false, None, &mut reason) == 0 {
-                        criado = Some(g);
+                        criado = Some(Escrito { g, nome: net.ssid.clone(), antes: None });
                         Some(net.ssid.clone())
                     } else {
                         None
@@ -656,6 +725,7 @@ fn start_connect(net: WifiNet, password: String) {
     let st = s();
     let seq = CONN_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     st.connecting_ssid = Some(net.ssid.clone());
+    CONN_ALVO.lock().unwrap().clone_from(&net.ssid);
     st.err_msg = None;
     replace_window();
     st.last_frame = anim::now();
@@ -667,10 +737,12 @@ fn start_connect(net: WifiNet, password: String) {
         let (mut ok, criado) = connect_wifi_sync(&net, &password);
         if ok {
             ok = false;
-            // aguarda a associação e autenticação concluírem (até ~6 s) para não limpar "Conectando…" cedo demais
-            for step in 0..30 {
+            // aguarda a associação e autenticação concluírem (até ~20 s): com 6 s, uma rede lenta era dada como senha
+            // errada e a conexão era desfeita no meio
+            let mut fora = 0;
+            for step in 0..100 {
                 if CONN_SEQ.load(Ordering::Relaxed) != seq {
-                    return;
+                    break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 let (conn, disc, cur) = query_connection_state(net.adapter);
@@ -678,14 +750,18 @@ fn start_connect(net: WifiNet, password: String) {
                     ok = true;
                     break;
                 }
-                if step >= 5 && disc {
+                // desconectada por 1 s seguido: o Windows desistiu
+                fora = if disc { fora + 1 } else { 0 };
+                if step >= 5 && fora >= 5 {
                     break;
                 }
             }
         }
         if !ok {
-            if let Some(g) = criado {
-                apagar_perfil_criado(g, &ssid);
+            // trocada por uma tentativa na mesma rede: o perfil agora é dela
+            let trocada = CONN_SEQ.load(Ordering::Relaxed) != seq && *CONN_ALVO.lock().unwrap() == ssid;
+            if let Some(e) = criado.filter(|_| !trocada) {
+                desfaz_perfil(e);
             }
         }
         if CONN_SEQ.load(Ordering::Relaxed) != seq {
@@ -1687,6 +1763,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                             leave_password_mode();
                         }
                     } else if st.pw_target.as_ref().is_some_and(|n| n.ssid == ssid) {
+                        st.err_msg = Some(tr("Não foi possível conectar. Verifique a senha."));
+                    } else if let Some(n) = st.scan.nets.iter().find(|n| st.open && n.ssid == ssid && n.known && n.psk()).cloned() {
+                        // rede salva que recusou: a senha pode ter mudado no roteador; pede a nova, como o Mac
+                        enter_password_mode(n);
                         st.err_msg = Some(tr("Não foi possível conectar. Verifique a senha."));
                     } else {
                         st.err_msg = Some(tr("Não foi possível conectar."));

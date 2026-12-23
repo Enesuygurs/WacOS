@@ -1105,6 +1105,13 @@ thread_local! {
     /// "Animações líquidas": a última troca de mês/semana (direção e quando) para a página nova entrar deslizando
     static NAV_LIQ: std::cell::Cell<(i32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) };
 }
+/// o dia de `dia` no mês de `mes` (31 vira o último). O dia escolhido anda com a tela: o evento novo ia para o dia
+/// escolhido antes, fora da vista
+fn mesmo_dia(mes: i64, dia: i64) -> i64 {
+    let ini = month_start(mes);
+    let ultimo = from_min(add_days(add_months(ini, 1), -1)).wDay;
+    add_days(ini, from_min(dia).wDay.min(ultimo) as i32 - 1)
+}
 fn nav(dir: i32) {
     if dir != 0 {
         NAV_LIQ.with(|n| n.set((dir, Some(std::time::Instant::now()))));
@@ -1115,11 +1122,18 @@ fn nav(dir: i32) {
         a.sel_day = a.anchor;
     } else if a.view == V_YEAR {
         a.anchor = add_months(a.anchor, dir * 12);
+        a.sel_day = mesmo_dia(add_months(a.sel_day, dir * 12), a.sel_day);
     } else if a.view == V_MONTH {
         a.anchor = add_months(a.anchor, dir);
+        a.sel_day = mesmo_dia(a.anchor, a.sel_day);
+    } else if a.view == V_WEEK {
+        a.anchor = add_days(day_start(a.anchor), dir * 7);
+        a.sel_day = add_days(week_start(a.anchor), (from_min(a.sel_day).wDayOfWeek as i32 - a.first_dow + 7) % 7);
     } else {
-        a.anchor = add_days(day_start(a.anchor), dir * if a.view == V_WEEK { 7 } else { 1 });
+        a.anchor = add_days(day_start(a.anchor), dir);
+        a.sel_day = a.anchor;
     }
+    a.sel_ev = -1; // o evento escolhido saiu da tela: o Delete o apagava sem ninguém ver
     invalidate();
 }
 
@@ -1697,4 +1711,15 @@ fn main() {
     load_holiday_cache();
     show(h, SW_SHOWNORMAL);
     std::process::exit(run());
+}
+#[cfg(test)]
+mod testes_dia {
+    use super::*;
+    #[test]
+    fn o_dia_escolhido_acompanha_o_mes() {
+        let d = |ano, mes, dia| to_min(&SYSTEMTIME { wYear: ano, wMonth: mes, wDay: dia, ..Default::default() });
+        assert_eq!(mesmo_dia(d(2026, 4, 1), d(2026, 3, 15)), d(2026, 4, 15));
+        assert_eq!(mesmo_dia(d(2026, 2, 1), d(2026, 1, 31)), d(2026, 2, 28));
+        assert_eq!(mesmo_dia(d(2028, 2, 10), d(2028, 1, 31)), d(2028, 2, 29));
+    }
 }

@@ -351,9 +351,10 @@ fn apagar() {
     if a().itens_sinteticos {
         return;
     }
-    // para o Lixo (dá para desfazer), sem confirmação, como o Photo Booth do Mac
+    // para o Lixo (dá para desfazer), sem confirmação, como o Photo Booth do Mac; o que não cabe nele seria apagado de
+    // vez e aí o Windows pergunta
     let dbl: Vec<u16> = it.caminho.encode_utf16().chain([0, 0]).collect();
-    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16, ..Default::default() };
+    let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT).0 as u16, ..Default::default() };
     unsafe {
         let _ = SHFileOperationW(&mut op);
     }

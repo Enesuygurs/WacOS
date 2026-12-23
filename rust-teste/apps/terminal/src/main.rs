@@ -909,6 +909,48 @@ fn start_shell(start_dir: &str, cols: i32, rows: i32) -> bool {
     }
 }
 
+/// os programas abertos pelo shell desta janela, pelo nome (o conhost é do próprio Windows)
+fn em_execucao() -> Vec<String> {
+    use comum::windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut v = Vec::new();
+    unsafe {
+        let shell = GetProcessId(a().proc_);
+        if shell == 0 {
+            return v;
+        }
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return v };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut tem = Process32FirstW(snap, &mut e).is_ok();
+        while tem {
+            if e.th32ParentProcessID == shell {
+                let n = from_w(&e.szExeFile);
+                if !n.eq_ignore_ascii_case("conhost.exe") {
+                    let nome = if n.to_ascii_lowercase().ends_with(".exe") { &n[..n.len() - 4] } else { &n };
+                    v.push(nome.to_string());
+                }
+            }
+            tem = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    v
+}
+/// como o Terminal do Mac: só com o shell parado fecha direto; com outro programa rodando, pergunta antes
+fn pode_fechar() -> bool {
+    static PERGUNTANDO: AtomicBool = AtomicBool::new(false);
+    let progs = em_execucao();
+    if progs.is_empty() {
+        return true;
+    }
+    if PERGUNTANDO.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let msg = format!("{}\n\n{} {}", tr("Deseja encerrar os processos em execução nesta janela?"), tr("Fechar esta janela encerrará os processos em execução:"), progs.join(", "));
+    let r = message_box(&msg, "Terminal", MB_OKCANCEL | MB_ICONWARNING);
+    PERGUNTANDO.store(false, Ordering::SeqCst);
+    r == IDOK
+}
+
 // ---------------------------------------------------------------------------
 // janela e desenho
 fn scale() -> f32 {
@@ -1979,6 +2021,11 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(1);
                 }
                 return DefWindowProcW(h, m, w_, l);
+            }
+            WM_CLOSE => {
+                if pode_fechar() {
+                    let _ = DestroyWindow(h);
+                }
             }
             WM_DESTROY => {
                 if !a().pc.is_invalid() {

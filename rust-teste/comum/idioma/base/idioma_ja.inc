@@ -1818,3 +1818,5 @@
 { L"Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.", L"メニューバーのオリジナルのアプリアイコンにモノクロのフィルタを適用します。ミニマルは対応アプリのみ内蔵の macOS 風アイコンを使います。" },
 { L"Armazenamento na Nuvem", L"クラウドストレージ" },
 { L"Locais Remotos", L"リモートの場所" },
+{ L"Deseja encerrar os processos em execução nesta janela?", L"このウインドウで実行中のプロセスを終了しますか?" },
+{ L"Fechar esta janela encerrará os processos em execução:", L"このウインドウを閉じると、実行中のプロセスが終了します:" },
