@@ -58,7 +58,7 @@ pub struct Estado {
     icon_family: Option<String>,
     ao_tema: Option<fn()>,
     bar_sempre: bool,
-    /// a janela desenhada sobre o vidro da barra lateral (Sequoia no Windows 10)
+    /// a janela desenhada sobre o vidro da barra lateral (Sequoia)
     gfx: Option<crate::tahoe::Gfx>,
     gfx_falhou: bool,
     /// a cor do alto da janela neste quadro (topo_na_imagem_gdi)

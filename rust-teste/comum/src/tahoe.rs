@@ -342,6 +342,8 @@ struct Win {
     blur: SpriteVisual,
     /// o que lateral_sequoia aplicou por último: o recorte (px), o raio (px) e o tema escuro
     lateral: Option<([i32; 4], i32, bool)>,
+    /// Windows 11: o fundo do DWM que a janela tinha antes do vidro da barra lateral
+    fundo: Option<i32>,
 }
 #[derive(Default)]
 struct Est {
@@ -459,16 +461,26 @@ fn monta_vidro(h: HWND, sigma: f32) -> Result<Win> {
     let geo = comp.CreateRoundedRectangleGeometry()?;
     root.SetClip(&comp.CreateGeometricClipWithGeometry(&geo)?)?;
     target.SetRoot(&root)?;
-    Ok(Win { target, root, geo, tint, blur, lateral: None })
+    Ok(Win { target, root, geo, tint, blur, lateral: None, fundo: None })
 }
 
 // ---- Sequoia: a barra lateral de vidro
 /// o desfoque do material da barra lateral do macOS 15
 const SIGMA_SEQUOIA: f32 = 30.0;
-/// a janela tem a barra lateral de vidro no Sequoia? No Windows 11 quem desenha é o acrílico do DWM; o Windows 10 não tem
-/// esse acrílico (DWMWA_SYSTEMBACKDROP_TYPE) e a lateral ficava de uma cor só
+/// a janela tem a barra lateral de vidro no Sequoia? É o mesmo vidro no Windows 10 e no 11: o acrílico do DWM só existe
+/// no 11, tem outro desfoque e só três apps o usavam
 pub fn lateral_de_vidro() -> bool {
-    !crate::squircle::win11() && crate::tema::sequoia() && !crate::semaforo::system1() && !crate::app2d::modo_foto()
+    crate::tema::sequoia() && !crate::semaforo::system1() && !crate::app2d::modo_foto()
+}
+/// Windows 11: o fundo que o DWM desenha na janela (DWMWA_SYSTEMBACKDROP_TYPE). No 10 o atributo não existe: None
+fn fundo_dwm(h: HWND) -> Option<i32> {
+    let mut v = 0i32;
+    unsafe { DwmGetWindowAttribute(h, DWMWINDOWATTRIBUTE(38), &mut v as *mut _ as *mut _, 4) }.ok().map(|_| v)
+}
+fn poe_fundo_dwm(h: HWND, v: i32) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(38), &v as *const _ as *const _, 4);
+    }
 }
 fn tinta_lateral(h: HWND, ativa: bool) {
     let Some(w) = est().wins.get(&(h.0 as isize)) else { return };
@@ -493,7 +505,7 @@ unsafe extern "system" fn lateral_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, id:
     DefSubclassProc(h, m, w, l)
 }
 /// O vidro da barra lateral do Sequoia no retângulo `r` (DIPs), com os cantos da esquerda no raio da janela. Chamar a cada
-/// desenho: só mexe no que mudou. Devolve false sem o vidro (outro tema, Windows 11, sem a Composição): quem chama pinta
+/// desenho: só mexe no que mudou. Devolve false sem o vidro (outro tema, sem a Composição): quem chama pinta
 /// a cor chapada. Com true, o desenho tem de ficar transparente em `r` e opaco no resto.
 pub fn lateral_sequoia(h: HWND, r: RectF, raio: f32, dark: bool) -> bool {
     let k = h.0 as isize;
@@ -501,6 +513,9 @@ pub fn lateral_sequoia(h: HWND, r: RectF, raio: f32, dark: bool) -> bool {
         if let Some(w) = est().wins.get_mut(&k).filter(|w| w.lateral.is_some()) {
             let _ = w.root.SetIsVisible(false);
             w.lateral = None;
+            if let Some(v) = w.fundo.take() {
+                poe_fundo_dwm(h, v); // o acrílico de antes
+            }
         }
         return false;
     }
@@ -520,6 +535,7 @@ pub fn lateral_sequoia(h: HWND, r: RectF, raio: f32, dark: bool) -> bool {
         }
     }
     let Some(w) = est().wins.get_mut(&k) else { return false };
+    let raio = if crate::squircle::win11() { 0.0 } else { raio }; // no Windows 11 quem recorta o canto é o DWM
     let s = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
     let px = [(r.left * s).round() as i32, (r.top * s).round() as i32, (r.right * s).round() as i32, (r.bottom * s).round() as i32];
     let agora = (px, (raio * s).round() as i32, dark);
@@ -534,6 +550,11 @@ pub fn lateral_sequoia(h: HWND, r: RectF, raio: f32, dark: bool) -> bool {
     let _ = w.geo.SetSize(Vector2 { X: (px[2] - px[0]) as f32 + folga, Y: (px[3] - px[1]) as f32 });
     let _ = w.geo.SetCornerRadius(Vector2 { X: agora.1 as f32, Y: agora.1 as f32 });
     if novo {
+        // o acrílico do DWM apareceria por trás do nosso vidro
+        w.fundo = fundo_dwm(h);
+        if w.fundo.is_some() {
+            poe_fundo_dwm(h, 1); // DWMSBT_NONE
+        }
         crate::vidro::pede_fundo(h);
         let _ = w.root.SetIsVisible(true);
         unsafe {

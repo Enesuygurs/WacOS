@@ -1726,7 +1726,7 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
     layout_buttons();
     // a lateral: o acrílico do DWM (com a Composição; sem ela, chapado) com o véu por cima; lista e editor sólidos
     // (Windows 10: sem o quadro do DWM não há acrílico atrás da lateral, que ficava preta; chapado também)
-    // (no Sequoia do Windows 10 o vidro da janela já aparece ali: tahoe::lateral_sequoia)
+    // (no Sequoia o vidro da janela já aparece ali: tahoe::lateral_sequoia)
     let raio = if IsZoomed(a().hwnd).as_bool() { 0.0 } else { 12.0 };
     if GFX.get().is_none() || !comum::tahoe::lateral_sequoia(a().hwnd, rf(0.0, 0.0, side_w(), ch), raio, a().dark) {
         if GFX.get().is_none() || cantos_win10() {
@@ -1820,7 +1820,8 @@ unsafe fn paint_gfx(g: &comum::tahoe::Gfx) {
     // os cantos redondos da janela (16 no Tahoe e no Golden Gate, 12 no Sequoia): sem isso o conteúdo ia até o canto
     // reto e sobrava um pedaço branco fora do arco da borda
     let (cw, ch) = client_dip();
-    let r_ = if IsZoomed(h).as_bool() {
+    // (com o vidro do Sequoia no Windows 11 quem recorta é o DWM: atrás do canto não há mais o acrílico)
+    let r_ = if IsZoomed(h).as_bool() || (comum::squircle::win11() && comum::tahoe::lateral_de_vidro()) {
         0.0
     } else if semaforo::liquid() {
         16.0

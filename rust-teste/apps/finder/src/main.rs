@@ -598,7 +598,7 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) -> Result<()> {
             rt.FillGeometry(hole, &b, None);
         }
     } else {
-        // Windows 10: o vidro do Sequoia vem de tahoe::lateral_sequoia
+        // o vidro do Sequoia vem de tahoe::lateral_sequoia
         if !comum::tahoe::lateral_sequoia(hw, rf(0.0, 0.0, sw, h), win_r, dark) {
             if w10 {
                 // sem o quadro do DWM não há acrílico atrás da lateral translúcida; o fundo chapado do desenho sem a
