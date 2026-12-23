@@ -10,6 +10,7 @@ mod ampliar;
 mod alerta_bateria; // avisos de bateria nos níveis escolhidos (bateria_aviso1, bateria_aviso2, bateria_cheia)
 mod bateria_barra; // o painel da Bateria na barra de menus
 mod clima_barra; // o painel do Tempo na barra de menus (barra_clima=1)
+mod vidro_vigia; // reabre o Shell quando o vidro morre no Windows 10
 mod foco_barra; // o menu do Foco na barra de menus (barra_foco)
 mod wifi_barra; // o painel de Wi-Fi na barra de menus (Kind::Net)
 mod win_painel; // a tecla Windows com um painel do Shell em foco
