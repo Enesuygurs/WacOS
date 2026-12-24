@@ -142,6 +142,7 @@ fn cpu_ms() -> f64 {
 
 fn relatorio(cpu0: &mut f64, t0: &mut f64) {
     let (cpu, t) = (cpu_ms(), anim::now());
+    let seconds = ((t - *t0) / 1000.0).max(0.001);
     let pct = if t > *t0 { (cpu - *cpu0) * 100.0 / (t - *t0) } else { 0.0 };
     *cpu0 = cpu;
     *t0 = t;
@@ -151,7 +152,7 @@ fn relatorio(cpu0: &mut f64, t0: &mut f64) {
         let mut v: Vec<_> = e.timers.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));
         let total: u32 = v.iter().map(|x| x.1).sum();
-        s += &format!("; timers {:.1}/s:", total as f64 / 10.0);
+        s += &format!("; timers {:.1}/s:", total as f64 / seconds);
         for (k, n) in v.iter().take(8) {
             s += &format!(" {k}={n}");
         }

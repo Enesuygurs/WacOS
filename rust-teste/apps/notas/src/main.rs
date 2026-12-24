@@ -2207,7 +2207,7 @@ fn delete_folder_cmd(id: &str) {
     let id = id.to_string();
     a().sheet = Sheet {
         on: true,
-        title: format!("{}{}”?", tr("Apagar a pasta “"), f.name),
+        title: format!("{}{}{}?", tr("Apagar a pasta “"), f.name, tr("”")),
         msg: tr("As notas desta pasta vão para Apagadas Recentemente."),
         ok: tr("Apagar"),
         act: Some(Rc::new(move || {
@@ -3408,6 +3408,12 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                 }
                 save_all_dirty();
+                // a 1ª tentativa avisa e deixa a janela aberta; a 2ª fecha mesmo assim (um disco que nunca volta não prende o app)
+                static AVISOU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if store().notes.iter().any(|n| n.dirty) && !AVISOU.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    app2d::message_box(&tr("Não foi possível salvar o documento."), &tr("Notas"), MB_OK | MB_ICONERROR);
+                    return LRESULT(0);
+                }
                 save_state();
                 let _ = DestroyWindow(h);
             }

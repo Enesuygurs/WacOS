@@ -631,7 +631,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_SETTEXT => {
                 let r = DefWindowProcW(h, m, w_, l);
-                paint_top();
+                // depois: aqui a janela está sem o WS_VISIBLE (troca_titulo) e o paint_top esconderia a barra
+                let _ = PostMessageW(h, WM_APP + 9, WPARAM(0), LPARAM(0));
                 return r;
             }
             WM_MFEVENT => {

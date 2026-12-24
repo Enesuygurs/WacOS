@@ -135,6 +135,15 @@ fn tabela(l: usize) -> Option<&'static [(&'static str, &'static str)]> {
         _ => return None,
     })
 }
+#[test]
+fn focus_menu_visibility_has_translations_in_english_and_chinese() {
+    for (locale, expected) in [(EN, "Show When Active"), (ZH, "启用时显示"), (ZHTW, "啟用時顯示")] {
+        let label = tabela(locale).unwrap().iter().rev()
+            .find(|(key, _)| *key == "Mostrar Quando Ativo");
+        assert_eq!(label.map(|(_, value)| *value), Some(expected));
+    }
+}
+
 pub fn map_for(l: usize) -> Option<&'static HashMap<&'static str, &'static str>> {
     let t = tabela(l)?;
     let d = &mut DICTS.get()[l];

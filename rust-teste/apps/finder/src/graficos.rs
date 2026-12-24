@@ -156,7 +156,7 @@ mod tests {
         let g = Gfx::init(h).unwrap();
         let original = g.device().clone();
         let bmp = g.create_bitmap_bgra(1, 1, &[0; 4], 4).unwrap();
-        s().images.insert("teste".into(), bmp);
+        s().images.insert("teste".into(), bmp, 4);
         s().pack_bmps.insert("teste".into(), None);
         *GFX.get() = Some(g);
 

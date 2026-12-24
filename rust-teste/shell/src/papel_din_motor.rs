@@ -111,6 +111,8 @@ pub struct Motor {
     pausado_desde: Option<Instant>,
     pub falhou: bool,
     parado_feito: bool,
+    web_previa: Option<Rc<Cell<Option<bool>>>>,
+    web_previa_proxima: Instant,
     acordou: Option<Instant>,
     /// mouse repassado à página web: o último ponto, o botão esquerdo e a janela do Chromium de cada tela
     mouse: Option<(POINT, bool)>,
@@ -146,6 +148,8 @@ impl Motor {
             pausado_desde: None,
             falhou: false,
             parado_feito: false,
+            web_previa: None,
+            web_previa_proxima: Instant::now(),
             acordou: None,
             mouse: None,
             mouse_alvos: Vec::new(),
@@ -277,6 +281,10 @@ impl Motor {
         log!("papel dinâmico: pausado (a mesa está coberta, um jogo na frente ou a tela apagada)");
         self.estado = Estado::Pausado;
         self.pausado_desde = Some(Instant::now());
+        if self.tipo() == Some(Tipo::Web) {
+            // A mesa volta a mostrar a imagem deste papel antes de esconder a página.
+            mostrar(false);
+        }
         if let Some(v) = &self.video {
             unsafe {
                 let _ = v.eng.Pause();
@@ -309,6 +317,11 @@ impl Motor {
                     let _ = c.SetIsVisible(true);
                 }
             }
+        }
+        if self.tipo() == Some(Tipo::Web) && !self.telas.is_empty() && self.telas.iter().all(|t| t.na_tela) {
+            // Reabra a transparência da mesa depois da superfície do WebView voltar.
+            unsafe { let _ = DwmFlush(); }
+            mostrar(true);
         }
         self.anim_prox = Instant::now();
     }
@@ -453,6 +466,7 @@ impl Motor {
     /// solta tudo: a mesa volta a desenhar o quadro parado e só depois as janelas somem
     pub fn dormir(&mut self) {
         self.guardar_quadro_atual();
+        self.web_previa = None;
         if let Some((mut ch, _)) = self.app.take() {
             // o programa do papel fecha junto (era nosso: foi aberto pelo motor)
             let _ = ch.kill();
@@ -1200,25 +1214,48 @@ impl Motor {
         }
         self.talvez_mostrar();
         // o quadro parado da página: a foto que o próprio WebView2 tira, 2 s depois de aparecer (a animação já começou)
-        if !self.parado_feito && MOSTRANDO.load(Ordering::Relaxed) && self.acordou.is_some_and(|a| a.elapsed() > Duration::from_secs(2)) {
-            self.parado_feito = true;
-            let Some(c) = self.telas.first().and_then(|t| t.web.as_ref()).and_then(|w| w.borrow().clone()) else { return };
+        self.web_quadro_parado();
+    }
+
+    fn web_quadro_parado(&mut self) {
+        if self.parado_feito {
+            return;
+        }
+        if let Some(captura) = &self.web_previa {
+            let Some(ok) = captura.get() else { return };
+            self.web_previa = None;
             let p = format!("{}\\parado-{}.png", pasta_dados(), self.id);
             let tmp = format!("{p}.tmp");
-            unsafe {
-                use comum::windows::Win32::System::Com::{STGM_CREATE, STGM_WRITE};
-                use comum::windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
-                let Ok(w) = c.CoreWebView2() else { return };
-                let Ok(st) = SHCreateStreamOnFileEx(pc(&wz(&tmp)), (STGM_CREATE | STGM_WRITE).0, 0, true, None) else { return };
-                let st2 = st.clone();
-                let feito = CapturePreviewCompletedHandler::create(Box::new(move |r| {
-                    drop(st2);
-                    if r.is_ok() && std::fs::rename(&tmp, &p).is_ok() {
-                        definir_parado(&p);
-                    }
-                    Ok(())
-                }));
-                let _ = w.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &st, &feito);
+            // O callback já devolveu o stream ao WebView. Agora podemos renomear o arquivo.
+            if ok && std::fs::rename(&tmp, &p).is_ok() {
+                self.parado_feito = true;
+                definir_parado(&p);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            return;
+        }
+        if !MOSTRANDO.load(Ordering::Relaxed)
+            || self.acordou.is_none_or(|a| a.elapsed() < Duration::from_secs(2))
+            || Instant::now() < self.web_previa_proxima
+        {
+            return;
+        }
+        let tmp = format!("{}\\parado-{}.png.tmp", pasta_dados(), self.id);
+        self.web_previa_proxima = Instant::now() + Duration::from_secs(2);
+        let Some(c) = self.telas.first().and_then(|t| t.web.as_ref()).and_then(|w| w.borrow().clone()) else { return };
+        unsafe {
+            use comum::windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
+            let Ok(w) = c.CoreWebView2() else { return };
+            let Ok(st) = SHCreateStreamOnFileEx(pc(&wz(&tmp)), (STGM_CREATE | STGM_WRITE).0, 0, true, None) else { return };
+            let captura = Rc::new(Cell::new(None));
+            let sinal = captura.clone();
+            let feito = CapturePreviewCompletedHandler::create(Box::new(move |r| {
+                sinal.set(Some(r.is_ok()));
+                Ok(())
+            }));
+            if w.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &st, &feito).is_ok() {
+                self.web_previa = Some(captura);
             }
         }
     }

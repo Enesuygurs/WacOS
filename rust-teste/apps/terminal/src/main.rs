@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 
 use comum::app2d::{self, d2d, dw, message_box, salvar_png, screen_to_client, wheel_delta};
 use comum::windows::core::*;
@@ -275,8 +275,14 @@ impl Screen {
         self.cy = self.cy.min(r - 1);
         self.pending_wrap = false;
     }
+    fn restore_cursor(&mut self) {
+        // The screen may have shrunk since ESC 7 or entry to the alternate buffer.
+        self.cx = self.saved_x.clamp(0, self.cols - 1);
+        self.cy = self.saved_y.clamp(0, self.rows - 1);
+        self.pending_wrap = false;
+    }
     fn scroll_up(&mut self, n: i32) {
-        for _ in 0..n {
+        for _ in 0..n.min(self.bottom - self.top + 1) {
             let (t, b) = (self.top as usize, self.bottom as usize);
             if t == 0 && !self.use_alt {
                 let l = self.main[t].clone();
@@ -289,7 +295,7 @@ impl Screen {
         }
     }
     fn scroll_down(&mut self, n: i32) {
-        for _ in 0..n {
+        for _ in 0..n.min(self.bottom - self.top + 1) {
             let (t, b) = (self.top as usize, self.bottom as usize);
             let blank = self.blank();
             let buf = self.buf();
@@ -375,6 +381,7 @@ enum St {
     Ground,
     Esc,
     Csi,
+    IgnoreCsi,
     Osc,
     OscEsc,
     Charset,
@@ -417,8 +424,9 @@ struct App {
     shell_name: String,
     run: String,
     pc: HPCON,
-    in_write: HANDLE,
-    proc_: HANDLE,
+    input: Option<SyncSender<PendingInput>>,
+    output: Option<OutputPump>,
+    proc_: Option<std::sync::Arc<ChildHandle>>,
     high: u16,
     foto: Option<String>,
 }
@@ -426,8 +434,48 @@ static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
     A.get().as_mut().unwrap()
 }
-static OUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-static OUT_POSTED: AtomicBool = AtomicBool::new(false);
+// Backpressure stops ConPTY when the UI cannot keep up, without losing UTF-8 or escape sequences.
+const OUTPUT_CHUNK: usize = 4096;
+const OUTPUT_SLOTS: usize = 64;
+const OUTPUT_TIMER: usize = 10;
+const OUTPUT_SLICE: usize = 128;
+
+struct ChildHandle(isize);
+impl Drop for ChildHandle {
+    fn drop(&mut self) {
+        unsafe { let _ = CloseHandle(HANDLE(self.0 as *mut c_void)); }
+    }
+}
+
+struct OutputPump {
+    rx: Receiver<Vec<u8>>,
+    chunk: Vec<u8>,
+    offset: usize,
+    timed: bool,
+}
+impl OutputPump {
+    fn new(rx: Receiver<Vec<u8>>) -> Self {
+        Self { rx, chunk: Vec::new(), offset: 0, timed: false }
+    }
+
+    // Always make progress. Leave the unread suffix intact across UI turns.
+    fn drain(&mut self, mut consume: impl FnMut(&[u8]), expired: impl Fn() -> bool) -> bool {
+        let mut processed = 0;
+        loop {
+            if self.offset == self.chunk.len() {
+                let Ok(next) = self.rx.try_recv() else { return false };
+                self.chunk = next;
+                self.offset = 0;
+            }
+            let end = (self.offset + OUTPUT_SLICE).min(self.chunk.len());
+            consume(&self.chunk[self.offset..end]);
+            processed += end - self.offset;
+            self.offset = end;
+            if processed >= OUTPUT_CHUNK * 4 || expired() { return true; }
+        }
+    }
+}
+
 static JANELA: AtomicIsize = AtomicIsize::new(0);
 // o próximo WM_CHAR é de um atalho Ctrl+letra que o Terminal já tratou (issue #300: o 0x16 do Ctrl+V ia ao PSReadLine,
 // que colava de novo)
@@ -502,7 +550,7 @@ fn csi(fin: u8) {
             p.push(cur.max(0));
         }
     }
-    let pp = |i: usize, def: i32| if i < p.len() && p[i] > 0 { p[i] } else { def };
+    let pp = |i: usize, def: i32| if i < p.len() && p[i] > 0 { p[i].min(i16::MAX as i32) } else { def };
     let s = &mut a().scr;
     s.pending_wrap = s.pending_wrap && fin == b'm';
     let clamp = |s: &mut Screen| {
@@ -536,8 +584,7 @@ fn csi(fin: u8) {
                     } else if !on && s.use_alt {
                         s.use_alt = false;
                         if m == 1049 {
-                            s.cx = s.saved_x;
-                            s.cy = s.saved_y;
+                            s.restore_cursor();
                         }
                     }
                 }
@@ -596,10 +643,8 @@ fn csi(fin: u8) {
             let cols = s.cols as usize;
             let n = (pp(0, 1) as usize).min(cols - cx);
             let l = &mut s.buf()[cy];
-            for _ in 0..n {
-                l.insert(cx, Cell::default());
-            }
-            l.truncate(cols);
+            l.copy_within(cx..cols - n, cx + n);
+            l[cx..cx + n].fill(Cell::default());
         }
         b'P' => {
             let cols = s.cols as usize;
@@ -610,7 +655,7 @@ fn csi(fin: u8) {
         }
         b'L' | b'M' => {
             if s.cy >= s.top && s.cy <= s.bottom {
-                let (b, n) = (s.bottom as usize, pp(0, 1));
+                let (b, n) = (s.bottom as usize, pp(0, 1).min(s.bottom - s.cy + 1));
                 for _ in 0..n {
                     let blank = s.blank();
                     let buf = s.buf();
@@ -641,11 +686,7 @@ fn csi(fin: u8) {
             s.saved_x = s.cx;
             s.saved_y = s.cy;
         }
-        b'u' => {
-            s.cx = s.saved_x;
-            s.cy = s.saved_y;
-            clamp(s);
-        }
+        b'u' => s.restore_cursor(),
         b'n' => {
             if pp(0, 0) == 6 {
                 let r = format!("\x1b[{};{}R", s.cy + 1, s.cx + 1);
@@ -740,8 +781,7 @@ fn feed(data: &[u8]) {
                         s.saved_y = s.cy;
                     }
                     b'8' => {
-                        s.cx = s.saved_x;
-                        s.cy = s.saved_y;
+                        s.restore_cursor();
                     }
                     b'M' => {
                         if s.cy == s.top {
@@ -773,7 +813,19 @@ fn feed(data: &[u8]) {
                 } else if (0x20..=0x2F).contains(&c) {
                     ps.inter = true;
                 } else {
-                    ps.params.push(c as char);
+                    if ps.params.len() >= 1024 {
+                        ps.params.clear();
+                        ps.st = St::IgnoreCsi;
+                    } else {
+                        ps.params.push(c as char);
+                    }
+                }
+            }
+            St::IgnoreCsi => {
+                if (0x40..=0x7e).contains(&c) {
+                    ps.st = St::Ground;
+                } else if c == 0x1b {
+                    ps.st = St::Esc;
                 }
             }
             St::Osc => {
@@ -802,15 +854,154 @@ fn feed(data: &[u8]) {
 
 // ---------------------------------------------------------------------------
 // pseudoconsole (ConPTY) e o shell
+// Bound bytes held by both the queue and a blocked writer. A paste either
+// fits in full or is rejected before copying it into the channel.
+const INPUT_LIMIT: usize = 8 * 1024 * 1024;
+static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct PendingInput(Vec<u8>);
+impl PendingInput {
+    fn reserve(bytes: &[u8]) -> Option<Self> {
+        QUEUED.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(bytes.len()).filter(|&total| total <= INPUT_LIMIT)
+        }).ok()?;
+        Some(Self(bytes.to_vec()))
+    }
+}
+impl Drop for PendingInput {
+    fn drop(&mut self) {
+        QUEUED.fetch_sub(self.0.len(), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+
+    #[test]
+    fn saturated_output_yields_and_preserves_every_byte() {
+        let (tx, rx) = sync_channel(OUTPUT_SLOTS);
+        let data: Vec<_> = (0..OUTPUT_CHUNK * OUTPUT_SLOTS).map(|i| (i % 251) as u8).collect();
+        for chunk in data.chunks(OUTPUT_CHUNK) { tx.try_send(chunk.to_vec()).unwrap(); }
+        assert!(tx.try_send(vec![0]).is_err());
+        let mut pump = OutputPump::new(rx);
+        let mut received = Vec::new();
+        assert!(pump.drain(|s| received.extend_from_slice(s), || true));
+        assert_eq!(received.len(), OUTPUT_SLICE);
+        let mut turns = 1;
+        while pump.drain(|s| received.extend_from_slice(s), || false) { turns += 1; }
+        assert!(turns >= 16);
+        assert_eq!(received, data);
+        drop(pump);
+        assert!(tx.try_send(vec![0]).is_err());
+    }
+
+    #[test]
+    fn restored_cursor_remains_inside_resized_buffer() {
+        let mut screen = Screen::default();
+        screen.init(80, 24);
+        screen.saved_x = 79;
+        screen.saved_y = 23;
+        screen.resize(10, 4);
+        screen.restore_cursor();
+        assert_eq!((screen.cx, screen.cy), (9, 3));
+        screen.put('x');
+    }
+
+    #[test]
+    fn huge_scroll_is_limited_to_the_visible_region() {
+        let mut screen = Screen::default();
+        screen.init(10, 4);
+        screen.scroll_up(i32::MAX);
+        assert_eq!(screen.history.len(), 4);
+        screen.scroll_down(i32::MAX);
+        assert_eq!(screen.main.len(), 4);
+    }
+
+    static INPUT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn stalled_pipe_does_not_block_enqueue_or_leak_budget() {
+        let _guard = INPUT_TEST.lock().unwrap();
+        let mut read = HANDLE::default();
+        let mut write = HANDLE::default();
+        unsafe { CreatePipe(&mut read, &mut write, None, 4096).unwrap(); }
+        let wr = write.0 as isize;
+        let (tx, rx) = sync_channel(1);
+        assert!(enqueue_input(&tx, &vec![1; 1024 * 1024]));
+        let writer = std::thread::spawn(move || write_input(wr, rx));
+        let (done, result) = sync_channel(1);
+        let producer = std::thread::spawn(move || {
+            // The first write exceeds the unread pipe. Wait for its queue slot.
+            let start = std::time::Instant::now();
+            while !enqueue_input(&tx, b"second") {
+                if start.elapsed().as_secs() >= 4 { return; }
+                std::thread::yield_now();
+            }
+            let _ = done.send(enqueue_input(&tx, b"third"));
+        });
+        let rejected = result.recv_timeout(std::time::Duration::from_secs(5));
+        unsafe { CloseHandle(read).unwrap(); }
+        writer.join().unwrap();
+        assert_eq!(rejected, Ok(false));
+        producer.join().unwrap();
+        assert_eq!(QUEUED.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn input_budget_is_released_after_rejection_and_disconnect() {
+        let _guard = INPUT_TEST.lock().unwrap();
+        let (tx, rx) = sync_channel(1);
+        assert!(tx.try_send(PendingInput::reserve(b"ok").unwrap()).is_ok());
+        assert!(tx.try_send(PendingInput::reserve(b"full").unwrap()).is_err());
+        assert_eq!(QUEUED.load(Ordering::Relaxed), 2);
+        assert!(PendingInput::reserve(&vec![0; INPUT_LIMIT]).is_none());
+        drop(rx);
+        assert_eq!(QUEUED.load(Ordering::Relaxed), 0);
+    }
+}
+
+fn write_input(wr: isize, writes: Receiver<PendingInput>) {
+    unsafe {
+        let pipe = HANDLE(wr as *mut c_void);
+        'writer: for bytes in writes {
+            let mut pending = bytes.0.as_slice();
+            while !pending.is_empty() {
+                let mut written = 0;
+                if WriteFile(pipe, Some(pending), Some(&mut written), None).is_err() || written == 0 {
+                    break 'writer;
+                }
+                pending = &pending[written as usize..];
+            }
+        }
+        let _ = CloseHandle(pipe);
+    }
+}
+
+fn enqueue_input(tx: &SyncSender<PendingInput>, bytes: &[u8]) -> bool {
+    bytes.is_empty() || PendingInput::reserve(bytes).is_some_and(|input| tx.try_send(input).is_ok())
+}
+
 fn send(s: &[u8]) {
-    let h = a().in_write;
-    if !h.is_invalid() && !s.is_empty() {
-        let mut n = 0;
-        unsafe {
-            let _ = WriteFile(h, Some(s), Some(&mut n), None);
+    if let Some(tx) = &a().input {
+        if !enqueue_input(tx, s) {
+            // The shell stopped accepting input. Never block the window procedure on its pipe.
+            unsafe { let _ = FlashWindow(a().hwnd, true); }
         }
     }
 }
+unsafe fn notify_terminal(message: u32) -> bool {
+    loop {
+        let hwnd = janela();
+        if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        if PostMessageW(hwnd, message, WPARAM(0), LPARAM(0)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn start_shell(start_dir: &str, cols: i32, rows: i32) -> bool {
     unsafe {
         let (mut in_read, mut in_write, mut out_read, mut out_write) = (HANDLE::default(), HANDLE::default(), HANDLE::default(), HANDLE::default());
@@ -821,7 +1012,7 @@ fn start_shell(start_dir: &str, cols: i32, rows: i32) -> bool {
         let _ = CloseHandle(in_read);
         let _ = CloseHandle(out_write);
         a().pc = hpc;
-        a().in_write = in_write;
+        // The writer thread owns the pipe after successful startup.
         let mut sz = 0usize;
         let _ = InitializeProcThreadAttributeList(LPPROC_THREAD_ATTRIBUTE_LIST::default(), 1, 0, &mut sz);
         let mut attrs = vec![0u8; sz];
@@ -882,28 +1073,38 @@ fn start_shell(start_dir: &str, cols: i32, rows: i32) -> bool {
         if ok.is_err() {
             return false;
         }
-        a().proc_ = pi.hProcess;
+        let child = std::sync::Arc::new(ChildHandle(pi.hProcess.0 as isize));
+        a().proc_ = Some(child.clone());
         let _ = CloseHandle(pi.hThread);
         // leitura da saída: junta tudo num buffer e avisa a janela (uma mensagem por vez)
+        let (input, writes) = sync_channel::<PendingInput>(256);
+        a().input = Some(input);
+        let wr = in_write.0 as isize;
+        std::thread::spawn(move || write_input(wr, writes));
+        let (tx, output) = sync_channel(OUTPUT_SLOTS);
+        a().output = Some(OutputPump::new(output));
         let rd = out_read.0 as isize;
         std::thread::spawn(move || {
             let h = HANDLE(rd as *mut c_void);
-            let mut buf = vec![0u8; 16384];
+            let mut buf = vec![0u8; OUTPUT_CHUNK];
             loop {
                 let mut n = 0u32;
                 if ReadFile(h, Some(&mut buf), Some(&mut n), None).is_err() || n == 0 {
                     break;
                 }
-                OUT.lock().unwrap().extend_from_slice(&buf[..n as usize]);
-                if !OUT_POSTED.swap(true, Ordering::SeqCst) {
-                    let _ = PostMessageW(janela(), WM_TERM_OUTPUT, WPARAM(0), LPARAM(0));
+                if tx.send(buf[..n as usize].to_vec()).is_err() {
+                    break;
+                }
+                if !notify_terminal(WM_TERM_OUTPUT) {
+                    break;
                 }
             }
+            let _ = CloseHandle(h);
         });
-        let pr = pi.hProcess.0 as isize;
         std::thread::spawn(move || {
-            WaitForSingleObject(HANDLE(pr as *mut c_void), INFINITE);
-            let _ = PostMessageW(janela(), WM_TERM_EXIT, WPARAM(0), LPARAM(0));
+            WaitForSingleObject(HANDLE(child.0 as *mut c_void), INFINITE);
+            drop(child);
+            let _ = notify_terminal(WM_TERM_EXIT);
         });
         true
     }
@@ -914,7 +1115,8 @@ fn em_execucao() -> Vec<String> {
     use comum::windows::Win32::System::Diagnostics::ToolHelp::*;
     let mut v = Vec::new();
     unsafe {
-        let shell = GetProcessId(a().proc_);
+        let Some(c) = a().proc_.as_ref() else { return v };
+        let shell = GetProcessId(HANDLE(c.0 as *mut c_void));
         if shell == 0 {
             return v;
         }
@@ -1751,6 +1953,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             0x00AE | 0x00AF if CANTOS.get().2 != 0 => return LRESULT(0),
             WM_NCPAINT if CANTOS.get().2 != 0 => return LRESULT(0),
             WM_NCACTIVATE if CANTOS.get().2 != 0 => return DefWindowProcW(h, m, w_, LPARAM(-1)),
+            WM_SETTEXT => return comum::app2d::troca_titulo(h, || DefWindowProcW(h, m, w_, l)),
             WM_NCHITTEST => return hit_test_nc(h, l),
             WM_NCLBUTTONDBLCLK if w_.0 == HTCAPTION as usize => ampliacao::alternar(h), // a mesma animação do botão verde
             WM_GETMINMAXINFO => {
@@ -1791,15 +1994,38 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 sombra_update();
                 return DefWindowProcW(h, m, w_, l); // WM_SIZE e WM_MOVE
             }
-            WM_TERM_OUTPUT => {
-                let chunk = {
-                    let mut o = OUT.lock().unwrap();
-                    OUT_POSTED.store(false, Ordering::SeqCst);
-                    std::mem::take(&mut *o)
-                };
+            WM_TERM_OUTPUT | WM_TIMER if m == WM_TERM_OUTPUT || w_.0 == OUTPUT_TIMER => {
+                let Some(mut pump) = a().output.take() else { return LRESULT(0) };
+                if pump.timed != (m == WM_TIMER) {
+                    a().output = Some(pump);
+                    return LRESULT(0);
+                }
+                if !pump.timed && pump.offset == pump.chunk.len() {
+                    // Earlier UI turns may already have consumed this notification's data.
+                    let Ok(next) = pump.rx.try_recv() else {
+                        a().output = Some(pump);
+                        return LRESULT(0);
+                    };
+                    pump.chunk = next;
+                    pump.offset = 0;
+                }
                 let before = a().scr.cwd.clone();
                 let hb = a().scr.history.len();
-                feed(&chunk);
+                let start = std::time::Instant::now();
+                let more = pump.drain(feed, || start.elapsed() >= std::time::Duration::from_millis(3));
+                if more && !pump.timed {
+                    // WM_TIMER yields to keyboard and paint even when the pipe is saturated.
+                    pump.timed = SetTimer(h, OUTPUT_TIMER, 10, None) != 0;
+                    if !pump.timed {
+                        // Each subsequent chunk has its own wakeup. Finish just this one.
+                        feed(&pump.chunk[pump.offset..]);
+                        pump.offset = pump.chunk.len();
+                    }
+                } else if !more && pump.timed {
+                    let _ = KillTimer(h, OUTPUT_TIMER);
+                    pump.timed = false;
+                }
+                a().output = Some(pump);
                 if !a().reply.is_empty() {
                     let r = std::mem::take(&mut a().reply);
                     send(r.as_bytes());
@@ -2028,12 +2254,17 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
             }
             WM_DESTROY => {
-                if !a().pc.is_invalid() {
-                    ClosePseudoConsole(a().pc);
-                    a().pc = HPCON::default();
+                JANELA.store(0, Ordering::SeqCst);
+                a().input.take();
+                let _ = KillTimer(h, OUTPUT_TIMER);
+                a().output.take();
+                if let Some(child) = a().proc_.take() {
+                    let _ = TerminateProcess(HANDLE(child.0 as *mut c_void), 0);
                 }
-                if !a().proc_.is_invalid() {
-                    let _ = TerminateProcess(a().proc_, 0);
+                if !a().pc.is_invalid() {
+                    let pc = std::mem::take(&mut a().pc).0;
+                    // Closing a pseudoconsole can wait on its output pipe.
+                    let _ = std::thread::Builder::new().spawn(move || ClosePseudoConsole(HPCON(pc)));
                 }
                 PostQuitMessage(0);
             }
@@ -2175,8 +2406,9 @@ fn main() {
         shell_name: "powershell".into(),
         run,
         pc: HPCON::default(),
-        in_write: HANDLE::default(),
-        proc_: HANDLE::default(),
+        input: None,
+        output: None,
+        proc_: None,
         high: 0,
         foto: foto.clone(),
     });

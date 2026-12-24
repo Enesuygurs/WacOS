@@ -34,7 +34,7 @@ const WM_BAT_FRAME: u32 = WM_APP + 94;
 
 // Sequoia: medidas (pt) do menu da Bateria num print do macOS Sequoia a 2x, a partir do canto de cima à esquerda do painel
 const SEQ_W: f32 = 299.0;
-const SEQ_R: f32 = 6.5;
+const SEQ_R: f32 = 7.0; // o mesmo canto dos outros menus da barra (som::menu_r)
 /// o texto e os separadores começam a 14,5 da borda (e acabam a 14,5 do outro lado)
 const SEQ_X: f32 = 14.5;
 /// linhas de base: "Bateria" e a porcentagem; a fonte de energia
@@ -102,10 +102,10 @@ struct Pal {
 }
 fn colors() -> Pal {
     if ui::dark() {
-        return Pal { tint: col(0.13, 0.13, 0.14, 0.62), text: col(1.0, 1.0, 1.0, 0.92), text2: col(1.0, 1.0, 1.0, 0.50), info: col(1.0, 1.0, 1.0, 0.82), sep: col(1.0, 1.0, 1.0, 0.12), hover: col(1.0, 1.0, 1.0, 0.10) };
+        return Pal { tint: if seq() && !liquid::system1() && comum::tema::sequoia() { crate::som::tinta_sequoia(true) } else { col(0.13, 0.13, 0.14, 0.62) }, text: col(1.0, 1.0, 1.0, 0.92), text2: col(1.0, 1.0, 1.0, 0.50), info: col(1.0, 1.0, 1.0, 0.82), sep: col(1.0, 1.0, 1.0, 0.12), hover: col(1.0, 1.0, 1.0, 0.10) };
     }
     Pal {
-        tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) },
+        tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else if seq() && !liquid::system1() && comum::tema::sequoia() { crate::som::tinta_sequoia(false) } else { col(0.97, 0.97, 0.98, 0.66) },
         text: col(0.0, 0.0, 0.0, 0.86),
         text2: col(0.0, 0.0, 0.0, 0.48),
         // Sequoia: as linhas de 12 pt são um pouco mais claras que o título (print do Mac: 0,77 contra 0,86 de preto)

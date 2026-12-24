@@ -20,7 +20,7 @@ use comum::windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
-use comum::{from_pcwstr, pc, wz};
+use comum::{from_pcwstr, pc, tr_pick, wz};
 
 use crate::zip_vfs::{Archive, Entry};
 
@@ -131,8 +131,9 @@ pub fn open(owner: HWND, path: &str) {
                 let _ = SetFocus(window);
             }
             Err(error) => {
-                let message = wz(&format!("Could not open ZIP browser.\n{error}"));
-                MessageBoxW(owner, pc(&message), w!("ZIP Archive"), MB_ICONERROR);
+                let message = wz(&format!("{}\n{error}", tr_pick("Não foi possível abrir o arquivo ZIP.", "Could not open ZIP browser.")));
+                let title = wz(&tr_pick("Arquivo ZIP", "ZIP Archive"));
+                MessageBoxW(owner, pc(&message), pc(&title), MB_ICONERROR);
             }
         }
     }
@@ -184,7 +185,7 @@ unsafe fn create_browser(owner: HWND, path: PathBuf) -> Result<HWND, Box<dyn std
         let preview = control(
             window,
             w!("EDIT"),
-            w!("Select a file and choose Quick Look."),
+            pc(&wz(&tr_pick("Selecione um arquivo e escolha Visualização Rápida.", "Select a file and choose Quick Look."))),
             0,
             WS_EX_CLIENTEDGE,
             WS_TABSTOP
@@ -202,15 +203,15 @@ unsafe fn create_browser(owner: HWND, path: PathBuf) -> Result<HWND, Box<dyn std
         let status = control(
             window,
             w!("STATIC"),
-            w!("Reading ZIP archive..."),
+            pc(&wz(&tr_pick("Lendo o arquivo ZIP…", "Reading ZIP archive..."))),
             0,
             WINDOW_EX_STYLE(0),
             WINDOW_STYLE(0),
         )?;
-        let up = button(window, w!("Up"), UP)?;
-        let open = button(window, w!("Open Folder"), OPEN)?;
-        let quick_look = button(window, w!("Quick Look"), PREVIEW)?;
-        let extract = button(window, w!("Extract Selected..."), EXTRACT)?;
+        let up = button(window, &tr_pick("Acima", "Up"), UP)?;
+        let open = button(window, &tr_pick("Abrir Pasta", "Open Folder"), OPEN)?;
+        let quick_look = button(window, &tr_pick("Visualização Rápida", "Quick Look"), PREVIEW)?;
+        let extract = button(window, &tr_pick("Extrair Seleção…", "Extract Selected..."), EXTRACT)?;
         let (request, requests) = mpsc::channel();
         let (responses, response) = mpsc::channel();
         let closed = Arc::new(AtomicBool::new(false));
@@ -282,15 +283,39 @@ unsafe fn control(
     Ok(handle)
 }
 
-unsafe fn button(window: HWND, label: PCWSTR, id: usize) -> comum::windows::core::Result<HWND> {
+unsafe fn button(window: HWND, label: &str, id: usize) -> comum::windows::core::Result<HWND> {
     control(
         window,
         w!("BUTTON"),
-        label,
+        pc(&wz(label)),
         id,
         WINDOW_EX_STYLE(0),
         WS_TABSTOP,
     )
+}
+
+/// mensagens do leitor de ZIP (português, inglês); o leitor devolve sempre a inglesa
+const ERROS_ZIP: &[(&str, &str)] = &[
+    ("Este ZIP tem itens demais.", "This ZIP contains too many entries."),
+    ("Este ZIP tem nomes em conflito.", "This ZIP contains conflicting names."),
+    ("Um item do ZIP é arquivo e pasta ao mesmo tempo.", "A ZIP member is both a file and a folder."),
+    ("Selecione um arquivo para ver a prévia.", "Select a file to preview."),
+    ("A Visualização Rápida só mostra arquivos de texto dentro de ZIPs.", "Quick Look supports text files inside ZIPs."),
+    ("Selecione itens da pasta atual do ZIP.", "Select entries from the current ZIP folder."),
+    ("Um item do ZIP não tem o tamanho declarado.", "A ZIP entry did not match its declared size."),
+    ("Extração cancelada.", "Extraction cancelled."),
+    ("Escolha um destino sem links nem junções.", "Choose a destination without links or junctions."),
+    ("Escolha uma pasta de destino com caminho completo.", "Choose an absolute destination folder."),
+    ("Não há nome livre para a pasta de extração.", "No free extraction folder name."),
+    ("O arquivo não está mais disponível.", "The archive is no longer available."),
+];
+
+/// a mensagem de erro no idioma do sistema; as do Windows já vêm traduzidas e passam direto
+fn erro_zip(message: &str) -> String {
+    match ERROS_ZIP.iter().find(|(_, en)| *en == message) {
+        Some((pt, en)) => tr_pick(pt, en),
+        None => message.to_string(),
+    }
 }
 
 fn set_text(window: HWND, text: &str) {
@@ -390,7 +415,7 @@ impl Browser {
 
     fn send(&mut self, request: Request, message: &str) {
         if self.request.send(request).is_err() {
-            set_text(self.status, "The archive is no longer available.");
+            set_text(self.status, &erro_zip("The archive is no longer available."));
             return;
         }
         self.busy = true;
@@ -419,12 +444,12 @@ impl Browser {
                     self.preview,
                     &text.replace("\r\n", "\n").replace('\n', "\r\n"),
                 );
-                set_text(self.status, "Quick Look");
+                set_text(self.status, &tr_pick("Visualização Rápida", "Quick Look"));
             }
             Response::Extracted(path) => {
-                set_text(self.status, &format!("Extracted to {}", path.display()))
+                set_text(self.status, &tr_pick("Extraído para {}", "Extracted to {}").replace("{}", &path.display().to_string()))
             }
-            Response::Error(error) => set_text(self.status, &error),
+            Response::Error(error) => set_text(self.status, &erro_zip(&error)),
         }
         self.update_buttons();
         if focus_list {
@@ -437,8 +462,8 @@ impl Browser {
         self.rows = rows;
         let location = self.folder.display();
         set_text(self.location, &format!("{}\\{location}", self.name));
-        set_text(self.preview, "Select a file and choose Quick Look.");
-        set_text(self.status, &format!("{} items", self.rows.len()));
+        set_text(self.preview, &tr_pick("Selecione um arquivo e escolha Visualização Rápida.", "Select a file and choose Quick Look."));
+        set_text(self.status, &tr_pick("{} itens", "{} items").replace("{}", &self.rows.len().to_string()));
         unsafe {
             SendMessageW(self.list, WM_SETREDRAW, WPARAM(0), LPARAM(0));
             SendMessageW(self.list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
@@ -468,7 +493,7 @@ impl Browser {
                 if inserted.0 < 0 {
                     SendMessageW(self.list, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
                     self.rows.clear();
-                    set_text(self.status, "Could not display the ZIP folder.");
+                    set_text(self.status, &tr_pick("Não foi possível mostrar a pasta do ZIP.", "Could not display the ZIP folder."));
                     break;
                 }
             }
@@ -483,18 +508,18 @@ impl Browser {
         }
         if id == UP {
             if let Some(parent) = self.folder.parent() {
-                self.send(Request::List(parent.to_path_buf()), "Reading folder...");
+                self.send(Request::List(parent.to_path_buf()), &tr_pick("Lendo a pasta…", "Reading folder..."));
             }
             return;
         }
         let selected = self.selected();
         match (id, selected.as_slice()) {
             (OPEN | LIST, [entry]) if entry.directory => {
-                self.send(Request::List(entry.path.clone()), "Reading folder...");
+                self.send(Request::List(entry.path.clone()), &tr_pick("Lendo a pasta…", "Reading folder..."));
             }
             (PREVIEW | LIST, [entry]) if !entry.directory => {
                 set_text(self.preview, "");
-                self.send(Request::Preview(entry.path.clone()), "Loading preview...");
+                self.send(Request::Preview(entry.path.clone()), &tr_pick("Carregando a prévia…", "Loading preview..."));
             }
             (EXTRACT, _) if !selected.is_empty() => {
                 let selection = selected.iter().map(|entry| entry.path.clone()).collect();
@@ -505,7 +530,7 @@ impl Browser {
                             selection,
                             destination,
                         },
-                        "Extracting selected entries...",
+                        &tr_pick("Extraindo os itens selecionados…", "Extracting selected entries..."),
                     ),
                     Ok(None) => {}
                     Err(error) => set_text(self.status, &error.to_string()),
@@ -521,7 +546,7 @@ unsafe fn pick_destination(owner: HWND) -> comum::windows::core::Result<Option<P
     dialog.SetOptions(
         dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
     )?;
-    dialog.SetTitle(w!("Choose where to extract selected entries"))?;
+    dialog.SetTitle(pc(&wz(&tr_pick("Escolha onde extrair os itens selecionados", "Choose where to extract selected entries"))))?;
     if let Err(error) = dialog.Show(owner) {
         // HRESULT_FROM_WIN32(ERROR_CANCELLED)
         return if error.code() == comum::windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) {

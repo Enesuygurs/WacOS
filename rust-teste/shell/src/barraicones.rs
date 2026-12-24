@@ -386,7 +386,7 @@ pub fn ordered_visible(icons: &[TrayIcon]) -> Vec<usize> {
     let vis: Vec<usize> = (0..icons.len())
         .filter(|&i| {
             let t = &icons[i];
-            !t.hidden && !t.icon.0.is_null() && menubar::is_shown(t) && !crate::tray::is_privacy(t)
+            !t.hidden && !t.icon.0.is_null() && menubar::is_shown(t) && !crate::tray::is_privacy(t) && !crate::tray::hidden_by_option(t)
         })
         .collect();
     let saved = load_order();

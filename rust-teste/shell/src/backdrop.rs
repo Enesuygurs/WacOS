@@ -117,6 +117,10 @@ pub fn liquid() -> bool {
 pub fn real() -> bool {
     STYLE.get().real && rg::active()
 }
+/// vidro real ativo no monitor desta janela? Fora do monitor da montagem a peça fica no fosco (issue #538)
+pub fn real_em(h: HWND) -> bool {
+    real() && rg::no_monitor(h)
+}
 // ---------------------------------------------------------------------------
 // efeitos do D2D descritos para a Composição (o que o Win2D faria)
 /// desvio-padrão do desfoque (DIP): atrás do vidro o fundo vira mancha
@@ -1270,6 +1274,7 @@ pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: C
     if let Ok(g) = ui::d2d().CreateRoundedRectangleGeometry(&comum::rr(r, radius, radius)) {
         let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(g.into())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
         dc.PushLayer(&lp, None);
+        drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask)); // o D2D guarda a própria referência
         dc.SetTransform(&mat::ident()); // o fundo está em px da tela da foto
         dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         dc.SetTransform(&t);

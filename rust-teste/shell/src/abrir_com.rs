@@ -1,7 +1,7 @@
 //! "Abrir com", "Como você deseja abrir este arquivo?" e "O Windows não pode abrir este arquivo": as três são a
-//! janela do OpenWith.exe. Quando ela aparece (semwin.rs, pelo nome do processo), sai da tela; uma thread acha o
-//! arquivo (a linha de comando do OpenWith.exe; aberto pelo COM, com -Embedding, a seleção do Explorador com a mesma
-//! extensão) e a folha "Escolher Aplicativo" do Mac aparece no lugar: os apps registrados para a extensão (os
+//! janela do OpenWith.exe. A folha "Escolher Aplicativo" só substitui pedidos ligados a um arquivo:
+//! pelo caminho na linha de comando, ou pela seleção do Explorador que é dono da janela do COM.
+//! Os apps registrados para a extensão (os
 //! recomendados em cima, com ícones), busca, "Sempre Abrir Com" (o mesmo de comum::abrircom, que o Finder usa) e
 //! "Outro…" (o diálogo de abrir na pasta dos programas). A janela do Windows fecha. Sem arquivo, ela volta.
 //! `abrir_com_mac=0` desliga.
@@ -23,7 +23,7 @@ use comum::*;
 use crate::folha::{self, Ctl, Evento, Folha, Icone, Linha};
 use crate::{liquid, log, semwin, shell, ui};
 
-static VISTOS: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+static ABRINDO: Mutex<Option<HashSet<(u32, isize)>>> = Mutex::new(None);
 
 pub fn ligado() -> bool {
     shell::setting("abrir_com_mac", "1") != "0" && !liquid::leopard()
@@ -41,53 +41,62 @@ pub fn olhar(h: HWND, _cls: &str) {
         return;
     }
     unsafe {
-        // só a janela principal (com título e visível de verdade), uma vez por processo
+        // Só a janela principal, não as janelas auxiliares sem tamanho.
         let mut r = RECT::default();
         let _ = GetWindowRect(h, &mut r);
         if r.right - r.left < 120 || r.bottom - r.top < 80 {
             return;
         }
     }
-    {
-        let mut g = VISTOS.lock().unwrap();
-        let v = g.get_or_insert_with(HashSet::new);
-        if v.len() > 64 {
-            v.clear();
-        }
-        if !v.insert(pid) {
-            return;
-        }
-    }
-    if semwin::tira_da_tela(h).is_none() {
+    let hh = h.0 as isize;
+    let dono = unsafe { GetWindow(h, GW_OWNER).unwrap_or_default().0 as isize };
+    if !ABRINDO.lock().unwrap().get_or_insert_with(HashSet::new).insert((pid, hh)) {
         return;
     }
-    let hh = h.0 as isize;
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let h = HWND(hh as *mut _);
         let cmd = linha_de_comando(pid).unwrap_or_default();
         let mut arq = arquivo_da_linha(&cmd);
-        if arq.is_none() {
-            // aberto pelo COM (-Embedding): a extensão vem do texto da janela; o arquivo, da seleção do Explorador
+        if arq.is_none() && dono != 0 && semwin::exe_de(HWND(dono as *mut _)) == "explorer.exe" {
             let ext = extensao_da_janela(h);
-            arq = semwin::selecao_provavel(|e| e.sel.len() == 1 && (ext.is_empty() || e.sel[0].to_lowercase().ends_with(&ext))).map(|e| e.sel[0].clone());
+            if !ext.is_empty() {
+                arq = semwin::exploradores().into_iter().find_map(|e| arquivo_do_explorador(dono, &ext, e.h, &e.sel).map(str::to_owned));
+            }
         }
-        CoUninitialize();
-        let Some(arq) = arq else {
-            log!("abrir com: não achei o arquivo (linha '{cmd}'); fica a do Windows");
-            semwin::devolve(h);
-            return;
-        };
+        if ci.is_ok() {
+            CoUninitialize();
+        }
         shell::na_interface(Box::new(move || {
+            if let Some(vistos) = ABRINDO.lock().unwrap().as_mut() {
+                vistos.remove(&(pid, hh));
+            }
+            let Some(arq) = arq else { return }; // escolha de padrão sem arquivo: fica no Windows
             let h = HWND(hh as *mut _);
+            let mut atual = 0u32;
+            if !ligado() || !IsWindowVisible(h).as_bool() || GetWindowThreadProcessId(h, Some(&mut atual)) == 0 || atual != pid {
+                return;
+            }
+            if semwin::tira_da_tela(h).is_none() {
+                return;
+            }
             if escolher_aplicativo(&arq, HWND::default()) {
                 let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
-                log!("abrir com: \"{arq}\" na folha Escolher Aplicativo");
+                log!("abrir com: {arq} na folha Escolher Aplicativo");
             } else {
                 semwin::devolve(h);
             }
         }));
     });
+}
+fn arquivo_do_explorador<'a>(dono: isize, ext: &str, janela: isize, sel: &'a [String]) -> Option<&'a str> {
+    if dono == 0 || janela != dono || ext.is_empty() {
+        return None;
+    }
+    match sel {
+        [arquivo] if arquivo.to_lowercase().ends_with(ext) => Some(arquivo),
+        _ => None,
+    }
 }
 /// a linha de comando de outro processo (NtQueryInformationProcess, ProcessCommandLineInformation = 60)
 pub fn linha_de_comando(pid: u32) -> Option<String> {
@@ -322,6 +331,16 @@ fn outro(arq: String) {
 #[cfg(test)]
 mod testes {
     use super::*;
+    #[test]
+    fn selecao_exige_o_explorador_dono_e_uma_extensao() {
+        let sel = [r"C:\Files\Manual.PDF".to_string()];
+        assert_eq!(arquivo_do_explorador(7, ".pdf", 7, &sel), Some(sel[0].as_str()));
+        assert_eq!(arquivo_do_explorador(7, ".pdf", 9, &sel), None);
+        assert_eq!(arquivo_do_explorador(0, ".pdf", 0, &sel), None);
+        assert_eq!(arquivo_do_explorador(7, "", 7, &sel), None);
+        assert_eq!(arquivo_do_explorador(7, ".txt", 7, &sel), None);
+        assert_eq!(arquivo_do_explorador(7, ".pdf", 7, &[sel[0].clone(), sel[0].clone()]), None);
+    }
     #[test]
     fn extensao() {
         assert_eq!(extensao_no_texto("Select an app to open this .txt file"), Some(".txt".into()));

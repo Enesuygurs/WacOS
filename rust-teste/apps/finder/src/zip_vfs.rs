@@ -11,6 +11,7 @@ use comum::windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
 };
+use comum::tr_pick;
 use zip::ZipArchive;
 
 const MAX_ENTRIES: usize = 150_000;
@@ -167,7 +168,7 @@ impl Archive {
             return Err(invalid("Quick Look supports text files inside ZIPs."));
         }
         if truncated {
-            text.push_str("\n\n[Preview truncated]");
+            text.push_str(&format!("\n\n[{}]", tr_pick("Prévia cortada", "Preview truncated")));
         }
         Ok(text)
     }
@@ -230,6 +231,16 @@ impl Archive {
     }
 }
 
+/// nome da pasta criada na extração: "Arquivos extraídos", "Arquivos extraídos (2)"…
+fn extraction_folder_name(number: usize) -> String {
+    let name = tr_pick("Arquivos extraídos", "Extracted files");
+    if number == 1 {
+        name
+    } else {
+        format!("{name} ({number})")
+    }
+}
+
 fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
     if cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::new(
@@ -284,12 +295,7 @@ impl Output {
             .map(pin_directory)
             .collect::<io::Result<_>>()?;
         for number in 1..=1000 {
-            let name = if number == 1 {
-                "Extracted files".into()
-            } else {
-                format!("Extracted files ({number})")
-            };
-            let root = destination.join(name);
+            let root = destination.join(extraction_folder_name(number));
             match fs::create_dir(&root) {
                 Ok(()) => {
                     let handle = pin_directory(&root)?;
@@ -443,7 +449,7 @@ mod tests {
         ]);
         let text = zip.preview(Path::new("large.txt")).unwrap();
         assert_eq!(text.lines().next().unwrap().len(), PREVIEW_BYTES as usize);
-        assert!(text.ends_with("[Preview truncated]"));
+        assert!(text.ends_with(&format!("[{}]", tr_pick("Prévia cortada", "Preview truncated"))));
         assert_eq!(zip.preview(Path::new("short.txt")).unwrap(), "Hello");
         assert!(zip.preview(Path::new("binary.bin")).is_err());
     }
@@ -492,7 +498,7 @@ mod tests {
     #[test]
     fn cancellation_cleans_up_new_output_and_keeps_prior_output() {
         let fixture = Fixture::new();
-        let prior = fixture.0.join("Extracted files");
+        let prior = fixture.0.join(extraction_folder_name(1));
         fs::create_dir(&prior).unwrap();
         fs::write(prior.join("original.txt"), "keep").unwrap();
         let mut zip = fixture.archive(&[("other.txt", b"other")]);
@@ -509,7 +515,7 @@ mod tests {
             fs::read_to_string(prior.join("original.txt")).unwrap(),
             "keep"
         );
-        assert!(!fixture.0.join("Extracted files (2)").exists());
+        assert!(!fixture.0.join(extraction_folder_name(2)).exists());
     }
 
     #[test]

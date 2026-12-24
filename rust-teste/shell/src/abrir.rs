@@ -118,7 +118,13 @@ fn frame_liq(it: &mut Item, dt: f32) -> bool {
             let _ = DwmUpdateThumbnailProperties(it.bar, &pb);
         }
     }
-    q.movendo || q.t < 0.99
+    // A janela de verdade fica escondida (cloak) até aqui: só a miniatura aparece e arrastar não pega nada. Antes ela só
+    // voltava com a mola parada de todo (q.movendo), e a mola passava muito tempo andando menos de um pixel: a janela
+    // parecia aberta, mas não dava para arrastar (Settings, Finder; vídeo de 21/12). Chegou a 1 px do lugar, já opaca:
+    // acabou
+    let falta = (sh.left - it.vis.left as f32).abs().max((sh.top - it.vis.top as f32).abs()).max((sh.right - it.vis.right as f32).abs()).max((sh.bottom - it.vis.bottom as f32).abs());
+    let chegou = falta < 1.0 && q.presence > 0.99 && q.t >= 0.97;
+    !chegou && (q.movendo || q.t < 0.99)
 }
 /// um quadro por atualização da tela (DwmFlush), fora da thread principal: liso mesmo com o Shell ocupado
 fn worker() {
@@ -223,7 +229,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 items.retain(|it| {
                     let hw = HWND(it.h as *mut _);
                     let gone = !IsWindow(hw).as_bool() || IsIconic(hw).as_bool() || !IsWindowVisible(hw).as_bool();
-                    if gone || now - it.t0 > dur() + if it.liq { 1500.0 } else { 700.0 } {
+                    if gone || now - it.t0 > dur() + if it.liq { 1000.0 } else { 700.0 } {
                         log!("abrir: miniatura presa removida ({:.0} ms{})", now - it.t0, if gone { ", janela sumiu" } else { "" });
                         unreg(it);
                         if !gone {
@@ -263,6 +269,7 @@ fn ready() -> bool {
 }
 /// a DLL avisou que a janela `h` (e a barra separada `bar`, se houver) está pronta e escondida
 pub fn open(h: HWND, bar: HWND) {
+    crate::memoria::acordar_janela(h, "janela abrindo");
     TAHOE.store(liquid::on(), Ordering::Relaxed);
     if anim::reduce_motion() || shell::setting("animar_janelas", "1") != "1" || progresso::owns(h) {
         show(h); // Reduzir Movimento: a janela aparece na hora

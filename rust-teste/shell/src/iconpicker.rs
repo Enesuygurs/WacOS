@@ -393,7 +393,7 @@ fn apply_online_icon(entry: IconEntry) {
                     err = tr_pick("Não foi possível aplicar este formato de ícone.", "Could not apply this icon format.");
                 }
             }
-            Err(e) => err = e,
+            Err(e) => err = icones_online::error_text(&e),
         }
         if ok {
             apps::avisar_icone_mudou();
@@ -1036,7 +1036,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                         ensure_visible_thumbs();
                     }
                     Err(e) => {
-                        p.status = format!("{} {e}", tr_pick("Erro ao carregar catálogo:", "Catalog load error:"));
+                        p.status = format!("{} {}", tr_pick("Erro ao carregar catálogo:", "Catalog load error:"), icones_online::error_text(&e));
                         log!("iconpicker: erro catálogo: {e}");
                     }
                 }
@@ -1095,7 +1095,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                         ensure_visible_thumbs();
                     }
                     Err(e) => {
-                        p.status = format!("macOSicons: {e}");
+                        p.status = format!("macOSicons: {}", icones_online::error_text(&e));
                     }
                 }
                 paint();

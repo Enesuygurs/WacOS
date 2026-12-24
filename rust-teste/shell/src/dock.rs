@@ -186,8 +186,12 @@ pub fn fixar_pastas(paths: &[String]) -> usize {
 /// prévia das janelas (issue #467): o app sob o ponteiro, ou nenhum
 fn atualiza_previa(hv: i32) {
     let st = d();
-    if hv < 0 || st.dragging || st.press >= 0 || !crate::previa::ligado() {
-        crate::previa::solta();
+    if hv < 0 || st.dragging || st.press >= 0 || ctxmenu::is_open() || !crate::previa::ligado() {
+        if ctxmenu::is_open() {
+            crate::previa::esconde_ja();
+        } else {
+            crate::previa::solta();
+        }
         return;
     }
     let Some(&it) = st.items.get(hv as usize) else {
@@ -220,7 +224,7 @@ fn pasta_icone_nome(path: &str) -> String {
     format!("Pasta {nome} {h:08x}")
 }
 /// o desenho do pacote para a pasta: as conhecidas têm glifo próprio (como no Mac); as demais, a pasta azul comum
-fn folder_icon(path: &str) -> &'static str {
+pub(crate) fn folder_icon(path: &str) -> &'static str {
     let a = path.trim_end_matches('\\').to_lowercase();
     let eq = |id: &GUID| {
         let k = menubar::known_folder(id);
@@ -1749,8 +1753,13 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
     if st != "padrao" {
         ui::style_icon(a.iw, a.ih, &mut base, &st);
     }
-    let b = if base.is_empty() { None } else { ui::bitmap(rt, a.iw, a.ih, &base) };
-    d().bmps.insert(key, b.clone());
+    if base.is_empty() {
+        return None;
+    }
+    let b = ui::bitmap(rt, a.iw, a.ih, &base);
+    if b.is_some() {
+        d().bmps.insert(key, b.clone());
+    }
     b
 }
 /// magnification weight for distance d (in units of the reach): smoothstep when physics=true, else classic cos²
@@ -1780,11 +1789,17 @@ const HOP_MS_BASE: f64 = 620.0;
 fn hop_ms() -> f64 {
     HOP_MS_BASE / anim::rapidez() as f64
 }
-fn bounce_hop(ms: f64, period: f64) -> f32 {
+#[derive(Clone, Copy, Debug)]
+enum BounceCurve {
+    Classic,
+    Liquid,
+}
+
+fn bounce_hop(ms: f64, period: f64, curve: BounceCurve) -> f32 {
     if !ms.is_finite() || ms <= 0.0 || period <= 0.0 {
         return 0.0;
     }
-    if comum::liquido::em_tudo() && !anim::reduce_motion() {
+    if matches!(curve, BounceCurve::Liquid) {
         // "Animações líquidas": cada pulo é o impulso de uma mola do rust-glass (BOUNCY, amortecimento 0,68): sobe
         // rápido, desacelera e pousa no fim do pulo (o primeiro zero do seno amortecido cai no fim do período)
         let u = (ms / period).rem_euclid(1.0) as f32;
@@ -1837,21 +1852,28 @@ fn attention_phase(elapsed: f64, pulo_mac: bool) -> Option<f64> {
         (0.0..(3.0 * hop_ms())).contains(&elapsed).then_some(elapsed)
     }
 }
+#[derive(Clone, Copy)]
+struct BounceOptions {
+    launch_anim: bool,
+    pulo_mac: bool,
+    curve: BounceCurve,
+}
+
 fn bounce_offset_with(
     a: &App,
     now: f64,
     tile: f32,
-    launch_anim: bool,
-    pulo_mac: bool,
+    options: BounceOptions,
     bounce_tail: &mut HashMap<String, (f64, f64, f32)>,
     nudge: &mut HashMap<String, f64>,
 ) -> f32 {
+    let BounceOptions { launch_anim, pulo_mac, curve } = options;
     if a.launched_at > 0.0 && launch_anim {
         let dt = now - a.launched_at;
         if dt < (13.0 * hop_ms()) {
             let end = bounce_end_of_hop(a.launched_at, now, hop_ms()).min(a.launched_at + (13.0 * hop_ms()));
             bounce_tail.insert(a.id.clone(), (a.launched_at, end, 0.5));
-            return -bounce_hop(dt, hop_ms()) * tile * 0.5;
+            return -bounce_hop(dt, hop_ms(), curve) * tile * 0.5;
         }
     }
     if a.attention_at > 0.0 {
@@ -1861,19 +1883,19 @@ fn bounce_offset_with(
             let end = bounce_end_of_hop(origin, now, hop_ms());
             let end = if pulo_mac { end } else { end.min(a.attention_at + (3.0 * hop_ms())) };
             bounce_tail.insert(a.id.clone(), (origin, end, 0.65));
-            return -bounce_hop(phase, hop_ms()) * tile * 0.65;
+            return -bounce_hop(phase, hop_ms(), curve) * tile * 0.65;
         }
     }
     if let Some(&(orig, end, amp)) = bounce_tail.get(&a.id) {
         if now < end {
-            return -bounce_hop(now - orig, hop_ms()) * tile * amp;
+            return -bounce_hop(now - orig, hop_ms(), curve) * tile * amp;
         }
         bounce_tail.remove(&a.id);
     }
     if let Some(&n) = nudge.get(&a.id) {
         let dt = now - n;
         if dt < hop_ms() {
-            return -bounce_hop(dt, hop_ms()) * tile * 0.45;
+            return -bounce_hop(dt, hop_ms(), curve) * tile * 0.45;
         }
         nudge.remove(&a.id);
     }
@@ -1884,7 +1906,13 @@ fn bounce_offset(a: &App) -> f32 {
     let tile = d().tile;
     let launch_anim = shell::setting("animar_abertura", "1") == "1";
     let st = d();
-    bounce_offset_with(a, now, tile, launch_anim, st.pulo_mac, &mut st.bounce_tail, &mut st.nudge)
+    let curve = if comum::liquido::em_tudo() && !anim::reduce_motion() {
+        BounceCurve::Liquid
+    } else {
+        BounceCurve::Classic
+    };
+    let options = BounceOptions { launch_anim, pulo_mac: st.pulo_mac, curve };
+    bounce_offset_with(a, now, tile, options, &mut st.bounce_tail, &mut st.nudge)
 }
 fn bounce_animating_at(
     apps: &[App],
@@ -2007,7 +2035,9 @@ fn want_hidden() -> bool {
         d().cover_at = now;
         d().covered = window_over_dock();
     }
-    (!d().smart || d().covered) && !near_edge && d().press < 0 && d().ext_x < 0.0
+    // a prévia das janelas aberta com o ponteiro em cima: o Dock fica (no vídeo de 21/12 ele se escondia com a janela
+    // que o cobria e a prévia ficava sozinha no meio da tela)
+    (!d().smart || d().covered) && !near_edge && d().press < 0 && d().ext_x < 0.0 && !crate::previa::sob_ponteiro()
 }
 fn bounce_animating(nw: f64) -> bool {
     let launch_anim = shell::setting("animar_abertura", "1") == "1";
@@ -2044,11 +2074,23 @@ fn animating() -> bool {
 /// de sempre (sem as animações líquidas, sem o vidro real ou com o shader recusado)
 /// quantas vezes a janela do vidro do Dock mudou de lugar ou tamanho (o resumo de 10 s do vidro real)
 pub static VIDRO_TROCAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// issue #1093: a janela do vidro da Composição é maior que o Dock (dock_liq_margem: 41 DIP de cada lado, para a
+/// sombra) e essa margem invisível engolia os cliques das janelas de baixo. Os cliques do Dock são da janela dos ícones
+/// (a região dela cobre a barra); a do vidro não trata nenhum, então deixa todos passarem. Para outro processo só os dois
+/// estilos juntos funcionam (WS_EX_TRANSPARENT sozinho ou HTTRANSPARENT não). Medido 23/12: a Composição continua
+/// desenhando numa janela WS_EX_NOREDIRECTIONBITMAP com WS_EX_LAYERED sem SetLayeredWindowAttributes, e WindowFromPoint
+/// passa a dar a de baixo. Só nas janelas da Composição: o acrílico antigo (GDI) com WS_EX_LAYERED sumiria
+const VIDRO_SEM_CLIQUE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
 fn dock_liq_margem(k: f32) -> i32 {
     if !comum::liquido::ligado() || !backdrop::real() || comum::liquido_gpu::falhou() {
         return 0;
     }
     (41.0 * k).round() as i32
+}
+/// a parte do ícone apertado que o vidro acompanha: só a que fica dentro da barra. O ícone ampliado passa muito do alto
+/// dela, e o vidro esticava até lá: a barra ficava alta de repente e era cortada na margem da janela
+fn area_do_toque(bg: RectF, pad: f32, tile: f32, cx: f32, size: f32) -> RectF {
+    rf(cx - size / 2.0, bg.top + pad, cx + size / 2.0, bg.top + pad + tile)
 }
 unsafe fn dock_liq(w: i32, h: i32, rad: f32, k: f32) -> bool {
     use comum::liquido::{Corner, Material, Vidro, V2};
@@ -2094,6 +2136,7 @@ unsafe fn dock_liq(w: i32, h: i32, rad: f32, k: f32) -> bool {
         let p = pjan(screen_to_local(c));
         let o = pjan(screen_to_local(st.press_pt));
         let dentro = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        let r = jan(area_do_toque(bg, pad_top(), st.tile, it.cx, it.size));
         let e = comum::liquido::Entrada { rect: r, held, hovered: dentro, pressed: std::mem::take(&mut st.liq_desceu), pointer: Some(p), press_origin: o };
         let a = st.liq_toque.update(&e, 1.0, dt);
         st.liq_mov = a.movendo;
@@ -2188,7 +2231,7 @@ unsafe fn tenta_vidro(st: &mut D) {
     st.vidro_tentado = agora.max(1);
     let hi = HINSTANCE(GetWindowLongPtrW(st.icons, GWLP_HINSTANCE) as *mut _);
     let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
-    let Ok(nb) = CreateWindowExW(ex, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None) else { return };
+    let Ok(nb) = CreateWindowExW(ex | VIDRO_SEM_CLIQUE, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None) else { return };
     if !backdrop::attach(nb) {
         let _ = DestroyWindow(nb);
         return;
@@ -2240,7 +2283,9 @@ fn paint_back() {
         }
         let was_visible = IsWindowVisible(st.back).as_bool();
         let same = st.bg.left == st.last_bg.left && st.bg.top == st.last_bg.top && st.bg.right == st.last_bg.right && st.bg.bottom == st.last_bg.bottom;
-        if same && was_visible && !st.liq_mov && st.liq_idx < 0 {
+        // o vidro real ligou ou desligou com o Dock parado: a margem da sombra mudou e a janela só crescia no clique seguinte
+        let margem_igual = !st.glass || st.liq_margem == dock_liq_margem(k);
+        if same && was_visible && margem_igual && !st.liq_mov && st.liq_idx < 0 {
             return;
         }
         // Ao reaparecer (ex.: ocultar automático sobre app maximizado/tela cheia), garante que o Dock volte ao topo
@@ -2719,6 +2764,18 @@ unsafe fn path(pts: &[Ponto], filled: bool) -> Option<ID2D1PathGeometry> {
     sk.Close().ok()?;
     Some(g)
 }
+fn should_position_icons(first_layout: bool, region_moved: bool, geometry_changed: bool, visible: bool) -> bool {
+    first_layout || (region_moved && geometry_changed) || !visible
+}
+
+#[test]
+fn hidden_dock_icons_return_even_when_the_clip_region_has_not_moved() {
+    assert!(should_position_icons(false, false, false, false));
+    assert!(!should_position_icons(false, false, false, true));
+    assert!(should_position_icons(true, true, false, true));
+    assert!(should_position_icons(false, true, true, true));
+}
+
 pub fn paint() {
     each(paint_v); // PR #355: em todos os Docks
 }
@@ -2829,18 +2886,18 @@ fn paint_v() {
     }
     unsafe {
         let moved = want != st.win;
+        let first = st.win.right <= st.win.left || st.win.bottom <= st.win.top;
+        let mut cur = RECT::default();
         if moved {
             // a janela fica sempre com a faixa inteira; só a região (onde ela recebe o mouse) muda
-            let first = st.win.right <= st.win.left || st.win.bottom <= st.win.top;
             st.win = want;
             SetWindowRgn(st.icons, CreateRectRgn(want.left, want.top, want.right, want.bottom), false);
-            let mut cur = RECT::default();
             let _ = GetWindowRect(st.icons, &mut cur);
-            if first || cur != strip || !IsWindowVisible(st.icons).as_bool() {
-                ui::gpu_offset(&st.gi, 0.0, 0.0);
-                let _ = SetWindowPos(st.icons, HWND_TOPMOST, strip.left, strip.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                menus_por_cima();
-            }
+        }
+        if should_position_icons(first, moved, cur != strip, IsWindowVisible(st.icons).as_bool()) {
+            ui::gpu_offset(&st.gi, 0.0, 0.0);
+            let _ = SetWindowPos(st.icons, HWND_TOPMOST, strip.left, strip.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            menus_por_cima();
         }
     }
     paint_back();
@@ -3634,7 +3691,9 @@ fn context_menu(i: usize) {
         m.push(mi(&tr("Mostrar Todas as Janelas"), 13));
         m.push(mi(&tr("Ocultar"), 14));
         if !a.finder {
-            m.push(mi(&tr("Encerrar"), 15));
+            // com o Alt (o Option do Mac) segurado, o item vira o Forçar Encerrar
+            let forcar = unsafe { comum::windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x12) } < 0;
+            m.push(if forcar { mi(&tr("Forçar Encerrar"), 25) } else { mi(&tr("Encerrar"), 15) });
         }
     } else {
         m.push(mi(&tr("Abrir"), 16));
@@ -3671,6 +3730,7 @@ fn context_menu(i: usize) {
         13 => missioncontrol::toggle_app(&apps::expose_id_of(&ap.id, &ap.exe), &ap.name), // como no Mac: o Exposé do app
         14 => apps::hide(ap),
         15 => apps::quit(ap),
+        25 => apps::force_quit(ap),
         16 => {
             apps::launch(ap, "");
             update();
@@ -3729,9 +3789,9 @@ fn background_menu(x: f32) {
     let st = d();
     // "Remover" só com o ponteiro sobre uma divisória do usuário
     let sob = st.items.iter().find(|it| it.kind == Kind::Sep && it.sep >= 0 && (x - it.cx).abs() < sep_w() / 2.0).map(|it| it.sep);
-    let mut items = vec![mi(&tr("Add Divider"), 8)];
+    let mut items = vec![mi(&tr("Adicionar Divisória"), 8)];
     if sob.is_some() {
-        items.push(mi(&tr("Remove Divider"), 9));
+        items.push(mi(&tr("Remover Divisória"), 9));
     }
     items.push(MItem::sep());
     items.extend([
@@ -4441,8 +4501,12 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             paint();
             return LRESULT(0);
         }
+        WM_RBUTTONDOWN => {
+            crate::previa::esconde_ja();
+            return LRESULT(0);
+        }
         WM_RBUTTONUP => {
-            crate::previa::esconde();
+            crate::previa::esconde_ja();
             let lp = local_of(l);
             let i = hit_test(lp.x, lp.y);
             st.hover = -1;
@@ -4560,6 +4624,9 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             if st.autohide {
                 st.hidden = want_hidden();
+                if st.hidden && crate::previa::aberta() {
+                    crate::previa::esconde(); // o Dock se escondendo leva a prévia junto
+                }
                 if anim::reduce_motion() {
                     st.reveal = if st.hidden { 0.0 } else { 1.0 }; // Reduzir movimento: aparece e some sem deslizar
                     st.reveal_spring.snap(st.reveal);
@@ -4577,7 +4644,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if st.items.iter().any(|it| it.kind == Kind::MinWin && it.leaving && slot_factor(it) <= 0.001) {
                 build_items();
             }
-            if st.hover >= 0 && !st.dragging && st.press < 0 && crate::previa::ligado() {
+            if st.hover >= 0 && !st.dragging && st.press < 0 && !ctxmenu::is_open() && crate::previa::ligado() {
                 atualiza_previa(st.hover); // a prévia acompanha o ícone enquanto a ampliação o move
             }
             crate::neve::dock_passo(dt, st.bg.bottom + 8.0); // os flocos que caem da ponta do Dock
@@ -4874,7 +4941,7 @@ unsafe fn create_windows(hi: HINSTANCE) -> bool {
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         st.icons = CreateWindowExW(ex | WS_EX_NOREDIRECTIONBITMAP, w!("ShellDock"), w!("Dock"), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         // fundo: vidro da Composição (curva suave de qualquer raio); se não der, o acrílico antigo
-        st.back = CreateWindowExW(ex | WS_EX_NOREDIRECTIONBITMAP, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+        st.back = CreateWindowExW(ex | WS_EX_NOREDIRECTIONBITMAP | VIDRO_SEM_CLIQUE, w!("ShellDockFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         st.glass = !st.back.0.is_null() && backdrop::attach(st.back);
         if !st.glass {
             if !st.back.0.is_null() {
@@ -5185,6 +5252,7 @@ fn set_fullscreen_v(on: bool) {
                 crate::neve::dock_solta();
                 crate::previa::solta();
             }
+            crate::previa::esconde(); // o Dock some na tela cheia: a prévia não fica sozinha (mesmo com o ponteiro nela)
             let _ = ShowWindow(st.icons, SW_HIDE);
             let _ = ShowWindow(st.back, SW_HIDE);
             if !st.thumb_wnd.0.is_null() {
@@ -5498,56 +5566,75 @@ mod dock_physics_tests {
         assert!((mag_curve_with(0.25, true) - mag_falloff(0.25)).abs() < 1e-6);
     }
 
+    const BOUNCE_CURVES: [BounceCurve; 2] = [BounceCurve::Classic, BounceCurve::Liquid];
+
     #[test]
     fn bounce_hop_never_wraps_negative_elapsed_time() {
-        assert_eq!(bounce_hop(-15.0, hop_ms()), 0.0);
-        assert_eq!(bounce_hop(0.0, hop_ms()), 0.0);
-        assert!((bounce_hop(hop_ms() * 0.5, hop_ms()) - 1.0).abs() < 1e-6);
+        for curve in BOUNCE_CURVES {
+            assert_eq!(bounce_hop(-15.0, hop_ms(), curve), 0.0);
+            assert_eq!(bounce_hop(0.0, hop_ms(), curve), 0.0);
+            assert_eq!(bounce_hop(hop_ms(), hop_ms(), curve), 0.0);
+        }
+        let midpoint = hop_ms() * 0.5;
+        assert!((bounce_hop(midpoint, hop_ms(), BounceCurve::Classic) - 1.0).abs() < 1e-6);
+        let early = bounce_hop(hop_ms() * 0.25, hop_ms(), BounceCurve::Liquid);
+        let mid = bounce_hop(midpoint, hop_ms(), BounceCurve::Liquid);
+        assert!(0.0 < mid && mid < early && early <= 1.0);
     }
 
     #[test]
     fn attention_bounce_stays_active_until_final_landing_and_lands_at_zero() {
-        let mut app = App { id: "app:chat".into(), attention_at: 1000.0, ..Default::default() };
-        let mut tail = HashMap::new();
-        let mut nudge = HashMap::new();
+        for curve in BOUNCE_CURVES {
+            let options = BounceOptions { launch_anim: true, pulo_mac: false, curve };
+            let app = App { id: "app:chat".into(), attention_at: 1000.0, ..Default::default() };
+            let mut tail = HashMap::new();
+            let mut nudge = HashMap::new();
 
-        let at_1800 = 1000.0 + 1800.0;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1800, true, false, &tail, &nudge));
-        let dy_1800 = bounce_offset_with(&app, at_1800, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_1800 < -5.0, "expected mid-hop at 1800 ms, got {dy_1800}");
+            let landed = app.attention_at + (3.0 * hop_ms());
+            let falling = landed - 60.0;
+            let near_landing = landed - 5.0;
+            let mut previous = f32::NEG_INFINITY;
+            for now in [falling, near_landing] {
+                assert!(bounce_animating_at(std::slice::from_ref(&app), now, true, false, &tail, &nudge), "{curve:?}");
+                let offset = bounce_offset_with(&app, now, 54.0, options, &mut tail, &mut nudge);
+                assert!(previous < offset && offset < 0.0, "{curve:?}: offset {offset} at {now}");
+                previous = offset;
+            }
 
-        let at_1855 = 1000.0 + 1855.0;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), at_1855, true, false, &tail, &nudge));
-        let _ = bounce_offset_with(&app, at_1855, 54.0, true, false, &mut tail, &mut nudge);
-
-        let at_1860 = 1000.0 + (3.0 * hop_ms());
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
-        let dy_1860 = bounce_offset_with(&app, at_1860, 54.0, true, false, &mut tail, &mut nudge);
-        assert_eq!(dy_1860, 0.0);
-        app.attention_at = 0.0;
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
+            assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge), "{curve:?}");
+            assert_eq!(bounce_offset_with(&app, landed, 54.0, options, &mut tail, &mut nudge), 0.0, "{curve:?}");
+            assert!(tail.is_empty(), "{curve:?}");
+        }
     }
 
     #[test]
     fn launch_bounce_cleared_mid_hop_finishes_smoothly_to_ground() {
-        let mut app = App { id: "app:launch".into(), launched_at: 500.0, ..Default::default() };
-        let mut tail = HashMap::new();
-        let mut nudge = HashMap::new();
+        for curve in BOUNCE_CURVES {
+            let options = BounceOptions { launch_anim: true, pulo_mac: false, curve };
+            let started = 500.0;
+            let mut app = App { id: "app:launch".into(), launched_at: started, ..Default::default() };
+            let mut tail = HashMap::new();
+            let mut nudge = HashMap::new();
 
-        let peak = 500.0 + hop_ms() * 0.5;
-        let dy_peak = bounce_offset_with(&app, peak, 54.0, true, false, &mut tail, &mut nudge);
-        assert!((dy_peak + 27.0).abs() < 1e-4);
+            let midpoint = started + hop_ms() * 0.5;
+            let before = bounce_offset_with(&app, midpoint, 54.0, options, &mut tail, &mut nudge);
+            match curve {
+                BounceCurve::Classic => assert!((before + 27.0).abs() < 1e-4, "classic offset {before}"),
+                BounceCurve::Liquid => assert!((-27.0..0.0).contains(&before), "liquid offset {before}"),
+            }
 
-        app.launched_at = 0.0;
-        let falling = 500.0 + hop_ms() * 0.75;
-        assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &mut nudge));
-        let dy_fall = bounce_offset_with(&app, falling, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_fall < -10.0 && dy_fall > dy_peak);
+            app.launched_at = 0.0;
+            assert_eq!(bounce_offset_with(&app, midpoint, 54.0, options, &mut tail, &mut nudge), before, "{curve:?}");
+            let falling = started + hop_ms() * 0.75;
+            assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &nudge), "{curve:?}");
+            let offset = bounce_offset_with(&app, falling, 54.0, options, &mut tail, &mut nudge);
+            assert!(before < offset && offset < 0.0, "{curve:?}: offset {offset}");
 
-        let landed = 500.0 + hop_ms();
-        assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge));
-        assert_eq!(bounce_offset_with(&app, landed, 54.0, true, false, &mut tail, &mut nudge), 0.0);
-        assert!(tail.is_empty());
+            let landed = started + hop_ms();
+            assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge), "{curve:?}");
+            assert_eq!(bounce_offset_with(&app, landed, 54.0, options, &mut tail, &mut nudge), 0.0, "{curve:?}");
+            assert!(tail.is_empty(), "{curve:?}");
+        }
     }
 
     #[test]
@@ -5637,6 +5724,23 @@ mod mola_tests {
 #[cfg(test)]
 mod dock_apple_curves_tests {
     use super::*;
+
+    /// apertar um ícone ampliado (52 -> 128) não estica a barra até o alto dele
+    #[test]
+    fn pressing_a_magnified_icon_keeps_the_bar_inside_its_margin() {
+        use comum::liquido::{uniao, Entrada, Toque, V2};
+        let (tile, size, pad) = (52.0, 128.0, 52.0 * 0.156);
+        let bg = rf(0.0, 200.0, 700.0, 200.0 + tile * 1.304);
+        let rect = area_do_toque(bg, pad, tile, 300.0, size);
+        let p = V2 { x: 300.0, y: 180.0 };
+        let mut t = Toque::default();
+        let mut alto = bg.top;
+        for i in 0..120 {
+            let e = Entrada { rect, held: i < 60, hovered: true, pressed: i == 0, pointer: Some(p), press_origin: p };
+            alto = alto.min(uniao(bg, t.update(&e, 1.0, 1.0 / 120.0).rect).top);
+        }
+        assert!(bg.top - alto < 10.0, "a barra subiu {} pt", bg.top - alto);
+    }
 
     #[test]
     fn mag_falloff_curve_matches_classic_and_mac_shapes() {

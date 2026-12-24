@@ -218,7 +218,7 @@ fn mesmo_site(url: &str) -> bool {
     let u = url.to_lowercase();
     let resto = u.strip_prefix("https://").unwrap_or("");
     let host = resto.split(['/', '?', '#']).next().unwrap_or("");
-    host == "apple.com" || host.ends_with(".apple.com") || u.starts_with("about:") || u.starts_with("data:") || u.starts_with("blob:")
+    ["apple.com", "apple.com.cn"].iter().any(|d| host == *d || host.strip_suffix(d).is_some_and(|s| s.ends_with('.'))) || u.starts_with("about:") || u.starts_with("data:") || u.starts_with("blob:")
 }
 
 const SEM_WEBVIEW2: &str = "O Mapas precisa do WebView2 Runtime da Microsoft. Instale-o em go.microsoft.com/fwlink/p/?LinkId=2124703 e abra o app de novo.";
@@ -633,4 +633,23 @@ fn main() {
         }
     }
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mesmo_site;
+
+    #[test]
+    fn mesmo_site_aceita_a_apple_e_o_dominio_da_china() {
+        for u in ["https://maps.apple.com/", "https://apple.com", "https://maps.apple.com.cn/", "https://apple.com.cn/?q=1", "about:blank"] {
+            assert!(mesmo_site(u), "{u}");
+        }
+    }
+
+    #[test]
+    fn mesmo_site_recusa_os_outros() {
+        for u in ["http://maps.apple.com.cn/", "https://example.com/", "https://falsaapple.com.cn/", "https://maps.apple.com.cn.example.com/", "https://maps.apple.com.br/"] {
+            assert!(!mesmo_site(u), "{u}");
+        }
+    }
 }

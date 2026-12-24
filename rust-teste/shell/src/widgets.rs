@@ -1950,7 +1950,7 @@ fn desktop_top() -> HWND {
     }
     HWND::default()
 }
-fn is_ours(h: HWND) -> bool {
+pub(crate) fn is_ours(h: HWND) -> bool {
     let st = s();
     !h.0.is_null() && (h == st.ghost || st.w.iter().any(|w| w.wnd == h || w.back == h))
 }
@@ -1958,18 +1958,54 @@ fn place_at_desktop(i: usize) {
     let st = s();
     unsafe {
         let desk = desktop_top();
-        let mut above = if desk.0.is_null() { HWND::default() } else { GetWindow(desk, GW_HWNDPREV).unwrap_or_default() };
-        while !above.0.is_null() && is_ours(above) {
-            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default(); // acima dos outros widgets também
-        }
         st.placing = true;
+        let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // o widget pertence ao fundo dele (o dono), e o Windows não deixa a janela ficar abaixo do dono: desce o fundo
+        // primeiro e depois põe o widget logo acima dele. A janela de referência é a de cima da mesa; se o Windows
+        // recusar (janela de um programa aberto como administrador), tenta a próxima para cima
+        let mut feito = false;
+        if !desk.0.is_null() {
+            let mut above = GetWindow(desk, GW_HWNDPREV).unwrap_or_default();
+            let mut tentativas = 0;
+            while !above.0.is_null() && tentativas < 64 {
+                if !is_ours(above) {
+                    tentativas += 1;
+                    if SetWindowPos(st.w[i].back, above, 0, 0, 0, 0, fl).is_ok() {
+                        let _ = SetWindowPos(st.w[i].wnd, above, 0, 0, 0, 0, fl);
+                        feito = true;
+                        break;
+                    }
+                }
+                above = GetWindow(above, GW_HWNDPREV).unwrap_or_default(); // acima dos outros widgets também
+            }
+        }
         // Discord (build-66): sem a janela da mesa visível (ainda não achada, ou escondida) os widgets iam para o TOPO e
-        // cobriam os apps; aí ficam no fundo da pilha
-        let depois = if desk.0.is_null() { HWND_BOTTOM } else if above.0.is_null() { HWND_TOP } else { above };
-        let _ = SetWindowPos(st.w[i].wnd, depois, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        let _ = SetWindowPos(st.w[i].back, st.w[i].wnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // cobriam os apps; aí, e também com a mesa no topo da pilha (na abertura), ficam no fundo da pilha
+        if !feito {
+            let _ = SetWindowPos(st.w[i].back, HWND_BOTTOM, 0, 0, 0, 0, fl);
+            let _ = SetWindowPos(st.w[i].wnd, HWND_BOTTOM, 0, 0, 0, 0, fl);
+            let _ = SetWindowPos(st.w[i].back, st.w[i].wnd, 0, 0, 0, 0, fl);
+        }
         st.placing = false;
     }
+}
+/// o widget ficou por cima da janela de algum app (na abertura do Shell, com um app já aberto na frente)?
+fn above_an_app(i: usize) -> bool {
+    let st = s();
+    unsafe {
+        let mut h = GetWindow(st.w[i].wnd, GW_HWNDNEXT).unwrap_or_default();
+        while !h.0.is_null() {
+            if mesa::is_desk_class(&class_of(h)) && IsWindowVisible(h).as_bool() {
+                return false;
+            }
+            let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+            if !is_ours(h) && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && ex & WS_EX_TOOLWINDOW.0 == 0 && ex & WS_EX_TOPMOST.0 == 0 && GetWindow(h, GW_OWNER).unwrap_or_default().0.is_null() {
+                return true;
+            }
+            h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+        }
+    }
+    false
 }
 /// alguém (o Explorer, "mostrar a mesa") pôs a mesa por cima dos widgets?
 fn below_desktop(i: usize) -> bool {
@@ -2858,6 +2894,9 @@ unsafe fn sync_weather_animation(st: &mut S, foreground: Option<RECT>) {
     }
 }
 
+/// o timer que confere, logo depois da abertura, se nenhum widget ficou por cima de um app
+const TIMER_PILHA: usize = 0x5057;
+static CONFERIDAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let st = s();
     match m {
@@ -2867,7 +2906,7 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_WG_DESK => {
-            if st.drag.is_none() && (0..st.w.len()).any(|i| st.w[i].on && below_desktop(i)) {
+            if st.drag.is_none() && (0..st.w.len()).any(|i| st.w[i].on && (below_desktop(i) || above_an_app(i))) {
                 for i in 0..st.w.len() {
                     if st.w[i].on {
                         place_at_desktop(i);
@@ -2947,6 +2986,14 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 }
             }
             LRESULT(0)
+        }
+        // na abertura a mesa ainda pode estar subindo e descendo: confere a pilha 5 vezes, a cada 2 s, e para
+        WM_TIMER if wp.0 == TIMER_PILHA => {
+            let n = CONFERIDAS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n >= 5 {
+                let _ = KillTimer(h, TIMER_PILHA);
+            }
+            return timer_proc(h, WM_WG_DESK, WPARAM(0), LPARAM(0));
         }
         WM_TIMER if wp.0 == 2 => {
             fetch();
@@ -3106,6 +3153,7 @@ pub fn create(hi: HINSTANCE) -> bool {
     unsafe {
         SetTimer(st.timer, 1, 1000, None);
         SetTimer(st.timer, 2, 15 * 60 * 1000, None);
+        SetTimer(st.timer, TIMER_PILHA, 2000, None);
         let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
     }
     settings_changed(); // guarda o lugar atual do tempo

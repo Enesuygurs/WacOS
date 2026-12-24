@@ -210,6 +210,10 @@ fn ganchos(on: bool) {
 fn eco(on: bool) {
     // o timer fica sempre no controle do Shell (issue #463, memoria::protege_shell): sair do jogo não o devolve ao Windows
     unsafe {
+        // a thread da interface (quem chama) fica na prioridade normal mesmo com o Shell abaixo dela: com outro programa
+        // usando todos os núcleos, ela não rodava, a interface parava e em 20 s o vigia reiniciava o Shell. As outras
+        // threads continuam abaixo do jogo
+        let _ = SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL });
         let _ = SetPriorityClass(GetCurrentProcess(), if on { BELOW_NORMAL_PRIORITY_CLASS } else { ABOVE_NORMAL_PRIORITY_CLASS });
         let s_ = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 } };
         let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s_ as *const _ as *const _, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
@@ -270,6 +274,10 @@ fn check(fg: HWND, periodic: bool) {
             // os avisos de posição só ficam desligados com o jogo na frente: com ele aberto atrás, as outras janelas
             // arrastadas deixavam a sombra (e o resto que segue a posição) no lugar antigo, como uma moldura fantasma
             ganchos(!frente);
+            // a prioridade baixa e o EcoQoS seguem o vidro real: com o jogo atrás o vidro volta e captura a janela dele
+            // (Moonlight, um stream que muda a cada quadro); no EcoQoS a interface ficava 15 s sem responder e o vigia
+            // da mesa reiniciava o Shell
+            eco(frente);
             if !frente {
                 crate::sombras::refresca();
             }
@@ -365,7 +373,11 @@ fn remember_fullscreen_window(h: HWND, periodic: bool) {
                 let _ = EXCLUSIVE_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
             }
         }
-    } else if periodic && unsafe { !IsIconic(h).as_bool() } {
+    } else if periodic && unsafe { IsIconic(h).as_bool() } {
+        // minimizado não está em tela cheia exclusiva: o Alt+Tab seguinte é do nosso seletor (antes ficava marcado e o
+        // Alt+Tab alternava: um do WacOS, que minimizava o jogo, e o seguinte do Windows, que o trazia de volta)
+        let _ = EXCLUSIVE_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
+    } else if periodic {
         // Some games take time to restore their fullscreen bounds after Alt+Tab.
         let _ = FULLSCREEN_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
         let _ = EXCLUSIVE_WINDOW.compare_exchange(handle, 0, Ordering::Relaxed, Ordering::Relaxed);
@@ -438,7 +450,11 @@ pub fn use_windows_switcher(prefer_mac_for_games: bool) -> bool {
     let pid = GAME_PID.load(Ordering::Relaxed);
     let fullscreen = last_fullscreen_window(pid);
     if prefer_mac_for_games {
-        return fullscreen.is_some_and(|h| h.0 as isize == EXCLUSIVE_WINDOW.load(Ordering::Relaxed));
+        // só o jogo em tela cheia exclusiva NA FRENTE (e não minimizado) fica com o Windows, que sabe tirá-lo da tela;
+        // com ele atrás ou minimizado, o seletor do Mac (o activate traz o jogo de volta como qualquer janela)
+        return fullscreen.is_some_and(|h| {
+            h.0 as isize == EXCLUSIVE_WINDOW.load(Ordering::Relaxed) && unsafe { !IsIconic(h).as_bool() } && window_pid(unsafe { GetForegroundWindow() }) == pid
+        });
     }
     pid != 0 && (window_pid(unsafe { GetForegroundWindow() }) == pid || fullscreen.is_some())
 }
@@ -447,6 +463,21 @@ pub fn use_windows_switcher(prefer_mac_for_games: bool) -> bool {
 mod switching_tests {
     use super::*;
     use comum::windows::core::w;
+
+    /// base 6 (abaixo do normal) + 2 = 8, a mesma de uma thread normal
+    #[test]
+    fn game_mode_keeps_the_interface_thread_at_normal_priority() {
+        let agora = || unsafe { (GetPriorityClass(GetCurrentProcess()), GetThreadPriority(GetCurrentThread())) };
+        eco(true);
+        let jogo = agora();
+        eco(false);
+        let mesa = agora();
+        unsafe {
+            let _ = SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+        }
+        assert_eq!(jogo, (BELOW_NORMAL_PRIORITY_CLASS.0, THREAD_PRIORITY_HIGHEST.0));
+        assert_eq!(mesa, (ABOVE_NORMAL_PRIORITY_CLASS.0, THREAD_PRIORITY_NORMAL.0));
+    }
 
     #[test]
     fn steam_desktop_dock_processes_are_excluded_from_game_detection() {
@@ -498,7 +529,9 @@ mod switching_tests {
         remember_fullscreen_window(game.hwnd, false);
         remember_fullscreen_window(game.hwnd, true);
         assert_eq!(fullscreen_window_to_activate([launcher.hwnd, game.hwnd]), Some(game.hwnd));
-        assert!(use_windows_switcher(true));
+        // minimizado não está em tela cheia exclusiva: o seletor do Mac (o Alt+Tab não alterna mais WacOS/Windows)
+        assert!(!use_windows_switcher(true));
+        assert_eq!(EXCLUSIVE_WINDOW.load(Ordering::Relaxed), 0);
         assert_eq!(last_fullscreen_window(pid.wrapping_add(1)), None);
         let destroyed = game.hwnd;
         drop(game);

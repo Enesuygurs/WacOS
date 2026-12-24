@@ -448,8 +448,7 @@ fn app_da_web(id: &str, exe: &str) -> bool {
     if !id.starts_with("aumid:") || !is_shared_browser_exe(&exe) {
         return false;
     }
-    let id = lower(id);
-    id.contains("._crx_") || id.contains("._app_") || (base_name(&exe) == "msedge.exe" && id.contains('!') && !id.contains("microsoftedge"))
+    browser_app_target(id, &exe)
 }
 /// the name is still the .exe's ("chrome"): the real one comes later, from a thread
 fn nome_provisorio(a: &App) -> bool {
@@ -871,10 +870,29 @@ pub(super) fn same_app_exe(pinned_lower: &str, win_lower: &str) -> bool {
     false
 }
 /// issue #49: um .exe que é um app só (não navegador Chromium, não app da Loja nem o hospedeiro UWP)
-/// o atalho é mesmo de um desinstalador? Pelo alvo, não pelo nome: "Revo Uninstaller" é o app, não o desinstalador.
+/// "desinstalar" nos idiomas do WacOS: os instaladores dão o nome do atalho no idioma do Windows ("卸载微信"), e só com o
+/// inglês e o português os desinstaladores dos apps chineses apareciam no Spotlight e no Launchpad
+const DESINSTALAR: &[&str] = &[
+    "uninst", "desinstal", "deinstall", "disinstalla", "désinstall", "odinstal", "odinštal", "kaldır", "gỡ cài đặt", "удалить", "удаление",
+    "إلغاء التثبيت", "إلغاء تثبيت", "アンインストール", "제거", "卸载", "卸載", "解除安裝", "移除",
+];
+fn nome_de_desinstalador(nome: &str) -> bool {
+    let l = nome.to_lowercase();
+    DESINSTALAR.iter().any(|p| l.contains(p))
+}
+/// o .exe (só o nome, em minúsculas) de um atalho com nome de desinstalador desinstala mesmo alguma coisa? O que tem o
+/// nome do próprio app é o app ("HiBit Uninstaller" -> hibituninstaller.exe); "Uninstall Go" chama o msiexec
+fn alvo_desinstala(nome: &str, arq: &str) -> bool {
+    let base = arq.strip_suffix(".exe").unwrap_or(arq);
+    if arq == "msiexec.exe" || base.starts_with("unins") {
+        return true;
+    }
+    base.contains("unins") && norm(nome) != norm(base)
+}
+/// o atalho é mesmo de um desinstalador? Pelo nome e pelo alvo: "Revo Uninstaller" é o app, não o desinstalador.
 /// Chamado nas threads de leitura de apps, com COM inicializado.
-pub fn atalho_desinstalador(parsing: &str) -> bool {
-    if parsing.is_empty() || parsing.contains('!') {
+pub fn atalho_desinstalador(nome: &str, parsing: &str) -> bool {
+    if !nome_de_desinstalador(nome) || parsing.is_empty() || parsing.contains('!') {
         return false;
     }
     let full = wz(&format!("shell:AppsFolder\\{parsing}"));
@@ -887,7 +905,38 @@ pub fn atalho_desinstalador(parsing: &str) -> bool {
     };
     let alvo = expand_known_folder(&target).to_ascii_lowercase();
     let arq = alvo.rsplit(['\\', '/']).next().unwrap_or(&alvo);
-    arq.contains("unins") || arq.contains("uninstall")
+    alvo_desinstala(nome, arq)
+}
+#[cfg(test)]
+mod desinstalador_tests {
+    use super::*;
+
+    fn some(nome: &str, arq: &str) -> bool {
+        nome_de_desinstalador(nome) && alvo_desinstala(nome, arq)
+    }
+    #[test]
+    fn desinstaladores_somem_em_qualquer_idioma() {
+        for (nome, arq) in [
+            ("卸载微信", "uninstall.exe"),
+            ("卸载微信输入法", "uninstall.exe"),
+            ("卸载哔哩哔哩直播姬", "unins000.exe"),
+            ("卸载HiBit Uninstaller", "unins000.exe"),
+            ("解除安裝 LINE", "uninst.exe"),
+            ("Uninstall Go", "msiexec.exe"),
+            ("Uninstall Foo", "foouninstaller.exe"),
+            ("Désinstaller VLC", "uninstall.exe"),
+            ("Foo を アンインストール", "unins000.exe"),
+            ("Удалить Foo", "unins000.exe"),
+        ] {
+            assert!(some(nome, arq), "{nome}");
+        }
+    }
+    #[test]
+    fn os_apps_ficam() {
+        for (nome, arq) in [("HiBit Uninstaller", "hibituninstaller.exe"), ("Revo Uninstaller", "revounin.exe"), ("微信", "weixin.exe"), ("Go", "msiexec.exe"), ("卸载大师", "xiezai.exe")] {
+            assert!(!some(nome, arq), "{nome}");
+        }
+    }
 }
 
 fn exe_de_um_app(exe_lower: &str) -> bool {
@@ -993,6 +1042,7 @@ pub fn refresh() -> bool {
         let icon = chrome_window_icon(a.wins[0].hwnd);
         if !icon.is_empty() && icon != a.chrome_icon {
             a.chrome_icon = icon;
+            invalidar_tentativas_icone(&a.id);
             a.icon.clear();
             a.mac = false;
             if !dirty.contains(&a.id) {
@@ -1003,17 +1053,17 @@ pub fn refresh() -> bool {
     };
     for a in list().iter_mut() {
         let new_windows = found.get(&a.id).map(Vec::as_slice).unwrap_or_default();
-        if !a.icon.is_empty()
+        let reler = !a.icon.is_empty()
             && !a.mac
             && (is_iphone_mirror(&a.exe, &a.wins) != is_iphone_mirror(&a.exe, new_windows)
-                || new_windows.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)))
-        {
-            a.icon.clear();
-            if !dirty_icons.contains(&a.id) {
-                dirty_icons.push(a.id.clone());
-            }
-        }
+                || new_windows.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)));
         a.wins = new_windows.to_vec();
+        if reler {
+            // a janela nova pode trazer outro ícone: lê de novo, com o atual na tela até o novo chegar (PR #1206)
+            invalidar_tentativas_icone(&a.id);
+            let px = a.iw.max(a.ih).max(32).next_power_of_two().min(512) as i32;
+            ler_icone(a, px, format!("{}|{px}", a.id), true);
+        }
         if !a.wins.is_empty() {
             a.launched_at = 0.0;
             a.recent = false;
@@ -1081,6 +1131,7 @@ pub fn refresh() -> bool {
                         }
                         if app_da_web(&a.id, &a.exe) {
                             // with the right name, the icon chosen by the user or the theme's one can be found
+                            invalidar_tentativas_icone(&id2);
                             a.icon.clear();
                             a.mac = false;
                             crate::dock::apps_changed(&[id2.clone()]);
@@ -1107,6 +1158,7 @@ pub fn refresh() -> bool {
     let antes = PERFIS_ANTES.swap(perfis, Ordering::Relaxed);
     if antes >= 0 && (antes >= 2) != (perfis >= 2) {
         for a in list().iter_mut().filter(|a| chrome_browser(&a.id, &a.exe)) {
+            invalidar_tentativas_icone(&a.id);
             a.icon.clear();
             a.mac = false;
             if !dirty_icons.contains(&a.id) {
@@ -1153,7 +1205,10 @@ fn custom_keys(name: &str, exe: &str) -> Vec<String> {
             return vec![n];
         }
     }
-    if e.len() > 4 && e.to_lowercase().ends_with(".exe") && !e.contains(':') {
+    // os apps da Loja dividem a moldura (ApplicationFrameHost.exe) e os da web antigos o WWAHost.exe: com a chave do .exe,
+    // trocar o ícone de um trocava o de todos (#910)
+    let store_host = e.eq_ignore_ascii_case("ApplicationFrameHost.exe") || e.eq_ignore_ascii_case("WWAHost.exe");
+    if !store_host && e.len() > 4 && e.to_lowercase().ends_with(".exe") && !e.contains(':') {
         let e = icon_key(&e[..e.len() - 4]);
         if !e.is_empty() {
             k.push(e);
@@ -1518,6 +1573,7 @@ pub fn restore_icon(name: &str, exe: &str) {
 /// o ícone mudou: todo mundo relê
 pub fn reload_icons() {
     ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     for a in list().iter_mut() {
         a.icon.clear();
         a.iw = 0;
@@ -1645,6 +1701,62 @@ pub(crate) fn launcher_icon_path(name: &str, legacy_exe: &str, icon_exe: &str) -
 /// cada quadro até os ícones serem recarregados
 static ICONES_LENDO: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static ICONES_TENTADOS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Um ícone pode ser invalidado quando uma janela abre (por exemplo, o Windows só publica o ícone correto depois da
+/// criação da janela). Permite que ensure_icon tente novamente para os tamanhos já consultados.
+fn invalidar_tentativas_icone(id: &str) {
+    let prefixo = format!("{id}|");
+    ICONES_TENTADOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k| !k.starts_with(&prefixo));
+    ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| !x.0.starts_with(&prefixo));
+}
+/// issue #1089: as leituras que falharam (id|px, tentativas, quando pode tentar de novo). Antes a primeira falha ia
+/// direto para ICONES_TENTADOS e o ícone ficava vazio a sessão inteira (o Weixin fixo e apps abertos no login, com o
+/// disco ocupado logo depois da atualização). Agora tenta de novo com espera crescente e só desiste depois de
+/// ICONES_MAX_TENTATIVAS
+static ICONES_FALHAS: std::sync::Mutex<Vec<(String, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+const ICONES_MAX_TENTATIVAS: u32 = 6;
+/// uma leitura do ícone `chave` não achou nada: agenda outra (1,5 s, 3 s, 6 s...) e, na hora, faz o Dock e os outros
+/// pedirem o ícone de novo; depois de ICONES_MAX_TENTATIVAS desiste até os ícones serem recarregados
+fn icone_falhou(chave: String, id: String) {
+    let agora = unsafe { GetTickCount() };
+    let mut f = ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = match f.iter_mut().find(|x| x.0 == chave) {
+        Some(x) => {
+            x.1 += 1;
+            x.1
+        }
+        None => {
+            f.push((chave.clone(), 1, 0));
+            1
+        }
+    };
+    if n >= ICONES_MAX_TENTATIVAS {
+        f.retain(|x| x.0 != chave);
+        drop(f);
+        ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).push(chave);
+        return;
+    }
+    let espera = 1500u32 << (n - 1).min(5);
+    if let Some(x) = f.iter_mut().find(|x| x.0 == chave) {
+        x.2 = agora.wrapping_add(espera);
+    }
+    drop(f);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(espera as u64 + 50));
+        shell::na_interface(Box::new(move || {
+            crate::dock::icone_chegou(&id); // tira o vazio do cache e redesenha: o Dock chama ensure_icon de novo
+            seletor::icons_changed();
+            launchpad::icons_changed();
+        }));
+    });
+}
+/// a leitura de `chave` falhou há pouco e ainda está esperando a próxima tentativa
+fn icone_esperando(chave: &str) -> bool {
+    let agora = unsafe { GetTickCount() };
+    ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x.0 == chave && (x.2.wrapping_sub(agora) as i32) > 0)
+}
 /// O ícone do app com pelo menos `px`. A leitura (PNG do pacote, recurso do .exe por LoadLibraryEx/SHDefExtractIcon,
 /// IShellItemImageFactory, a propriedade da janela) roda numa thread: com o disco do app ocupado ela levava segundos e
 /// segurava a thread da interface (18/12: 2 s numa abertura, com uma cópia grande no F:). Enquanto isso fica o ícone
@@ -1678,9 +1790,14 @@ pub fn ensure_icon(a: &mut App, px: i32) {
         return;
     }
     let chave = format!("{}|{px}", a.id);
-    if ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).contains(&chave) {
+    if ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).contains(&chave) || icone_esperando(&chave) {
         return;
     }
+    ler_icone(a, px, chave, false);
+}
+/// Lê o ícone numa thread. Com `trocar`, o novo substitui o atual mesmo sem ser maior (uma janela nova pode trazer outro
+/// ícone); até ele chegar o atual continua na tela, e se a leitura não achar nada ele fica
+fn ler_icone(a: &App, px: i32, chave: String, trocar: bool) {
     {
         let mut l = ICONES_LENDO.lock().unwrap_or_else(|e| e.into_inner());
         if l.contains(&chave) {
@@ -1689,6 +1806,10 @@ pub fn ensure_icon(a: &mut App, px: i32) {
         l.push(chave.clone());
     }
     let mut copia = a.clone();
+    if trocar {
+        copia.icon.clear();
+        copia.mac = false;
+    }
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -1696,25 +1817,44 @@ pub fn ensure_icon(a: &mut App, px: i32) {
         ensure_icon_agora(&mut copia, px);
         shell::na_interface(Box::new(move || {
             ICONES_LENDO.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != chave);
-            ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).push(chave);
+            if trocar && copia.icon.is_empty() {
+                return; // não achou outro: o atual fica
+            }
             if copia.icon.is_empty() {
                 // a thread não achou: tenta uma vez aqui, como antes (alguns ícones só saem na thread da interface:
                 // a propriedade da janela, o ícone do app da Store)
+                let mut achou = false;
                 if let Some(x) = list().iter_mut().find(|x| x.id == copia.id && x.icon.is_empty()) {
                     ensure_icon_agora(x, px);
                     if !x.icon.is_empty() {
+                        achou = true;
                         let id = x.id.clone();
                         crate::dock::icone_chegou(&id);
                         seletor::icons_changed();
                         launchpad::icons_changed();
                         notificacoes::icons_changed();
+                    } else {
+                        log!("ícone: {} falhou ({px} px, launch={}, exe={})", x.id, x.launch, x.exe);
                     }
+                } else if list().iter().any(|x| x.id == copia.id && !x.icon.is_empty()) {
+                    achou = true; // outro caminho já leu
+                }
+                if achou {
+                    ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.0 != chave);
+                    ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).push(chave);
+                } else {
+                    icone_falhou(chave, copia.id.clone());
                 }
                 return;
             }
+            ICONES_FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x.0 != chave);
+            ICONES_TENTADOS.lock().unwrap_or_else(|e| e.into_inner()).push(chave);
             let mut mudou = false;
             for x in list().iter_mut().filter(|x| x.id == copia.id) {
-                if x.icon.is_empty() || copia.mac || copia.iw.max(copia.ih) > x.iw.max(x.ih) {
+                if trocar && x.icon == copia.icon {
+                    continue;
+                }
+                if trocar || x.icon.is_empty() || copia.mac || copia.iw.max(copia.ih) > x.iw.max(x.ih) {
                     (x.iw, x.ih, x.icon, x.mac) = (copia.iw, copia.ih, copia.icon.clone(), copia.mac);
                     mudou = true;
                 }
@@ -1767,7 +1907,10 @@ fn ensure_icon_agora(a: &mut App, px: i32) {
         (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
         return;
     }
-    let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if app_da_web(&a.id, &a.exe) { a.wins.iter().find_map(|w| crate::espacos::icon_px(w.hwnd)) } else { None }).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
+    let img = ui::shell_image(&a.launch, px, true)
+        .or_else(|| ui::shell_image(&a.launch, px, false))
+        .or_else(|| if app_da_web(&a.id, &a.exe) { a.wins.iter().find_map(|w| crate::espacos::icon_px(w.hwnd)) } else { None })
+        .or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true).or_else(|| ui::shell_image(&a.exe, px, false)) });
     if let Some(mut i) = img {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
@@ -1879,9 +2022,47 @@ pub(crate) fn activate_packaged_retry(target: &str) -> bool {
     activate_packaged_inner(target, "", false)
 }
 
+// O item instalado pelo navegador guarda o perfil e o identificador do site.
+// Deixe o Windows executar esse item com os parâmetros originais (#673).
+fn browser_app_target(id: &str, exe: &str) -> bool {
+    let id = lower(id);
+    id.contains("._crx_") || id.contains("._app_") || (matches!(lower(base_name(exe)).as_str(), "msedge.exe" | "msedge_proxy.exe") && id.contains('!') && !id.contains("microsoftedge"))
+}
+
+fn edge_app_shortcut(exe: &str, args: &str) -> bool {
+    let name = base_name(exe);
+    name.eq_ignore_ascii_case("msedge_proxy.exe") || (name.eq_ignore_ascii_case("msedge.exe") && args.contains("--app-id="))
+}
+
+fn retry_apps_folder(activated: bool, explorer_pending: bool, args: &str) -> bool {
+    !activated && !explorer_pending && args.is_empty()
+}
+
+fn open_apps_folder_item(id: &str) {
+    let target = wz(&format!("shell:AppsFolder\\{id}"));
+    unsafe {
+        let mut pidl = std::ptr::null_mut();
+        if SHParseDisplayName(pc(&target), None, &mut pidl, 0, None).is_err() {
+            log!("AppsFolder: item não encontrado: {id}");
+            return;
+        }
+        let mut se = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC,
+            lpIDList: pidl as *mut c_void,
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        if let Err(e) = ShellExecuteExW(&mut se) {
+            log!("AppsFolder: falha ao abrir {id} (0x{:08X})", e.code().0 as u32);
+        }
+        CoTaskMemFree(Some(pidl as *const c_void));
+    }
+}
+
 fn activate_packaged_inner(target: &str, args: &str, allow_explorer: bool) -> bool {
     let Some(id) = target.strip_prefix("shell:AppsFolder\\") else { return false };
-    if !id.contains('!') {
+    if !id.contains('!') || id.contains(['\\', '/']) {
         return false;
     }
     let done = Arc::new(AtomicBool::new(false));
@@ -1897,7 +2078,7 @@ fn activate_packaged_inner(target: &str, args: &str, allow_explorer: bool) -> bo
     }
     let (id, args) = (id.to_string(), args.to_string());
     std::thread::spawn(move || unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let t0 = GetTickCount();
         let r = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER).and_then(|am| {
             let (iw, aw) = (wz(&id), wz(&args));
@@ -1910,8 +2091,12 @@ fn activate_packaged_inner(target: &str, args: &str, allow_explorer: bool) -> bo
         }
         if r.is_err() && retry {
             shell::na_interface(Box::new(move || mesa::need_explorer(&id)));
+        } else if retry_apps_folder(r.is_ok(), retry, &args) {
+            open_apps_folder_item(&id);
         }
-        CoUninitialize();
+        if ci.is_ok() {
+            CoUninitialize();
+        }
     });
     true
 }
@@ -1930,6 +2115,9 @@ pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     }
     unsafe {
         if let Some(id) = target.strip_prefix("shell:AppsFolder\\") {
+            if browser_app_target(id, &hint) {
+                return false;
+            }
             if id.contains('!') {
                 if hint.is_empty() || !is_chromium(&hint) {
                     return false;
@@ -1979,7 +2167,7 @@ pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
             exe = hint;
         }
     }
-    if exe.is_empty() || !std::path::Path::new(&exe).exists() {
+    if edge_app_shortcut(&exe, &cmd_args) || exe.is_empty() || !std::path::Path::new(&exe).exists() {
         return false;
     }
     let mut base = base_name(&exe).to_lowercase();
@@ -2567,8 +2755,20 @@ pub fn is_hidden(h: HWND) -> bool {
     true
 }
 /// traz todas as janelas para frente (ou abre)
+/// apps de conversa que "fecham" para a bandeja e aceitam várias instâncias: sem janela visível, o .exe de novo abre um
+/// segundo app ("já conectado"); a janela que já existe volta pelo ícone da bandeja (tray::abrir_pelo_icone)
+const SO_NA_BANDEJA: &[&str] = &["weixin.exe", "wechat.exe", "wechatappex.exe", "qq.exe", "tim.exe", "wxwork.exe", "dingtalk.exe", "feishu.exe", "lark.exe"];
+fn vive_na_bandeja(exe: &str) -> bool {
+    let e = exe.trim_matches('"').to_lowercase();
+    let nome = e.rsplit(['\\', '/']).next().unwrap_or(&e);
+    SO_NA_BANDEJA.contains(&nome)
+}
 pub fn activate(a: &mut App) {
+    crate::memoria::acordar_exe(&a.exe, "clique no Dock");
     if a.wins.is_empty() {
+        if vive_na_bandeja(&a.exe) && crate::tray::abrir_pelo_icone(&a.exe) {
+            return;
+        }
         launch(a, "");
         return;
     }
@@ -2679,8 +2879,99 @@ pub fn hide(a: &mut App) {
         log!("dock: {} oculto ({} janelas)", a.name, hs.len());
     }
 }
-/// Encerrar = como o "Finalizar tarefa": mata os processos das janelas do app na hora
+/// Encerrar, como no Mac: pede para fechar e o app pode perguntar se salva. Quem fecha as janelas mas continua na
+/// bandeja é encerrado depois; com alguma janela ainda aberta (a pergunta de salvar), ninguém mexe nele
 pub fn quit(a: &mut App) {
+    let hs: Vec<isize> = a.wins.iter().map(|w| w.hwnd.0 as isize).collect();
+    let pids = processos_do_app(a);
+    for &h in &hs {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    log!("dock: pedido para encerrar {} ({} janelas)", a.name, hs.len());
+    // abertos já aqui: um pid que o Windows desse depois a outro programa não seria confundido
+    let procs: Vec<(u32, isize)> = pids.iter().filter_map(|&p| unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, p) }.ok().map(|h| (p, h.0 as isize))).collect();
+    if procs.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut sem_janela = 0;
+        // até 1 min para a pessoa responder; 5 s seguidos sem janela nenhuma: sobrou só o processo
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            // a janela de um app da Loja é do ApplicationFrameHost, não do processo dele: as próprias janelas contam também
+            let aberta = hs.iter().any(|&h| unsafe { IsWindowVisible(HWND(h as *mut _)).as_bool() }) || procs.iter().any(|&(p, _)| tem_janela_visivel(p));
+            sem_janela = if aberta { 0 } else { sem_janela + 1 };
+            if sem_janela == 5 {
+                break;
+            }
+        }
+        for (p, h) in procs {
+            unsafe {
+                let h = HANDLE(h as *mut c_void);
+                if sem_janela == 5 && !em_segundo_plano(p) && WaitForSingleObject(h, 0) == WAIT_TIMEOUT {
+                    let _ = TerminateProcess(h, 0);
+                }
+                let _ = CloseHandle(h);
+            }
+        }
+    });
+}
+/// um app nosso que fechou a janela mas ainda trabalha e pediu para ficar (o Relógio com um timer contando)
+fn em_segundo_plano(pid: u32) -> bool {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let f = &mut *(l.0 as *mut (u32, bool));
+        let mut p = 0;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        if p == f.0 && !GetPropW(h, w!("WacOSSegundoPlano")).0.is_null() {
+            f.1 = true;
+            return FALSE;
+        }
+        TRUE
+    }
+    let mut f = (pid, false);
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut _ as isize));
+    }
+    f.1
+}
+fn tem_janela_visivel(pid: u32) -> bool {
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let f = &mut *(l.0 as *mut (u32, bool));
+        let mut p = 0;
+        GetWindowThreadProcessId(h, Some(&mut p));
+        let mut r = RECT::default();
+        if p == f.0 && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+            f.1 = true;
+            return FALSE;
+        }
+        TRUE
+    }
+    let mut f = (pid, false);
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut _ as isize));
+    }
+    f.1
+}
+/// Forçar Encerrar: mata os processos das janelas do app na hora, sem salvar nada
+pub fn force_quit(a: &mut App) {
+    let pids = processos_do_app(a);
+    if pids.is_empty() {
+        return quit(a); // Explorador, Finder e o próprio Shell só fecham as janelas
+    }
+    for &pid in &pids {
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(h, 1);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    log!("dock: encerrado à força {} ({} processos)", a.name, pids.len());
+}
+/// os processos das janelas do app; ficam de fora o Finder, o Explorador e o próprio Shell
+fn processos_do_app(a: &App) -> Vec<u32> {
     let mut pids: Vec<u32> = Vec::new();
     unsafe {
         for w_ in &a.wins {
@@ -2707,21 +2998,14 @@ pub fn quit(a: &mut App) {
                 pid = f.1;
             }
             if a.finder || pid == 0 || pid == GetCurrentProcessId() || exe == "explorer" || exe == "shell" || exe == "sequoiashell" {
-                let _ = PostMessageW(w_.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 continue;
             }
             if !pids.contains(&pid) {
                 pids.push(pid);
             }
         }
-        for &pid in &pids {
-            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
-                let _ = TerminateProcess(h, 1);
-                let _ = CloseHandle(h);
-            }
-        }
     }
-    log!("dock: encerrado {} ({} processos)", a.name, pids.len());
+    pids
 }
 pub fn set_pinned(id: &str, pin: bool) {
     if let Some(a) = find_by_id(id) {
@@ -3037,6 +3321,26 @@ mod dock_match_tests {
     }
 
     #[test]
+    fn browser_app_targets_keep_their_registered_launch_command() {
+        assert!(browser_app_target("MSEdge._crx_example", ""));
+        assert!(browser_app_target("Example_abc!App", r"C:\Edge\msedge.exe"));
+        assert!(browser_app_target("Example_abc!App", r"C:\Edge\msedge_proxy.exe"));
+        assert!(edge_app_shortcut(r"C:\Edge\msedge_proxy.exe", ""));
+        assert!(edge_app_shortcut("MSEdge.exe", "--profile-directory=Default --app-id=example"));
+        assert!(!edge_app_shortcut("msedge.exe", "--profile-directory=Default"));
+        assert!(!browser_app_target("Microsoft.MicrosoftEdge_abc!App", r"C:\Edge\msedge.exe"));
+        assert!(!browser_app_target("Example_abc!App", r"C:\Other\app.exe"));
+    }
+
+    #[test]
+    fn apps_folder_retry_only_follows_failed_plain_activation() {
+        assert!(retry_apps_folder(false, false, ""));
+        assert!(!retry_apps_folder(true, false, ""));
+        assert!(!retry_apps_folder(false, true, ""));
+        assert!(!retry_apps_folder(false, false, "--open document"));
+    }
+
+    #[test]
     fn apps_folder_word_uses_the_dock_icon_key() {
         let target = r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE";
         let dock = custom_keys("Microsoft Word", target);
@@ -3046,6 +3350,16 @@ mod dock_match_tests {
         assert_eq!(launchpad[0], dock[0]);
         assert_eq!(launchpad[1], "Word"); // fallback para ícones salvos só pelo nome
         assert_eq!(icon_exe_from_metadata(target, ""), target);
+    }
+
+    #[test]
+    fn store_apps_do_not_share_the_frame_host_icon() {
+        let host = r"c:\windows\system32\applicationframehost.exe";
+        assert_eq!(custom_keys("Photos", host), vec!["Photos"]);
+        assert_eq!(custom_keys("Calculator", host), vec!["Calculator"]);
+        assert_eq!(custom_keys("Netflix", r"C:\Windows\System32\WWAHost.exe"), vec!["Netflix"]);
+        assert!(custom_keys("", host).is_empty());
+        assert_eq!(custom_keys("Word", r"C:\Office\WINWORD.EXE"), vec!["WINWORD", "Word"]);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 use std::ffi::c_void;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -192,13 +193,34 @@ pub fn copy_file_atomic(src: &Path, dst: &Path, replace: bool, cancel: &AtomicBo
     Ok(())
 }
 
+fn copy_symlink(src: &Path, dst: &Path, ty: fs::FileType, replace: bool) -> io::Result<()> {
+    let target = fs::read_link(src)?;
+    let create = |path: &Path| {
+        if ty.is_symlink_dir() { symlink_dir(&target, path) } else { symlink_file(&target, path) }
+    };
+    if !replace || fs::symlink_metadata(dst).is_err() {
+        return create(dst);
+    }
+    let parent = dst.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staged = parent.join(format!(".wacos-link-{}-{seq}", std::process::id()));
+    create(&staged)?;
+    let from = HSTRING::from(staged.to_string_lossy().as_ref());
+    let to = HSTRING::from(dst.to_string_lossy().as_ref());
+    if let Err(err) = unsafe { MoveFileExW(&from, &to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } {
+        let _ = if ty.is_symlink_dir() { fs::remove_dir(staged) } else { fs::remove_file(staged) };
+        return Err(win32_err(&err));
+    }
+    Ok(())
+}
+
 pub fn copy_entry_recursive(src: &Path, dst: &Path, replace: bool, cancel: &AtomicBool, on_bytes: &mut impl FnMut(u64)) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
     let md = fs::symlink_metadata(src)?;
     if md.file_type().is_symlink() {
-        return Ok(());
+        return copy_symlink(src, dst, md.file_type(), replace);
     }
     if md.is_dir() {
         if is_descendant(src, dst) {
@@ -239,13 +261,7 @@ pub fn move_entry(src: &Path, dst: &Path, replace: bool, cancel: &AtomicBool, on
         Err(e) => {
             let io_e = win32_err(&e);
             if io_e.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE.0 as i32) {
-                copy_entry_recursive(src, dst, replace, cancel, on_bytes)?;
-                if md.is_dir() {
-                    fs::remove_dir_all(src)?;
-                } else {
-                    fs::remove_file(src)?;
-                }
-                Ok(())
+                move_across_volumes(src, dst, &md, replace, cancel, on_bytes)
             } else {
                 Err(io_e)
             }
@@ -263,6 +279,25 @@ fn measure_total_bytes(paths: &[String]) -> u64 {
         }
     }
     tot
+}
+
+fn move_across_volumes(
+    src: &Path,
+    dst: &Path,
+    md: &fs::Metadata,
+    replace: bool,
+    cancel: &AtomicBool,
+    on_bytes: &mut impl FnMut(u64),
+) -> io::Result<()> {
+    copy_entry_recursive(src, dst, replace, cancel, on_bytes)?;
+    // O alvo de um link de pasta não faz parte da mudança.
+    if md.file_type().is_symlink_dir() {
+        fs::remove_dir(src)
+    } else if md.is_dir() {
+        fs::remove_dir_all(src)
+    } else {
+        fs::remove_file(src)
+    }
 }
 
 fn resolve_target_path(src: &Path, dest_dir: &Path, kind: OpKind, escolha: Escolha) -> PathBuf {
@@ -518,6 +553,49 @@ mod tests {
         assert_eq!(total, 5);
         assert_eq!(fs::read(out.join("a\\nested\\f.bin")).unwrap(), b"12345");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cross_volume_fallback_preserves_links_and_leaves_targets_alone() {
+        let root = temp_dir("move-links");
+        let source = root.join("source");
+        let output = root.join("output");
+        let external = root.join("outside");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("data.txt"), b"outside").unwrap();
+        symlink_file("missing.txt", source.join("dangling")).unwrap();
+        symlink_dir(&external, source.join("linked-dir")).unwrap();
+        let stop = AtomicBool::new(false);
+        let md = fs::symlink_metadata(&source).unwrap();
+        move_across_volumes(&source, &output, &md, false, &stop, &mut |_| {}).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read_link(output.join("dangling")).unwrap(), Path::new("missing.txt"));
+        assert_eq!(fs::read(output.join("linked-dir").join("data.txt")).unwrap(), b"outside");
+
+        let dir_link = output.join("linked-dir");
+        let relocated = root.join("relocated");
+        let md = fs::symlink_metadata(&dir_link).unwrap();
+        move_across_volumes(&dir_link, &relocated, &md, false, &stop, &mut |_| {}).unwrap();
+        assert!(fs::symlink_metadata(&dir_link).is_err());
+        assert_eq!(fs::read(relocated.join("data.txt")).unwrap(), b"outside");
+        assert_eq!(fs::read(external.join("data.txt")).unwrap(), b"outside");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cross_volume_fallback_keeps_source_link_if_copy_fails() {
+        let root = temp_dir("blocked-link");
+        let source = root.join("link");
+        let destination = root.join("exists.txt");
+        symlink_file("missing.txt", &source).unwrap();
+        fs::write(&destination, b"original").unwrap();
+        let md = fs::symlink_metadata(&source).unwrap();
+        let stop = AtomicBool::new(false);
+        assert!(move_across_volumes(&source, &destination, &md, false, &stop, &mut |_| {}).is_err());
+        assert_eq!(fs::read_link(&source).unwrap(), Path::new("missing.txt"));
+        assert_eq!(fs::read(&destination).unwrap(), b"original");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

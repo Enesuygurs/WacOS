@@ -62,10 +62,44 @@ const BAR_PT_SEQUOIA: f32 = 24.0;
 /// Sequoia: quanto o fundo de um título de menu aberto passa do item, de cada lado (print do Mac: 16 do texto, 11 de folga)
 const MENU_FUNDO_EXTRA: f32 = 5.0;
 /// Sequoia: altura da caixa dos símbolos da direita, medida num print do macOS Sequoia a 2x (Wi-Fi 17,1 x 12,35 pt,
-/// lupa 12,6 x 12,9 pt, Central de Controle 13,2 x 13,3 pt). O contorno de 1 px do desenho soma ~0,25 pt, já descontado
+/// lupa 12,6 x 12,9 pt, Central de Controle 13,2 x 13,3 pt). No desenho próprio o contorno de 1 px soma ~0,25 pt, já
+/// descontado; o glifo da SF Pro não tem esse contorno e fica com a medida do Mac
 const WIFI_PT_SEQUOIA: f32 = 12.1;
+const WIFI_PT_SF: f32 = 12.35;
+/// altura do ‹···› do Ethernet na barra do macOS 27 (mais baixo e mais largo que o Wi-Fi)
+const ETHERNET_PT: f32 = 9.5;
 const LUPA_PT_SEQUOIA: f32 = 12.7;
+const LUPA_PT_SF: f32 = 12.9;
 const CC_PT_SEQUOIA: f32 = 13.0;
+const CC_PT_SF: f32 = 13.3;
+/// a altura do símbolo na barra do Sequoia: `sf` quando sai o glifo da SF Pro, `desenho` no desenho próprio
+fn alt_seq(nome: &str, sf: f32, desenho: f32) -> f32 {
+    if unsafe { comum::sf_simbolos::proporcao(ui::d2d(), nome, comum::sf_simbolos::REGULAR) }.is_some() {
+        sf
+    } else {
+        desenho
+    }
+}
+fn wifi_pt() -> f32 {
+    alt_seq("wifi", WIFI_PT_SF, WIFI_PT_SEQUOIA)
+}
+/// a altura de cada símbolo do Wi-Fi: o Mac desenha todos no mesmo tamanho de fonte, não na mesma altura. O riscado
+/// tem a largura do Wi-Fi e desce mais (108,6 x 90,8 contra 108,6 x 79,1 na SF Pro): ~17,1 x 14,2 pt contra
+/// 17,1 x 12,35. Na mesma altura ele saía estreito (14,8 x 12,35)
+fn wifi_pt_de(nome: &str) -> f32 {
+    let f = ui::d2d();
+    let tam = |n: &str| unsafe { comum::sf_simbolos::tamanho_em_f(f, n, 100.0, comum::sf_simbolos::REGULAR) };
+    match (tam("wifi"), tam(nome)) {
+        (Some((_, hw)), Some((_, hn))) if nome != "wifi" && hw > 0.0 => wifi_pt() * hn / hw,
+        _ => wifi_pt(),
+    }
+}
+fn lupa_pt() -> f32 {
+    alt_seq("magnifyingglass", LUPA_PT_SF, LUPA_PT_SEQUOIA)
+}
+fn cc_pt() -> f32 {
+    alt_seq("switch.2", CC_PT_SF, CC_PT_SEQUOIA)
+}
 /// Sequoia: como no Mac, cada item da direita ocupa a própria largura e fica a 20 pt do vizinho (print do macOS Sequoia
 /// a 2x: 19 a 20,5 pt entre os símbolos). O relógio continua com pad() de cada lado: 18 da Central, como no Mac
 const VAO_SEQUOIA: f32 = 20.0;
@@ -76,6 +110,10 @@ fn pad_item() -> f32 {
     } else {
         pad()
     }
+}
+/// a largura do ‹···› do Ethernet (desenho próprio: em todos os temas, não só no Sequoia)
+fn larg_cabo() -> f32 {
+    unsafe { simbolo::largura(ui::d2d(), "ethernet", ETHERNET_PT) }.unwrap_or(22.0)
 }
 /// Sequoia: a largura do símbolo desenhado com a altura h, sem sobra dos lados; nos outros temas (ou sem o .svg), `padrao`
 fn larg_sym(nome: &str, h: f32, padrao: f32) -> f32 {
@@ -177,6 +215,11 @@ struct St {
     st: Status,
     closed_hit: i32,
     closed_hit_at: u32,
+    /// a barra (de qual monitor) do menu que acabou de fechar
+    closed_bar: HWND,
+    /// o painel aberto pelo clique numa barra, e qual barra; e o último a fechar, com a hora
+    painel: Option<(Kind, HWND)>,
+    painel_antes: Option<(Kind, HWND, u32)>,
     trocando: bool,
     top: (f32, f32, f32),
     icon_cache: Vec<(isize, u32, Vec<u8>)>,
@@ -220,6 +263,9 @@ fn s() -> &'static mut St {
         st: Status::default(),
         closed_hit: -1,
         closed_hit_at: 0,
+        closed_bar: HWND::default(),
+        painel: None,
+        painel_antes: None,
         trocando: false,
         top: (0.5, 0.5, 0.5),
         icon_cache: Vec::new(),
@@ -665,6 +711,10 @@ impl BatteryStatus {
 struct Status {
     wlan: bool,
     wifi_on: bool,
+    /// o rádio do Wi-Fi ligado (o ícone do Mac: arcos vazios ligado e sem rede, riscado só desligado)
+    wifi_radio: bool,
+    /// a qualidade do sinal da rede conectada (0 a 100), para os arcos acesos
+    wifi_sinal: u32,
     wired: bool,
     battery: Option<BatteryStatus>,
     bt: bool,
@@ -685,8 +735,34 @@ struct Status {
     net_down: f64,
     net_up: f64,
 }
-/// o Wi-Fi está conectado? (o nome da rede só sai com a permissão de localização; issue #40)
-fn wifi_name() -> Option<String> {
+/// o rádio de alguma placa de Wi-Fi está ligado (no software e no hardware)
+fn wifi_radio_ligado() -> bool {
+    unsafe {
+        let (mut ver, mut h) = (0u32, HANDLE::default());
+        if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
+            return false;
+        }
+        let mut ligado = false;
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(h, None, &mut list) == 0 && !list.is_null() {
+            let l = &*list;
+            for info in std::slice::from_raw_parts(l.InterfaceInfo.as_ptr(), l.dwNumberOfItems as usize) {
+                let (mut sz, mut rs) = (0u32, std::ptr::null_mut::<c_void>());
+                if WlanQueryInterface(h, &info.InterfaceGuid, wlan_intf_opcode_radio_state, None, &mut sz, &mut rs, None) == 0 && !rs.is_null() {
+                    let r = &*(rs as *const WLAN_RADIO_STATE);
+                    let n = (r.dwNumberOfPhys as usize).min(r.PhyRadioState.len());
+                    ligado |= r.PhyRadioState[..n].iter().any(|p| p.dot11SoftwareRadioState == dot11_radio_state_on && p.dot11HardwareRadioState == dot11_radio_state_on);
+                    WlanFreeMemory(rs);
+                }
+            }
+            WlanFreeMemory(list as *const c_void);
+        }
+        WlanCloseHandle(h, None);
+        ligado
+    }
+}
+/// o Wi-Fi está conectado? O nome e a qualidade do sinal (0 a 100) da rede (o nome da rede só sai com a permissão de localização; issue #40)
+fn wifi_name() -> Option<(String, u32)> {
     unsafe {
         let (mut ver, mut h) = (0u32, HANDLE::default());
         if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
@@ -702,14 +778,16 @@ fn wifi_name() -> Option<String> {
                     continue;
                 }
                 let mut ssid = String::new();
+                let mut sinal = 100;
                 let (mut sz, mut ca) = (0u32, std::ptr::null_mut::<c_void>());
                 if WlanQueryInterface(h, &info.InterfaceGuid, wlan_intf_opcode_current_connection, None, &mut sz, &mut ca, None) == 0 && !ca.is_null() {
                     let c = &*(ca as *const WLAN_CONNECTION_ATTRIBUTES);
                     let s_ = &c.wlanAssociationAttributes.dot11Ssid;
                     ssid = String::from_utf8_lossy(&s_.ucSSID[..s_.uSSIDLength as usize]).into_owned();
+                    sinal = c.wlanAssociationAttributes.wlanSignalQuality;
                     WlanFreeMemory(ca);
                 }
-                ok = Some(ssid);
+                ok = Some((ssid, sinal));
                 break;
             }
             WlanFreeMemory(list as *const c_void);
@@ -907,6 +985,63 @@ fn ler_uso(st: &mut Status, u: &mut Uso) {
 }
 static AUDIO_STALE: AtomicBool = AtomicBool::new(false);
 static WIFI_STALE: AtomicBool = AtomicBool::new(false);
+/// o Wi-Fi que o usuário acabou de pedir: -1 nada; 0/1 desligar/ligar, com o Windows ainda trocando; 2/3 o mesmo, já
+/// trocado, à espera de uma leitura que concorde. Enquanto vale, a barra mostra o pedido e não a leitura velha
+static WIFI_PEDIDO: AtomicI32 = AtomicI32::new(-1);
+static WIFI_PEDIDO_AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// o usuário ligou/desligou o Wi-Fi: o ícone da barra muda na hora
+pub fn wifi_pedido(on: bool) {
+    WIFI_PEDIDO_AT.store(unsafe { GetTickCount() }, Ordering::SeqCst);
+    WIFI_PEDIDO.store(on as i32, Ordering::SeqCst);
+    if s().bar.0.is_null() {
+        return;
+    }
+    pega_status();
+    if s().open < 0 {
+        render_all();
+    }
+}
+/// o Windows terminou a troca pedida (qualquer thread) e o rádio ficou em `ficou`: lê de novo o estado de verdade
+pub fn wifi_pronto(on: bool, ficou: bool) {
+    if WIFI_PEDIDO.compare_exchange(on as i32, ficou as i32 + 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        WIFI_PEDIDO_AT.store(unsafe { GetTickCount() }, Ordering::SeqCst);
+    }
+    le_wifi();
+}
+/// acorda a thread que lê o estado da barra, com o Wi-Fi incluído (qualquer thread)
+fn le_wifi() {
+    WIFI_STALE.store(true, Ordering::SeqCst);
+    let ev = PEDIDO.load(Ordering::Relaxed);
+    if ev != 0 {
+        unsafe {
+            let _ = SetEvent(HANDLE(ev as *mut c_void));
+        }
+    }
+}
+/// o Windows avisa quando o Wi-Fi liga, desliga, conecta ou cai (também pelos Ajustes do Windows ou pelo teclado): sem
+/// isso o ícone só mudava na leitura de 5 em 5 segundos
+unsafe extern "system" fn wifi_aviso(d: *mut L2_NOTIFICATION_DATA, _: *mut c_void) {
+    let Some(d) = d.as_ref() else { return };
+    // ACM: conectou, falhou, placa entrou/saiu, desconectou; MSM: conectou, o rádio mudou, desconectou
+    let interessa = match d.NotificationSource {
+        WLAN_NOTIFICATION_SOURCE_ACM => matches!(d.NotificationCode, 10 | 11 | 13 | 14 | 21),
+        WLAN_NOTIFICATION_SOURCE_MSM => matches!(d.NotificationCode, 4 | 7 | 10),
+        _ => false,
+    };
+    if interessa {
+        le_wifi();
+    }
+}
+/// pede os avisos do Wi-Fi; a ligação com o serviço fica aberta enquanto o Shell viver
+unsafe fn ouve_wifi() {
+    let (mut ver, mut h) = (0u32, HANDLE::default());
+    if WlanOpenHandle(2, None, &mut ver, &mut h) != 0 {
+        return;
+    }
+    if WlanRegisterNotification(h, WLAN_NOTIFICATION_SOURCE_ACM | WLAN_NOTIFICATION_SOURCE_MSM, true, Some(wifi_aviso), None, None, None) != 0 {
+        WlanCloseHandle(h, None);
+    }
+}
 struct Leitor {
     wifi_at: u32,
     audio_at: u32,
@@ -933,11 +1068,15 @@ fn ler_status(st: &mut Status, l: &mut Leitor) {
             }
             st.ssid.clear();
             st.wifi_on = false;
+            st.wifi_radio = false;
+            st.wifi_sinal = 0;
             if st.wlan {
-                if let Some(n) = wifi_name() {
+                if let Some((n, sinal)) = wifi_name() {
                     st.ssid = n;
                     st.wifi_on = true;
+                    st.wifi_sinal = sinal;
                 }
+                st.wifi_radio = st.wifi_on || wifi_radio_ligado();
             }
             // cabo ligado (placa Ethernet com gateway)? Aí o Wi-Fi desconectado não aparece na barra
             st.wired = false;
@@ -1053,7 +1192,12 @@ fn pede_status() {
             let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso::default() };
             let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, net_down: -1.0, net_up: -1.0, ..Default::default() };
             let ev = HANDLE(PEDIDO.load(Ordering::Relaxed) as *mut c_void);
+            ouve_wifi();
             while WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
+                let pedido = WIFI_PEDIDO.load(Ordering::SeqCst);
+                if pedido >= 2 {
+                    WIFI_STALE.store(true, Ordering::SeqCst);
+                }
                 ler_status(&mut st, &mut l);
                 let mudou = {
                     let mut g = ST_LIDO.lock().unwrap();
@@ -1061,7 +1205,13 @@ fn pede_status() {
                     *g = Some(st.clone());
                     m
                 };
-                if mudou && bar != 0 {
+                // o pedido acaba quando a leitura concorda com ele (o serviço do Wi-Fi demora a contar a troca) ou passado o
+                // prazo: 8 s depois de pronto, 20 s se ninguém avisou que terminou. Se o usuário pediu outro no meio, ele fica
+                let idade = GetTickCount().wrapping_sub(WIFI_PEDIDO_AT.load(Ordering::SeqCst));
+                let concorda = st.wifi_radio == (pedido % 2 == 1);
+                let fim = if pedido >= 2 { concorda || idade > 8000 } else { pedido >= 0 && idade > 20000 };
+                let acabou = fim && WIFI_PEDIDO.compare_exchange(pedido, -1, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                if (mudou || acabou) && bar != 0 {
                     let _ = PostMessageW(HWND(bar as *mut c_void), WM_BARSTATUS, WPARAM(0), LPARAM(0));
                 }
             }
@@ -1077,6 +1227,16 @@ fn pede_status() {
 fn pega_status() {
     if let Some(st) = ST_LIDO.lock().unwrap().clone() {
         s().st = st;
+    }
+    let pedido = WIFI_PEDIDO.load(Ordering::SeqCst);
+    if pedido >= 0 {
+        let st = &mut s().st;
+        st.wifi_radio = pedido % 2 == 1;
+        if !st.wifi_radio {
+            st.wifi_on = false;
+            st.wifi_sinal = 0;
+            st.ssid.clear();
+        }
     }
     if let Some(on) = central::foco_pedido() {
         s().st.foco = on; // a leitura pode ser de antes do clique
@@ -1393,6 +1553,31 @@ fn cor_fixa(valor: &str) -> Option<bool> {
     }
 }
 /// a claridade do que está atrás da barra: a faixa que a mesa desenhou; sem ela, o arquivo do papel de parede
+fn use_white(luma: f64, glass: bool, previous: i32) -> bool {
+    let (cut, band) = if glass { (0.50, 0.10) } else { (0.72, 0.02) };
+    if previous < 0 { luma < cut }
+    else if previous == 1 { luma <= cut + band }
+    else { luma < cut - band }
+}
+
+fn menu_text_white(luma: f64, glass: bool) -> bool {
+    static WHITE: AtomicI32 = AtomicI32::new(-1);
+    let white = use_white(luma, glass, WHITE.load(Ordering::Relaxed));
+    WHITE.store(white as i32, Ordering::Relaxed);
+    white
+}
+
+#[test]
+fn menu_contrast_resists_small_luminance_changes() {
+    for (glass, cut) in [(true, 0.5), (false, 0.72)] {
+        assert!(use_white(cut - 0.01, glass, -1));
+        assert!(use_white(cut + 0.01, glass, 1));
+        assert!(!use_white(cut - 0.01, glass, 0));
+        assert!(!use_white(0.92, glass, 1));
+        assert!(use_white(0.1, glass, 0));
+    }
+}
+
 fn wallpaper_top_dark(fallback: bool) -> bool {
     if let Some(d) = barra_cor_fixa() {
         return d; // também tinge o vidro atrás da barra, que usa esta mesma resposta
@@ -1403,20 +1588,7 @@ fn wallpaper_top_dark(fallback: bool) -> bool {
     let Some((r, g, b)) = crate::mesa::top_color(faixa, baixo) else { return wallpaper_top_dark_file(fallback) };
     s().top = (r, g, b);
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    static ADAPT: AtomicI32 = AtomicI32::new(-1);
-    if liquid::on() {
-        // histerese 0,40/0,60 (guia, seção 2.1)
-        if luma > 0.60 {
-            ADAPT.store(1, Ordering::Relaxed);
-        } else if luma < 0.40 {
-            ADAPT.store(0, Ordering::Relaxed);
-        } else if ADAPT.load(Ordering::Relaxed) < 0 {
-            ADAPT.store((luma >= 0.5) as i32, Ordering::Relaxed);
-        }
-        ADAPT.load(Ordering::Relaxed) == 0
-    } else {
-        luma < 0.72
-    }
+    menu_text_white(luma as f64, liquid::on())
 }
 static ARQ_ESCURO: AtomicI32 = AtomicI32::new(-1);
 static ARQ_RODANDO: AtomicBool = AtomicBool::new(false);
@@ -1482,7 +1654,6 @@ pub fn papel_de_parede() -> String {
 /// roda numa thread (uma por vez): a claridade das 3 linhas de cima do papel de parede e a cor média
 fn le_topo_do_arquivo(fallback: bool) -> (bool, Option<(f32, f32, f32)>) {
     static ULT: Mutex<(String, bool, Option<(f32, f32, f32)>)> = Mutex::new((String::new(), true, None));
-    static ADAPT: AtomicI32 = AtomicI32::new(-1);
     let path = papel_de_parede();
     let Ok(md) = std::fs::metadata(&path) else {
         return (fallback, None);
@@ -1521,19 +1692,7 @@ fn le_topo_do_arquivo(fallback: bool) -> (bool, Option<(f32, f32, f32)>) {
             let n = (W * 3) as f64;
             let luma = sum / n;
             rgb = Some(((sr / n) as f32, (sg / n) as f32, (sb / n) as f32));
-            // Tahoe: histerese 0,40/0,60; Sequoia: limiar 0,72
-            if liquid::on() {
-                if luma > 0.60 {
-                    ADAPT.store(1, Ordering::Relaxed);
-                } else if luma < 0.40 {
-                    ADAPT.store(0, Ordering::Relaxed);
-                } else if ADAPT.load(Ordering::Relaxed) < 0 {
-                    ADAPT.store((luma >= 0.5) as i32, Ordering::Relaxed);
-                }
-                dark = ADAPT.load(Ordering::Relaxed) == 0;
-            } else {
-                dark = luma < 0.72;
-            }
+            dark = menu_text_white(luma, liquid::on());
             log!("barra de menus: topo do papel de parede com claridade {luma:.2} -> texto {}", if dark { "branco" } else { "preto" });
             Ok(())
         })();
@@ -1865,6 +2024,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         TF_S1.with(|t| (t.clone(), t.clone()))
     } else if leo {
         TF_LEO.with(|t| (t.0.clone(), t.1.clone()))
+    } else if tema_seq() {
+        fontes_sequoia()
     } else {
         (s().tf.clone().unwrap(), s().tf_bold.clone().unwrap())
     };
@@ -1968,8 +2129,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             return;
         }
         // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 4 (medido a 2x no menu da
-        // Bateria aberto)
-        br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
+        // Bateria aberto); no escuro, branco a 12 % (medido no macOS 15 na Central, no Wi-Fi e num menu de app abertos)
+        br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.12) } else { col(0.0, 0.0, 0.0, 0.10) });
         rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 4.0, 4.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
@@ -1985,9 +2146,21 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Batt && crate::bateria_barra::is_open())
             || (k == Kind::Foco && crate::foco_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
+        // com uma barra em cada monitor, só acende o item da barra em que o painel foi aberto
+        let lit = lit && s().painel.is_none_or(|(pk, pb)| pk != k || pb == bar);
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             // Sequoia: o fundo do nome do app e dos títulos de menu vai 16 além do texto (o item tem 11), como no Mac
-            let mais = if !liquid::on() && !leo && matches!(k, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+            // e o dos símbolos da direita vai 12,5 além do desenho (o item tem 10 de cada lado), medido no macOS 15 na Central
+            // e no Espelhamento abertos
+            let mais = if liquid::on() || leo || s1 {
+                0.0
+            } else if matches!(k, Kind::App | Kind::Menu) {
+                MENU_FUNDO_EXTRA
+            } else if matches!(k, Kind::Logo | Kind::Clock) {
+                0.0
+            } else {
+                2.5
+            };
             highlight(rf(r.left - mais, r.top, r.right + mais, r.bottom));
         }
     };
@@ -2151,8 +2324,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         }
     }
     {
-        let bx = slot(larg_sym("switch.2", CC_PT_SEQUOIA, 18.0), Kind::Cc, 0, &mut r);
-        if !sym("switch.2", bx, if tema_seq() { CC_PT_SEQUOIA } else { 14.0 }) {
+        let bx = slot(larg_sym("switch.2", cc_pt(), 18.0), Kind::Cc, 0, &mut r);
+        if !sym("switch.2", bx, if tema_seq() { cc_pt() } else { 14.0 }) {
             draw_cc(rt, &br, (bx.left + bx.right) / 2.0, hh / 2.0);
         }
     }
@@ -2363,11 +2536,27 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         let r0 = r;
         match vis[j] {
             "barra_wifi" => {
-                let bx = slot(larg_sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, WIFI_PT_SEQUOIA, 18.0), Kind::Net, 0, &mut r);
-                if st.wired && !st.wifi_on {
-                    glyph(0xE839, bx); // Ethernet (Segoe Fluent Icons e MDL2 Assets)
-                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, if tema_seq() { WIFI_PT_SEQUOIA } else { 14.0 }) {
-                    glyph(0xE701, bx);
+                // Ethernet como no Mac: só o macOS 27 (Golden Gate) troca o Wi-Fi pelo símbolo do cabo (‹···›) quando a
+                // rede padrão é a do cabo; até o macOS 26 (Sequoia, Tahoe...) a barra só mostra o Wi-Fi, no estado dele
+                let cabo = st.wired && liquid::golden();
+                let nome = if cabo { "ethernet" } else if st.wifi_radio { "wifi" } else { "wifi.slash" };
+                let h = if cabo { ETHERNET_PT } else if tema_seq() { wifi_pt_de(nome) } else { 14.0 };
+                let bx = slot(if cabo { larg_cabo() } else { larg_sym(nome, wifi_pt_de(nome), 18.0) }, Kind::Net, 0, &mut r);
+                // o Wi-Fi do Mac (Ajuda do Mac, "Ícones do menu Wi-Fi"): arcos acesos conforme o sinal; ligado sem rede,
+                // os arcos vazios (todos apagados); riscado só com o Wi-Fi desligado
+                let apagadas: &[usize] = if nome != "wifi" {
+                    &[]
+                } else if !st.wifi_on {
+                    &[0, 1, 2]
+                } else if st.wifi_sinal >= 72 {
+                    &[]
+                } else if st.wifi_sinal >= 45 {
+                    &[2]
+                } else {
+                    &[1, 2]
+                };
+                if !simbolo::draw_camadas(rt, nome, rf(bx.left, hh / 2.0 - h / 2.0, bx.right, hh / 2.0 + h / 2.0), &bb, apagadas, 0.3) {
+                    glyph(if cabo { 0xE839 } else { 0xE701 }, bx);
                 }
             }
             "barra_bateria" => {
@@ -2423,8 +2612,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 }
             }
             "barra_spotlight" => {
-                let bx = slot(larg_sym("magnifyingglass", LUPA_PT_SEQUOIA, 15.0), Kind::Spot, 0, &mut r);
-                if !sym("magnifyingglass", bx, if tema_seq() { LUPA_PT_SEQUOIA } else { 15.0 }) {
+                let bx = slot(larg_sym("magnifyingglass", lupa_pt(), 15.0), Kind::Spot, 0, &mut r);
+                if !sym("magnifyingglass", bx, if tema_seq() { lupa_pt() } else { 15.0 }) {
                     glyph(0xE721, bx);
                 }
             }
@@ -2530,7 +2719,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawBitmap(&bmp, Some(&rf(l0, t0, l0 + px as f32 / sc, t0 + px as f32 / sc)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
         }
     }
-    let mut any_hidden = icons.iter().any(|t| !t.hidden && !t.icon.0.is_null() && !is_shown(t) && !tray::is_privacy(t));
+    // ícones ocultos pela opção "Ocultar ícones do sistema" não contam como escondidos: não devem
+    // aparecer na seta/gaveta (isso é só para ícones que não couberam ou não foram fixados).
+    let mut any_hidden = icons.iter().any(|t| !t.hidden && !t.icon.0.is_null() && !is_shown(t) && !tray::is_privacy(t) && !tray::hidden_by_option(t));
     if liquid::golden() && (s().overflow || any_hidden) {
         // macOS 27: quando os ícones não cabem, uma seta dupla » mostra os escondidos
         let bx = slot(14.0, Kind::More, 0, &mut r);
@@ -3020,10 +3211,14 @@ fn largura_bateria(tf: &IDWriteTextFormat) -> f32 {
 fn largura_item(chave: &str) -> f32 {
     let st = &s().st;
     let w = match chave {
-        "barra_wifi" => larg_sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, WIFI_PT_SEQUOIA, 18.0),
+        "barra_wifi" if st.wired && liquid::golden() => larg_cabo(),
+        "barra_wifi" => {
+            let nome = if st.wifi_radio { "wifi" } else { "wifi.slash" };
+            larg_sym(nome, wifi_pt_de(nome), 18.0)
+        }
         "barra_som" => largura_som(st.phones, st.muted),
-        "barra_bateria" => s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0),
-        "barra_spotlight" => larg_sym("magnifyingglass", LUPA_PT_SEQUOIA, 15.0),
+        "barra_bateria" => if tema_seq() { largura_bateria(&fontes_sequoia().0) } else { s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0) },
+        "barra_spotlight" => larg_sym("magnifyingglass", lupa_pt(), 15.0),
         "barra_siri" => larg_sym("apple.intelligence", 14.5, 16.0),
         "barra_ia" => return IA_W.get().max(9.0 + 2.0 * pad_item()),
         "barra_foco" => larg_sym("moon.fill", 14.0, 15.0),
@@ -3176,6 +3371,7 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
     ABRIU_MENU.store(true, Ordering::SeqCst);
     let id = ctxmenu::show_items(s().owner, p, items);
     s().closed_hit = hit;
+    s().closed_bar = cur();
     s().closed_hit_at = unsafe { GetTickCount() };
     s().open = -1;
     render();
@@ -3207,8 +3403,59 @@ fn fim_da_troca() {
         devolve_frente();
     }
 }
+fn painel_aberto(k: Kind) -> bool {
+    match k {
+        Kind::Sound => som::is_open(),
+        Kind::Cc => central::is_open(),
+        Kind::Clock => notificacoes::is_open(),
+        Kind::Ia => crate::ia_painel::is_open(),
+        Kind::Batt => crate::bateria_barra::is_open(),
+        Kind::Clima => crate::clima_barra::is_open(),
+        Kind::Foco => crate::foco_barra::is_open(),
+        Kind::Net => crate::wifi_barra::is_open(),
+        _ => false,
+    }
+}
+/// o painel fechou: guarda de qual barra ele era, para o clique que o fechou
+fn confere_painel() {
+    if let Some((k, b)) = s().painel {
+        if !painel_aberto(k) {
+            s().painel = None;
+            s().painel_antes = Some((k, b, unsafe { GetTickCount() }));
+        }
+    }
+}
+/// o clique na barra. Com o painel aberto na barra do outro monitor, o mesmo item aqui só o fechava: ele reabre nesta
 fn click(p: Ponto, right: bool) {
-    let achado = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right);
+    let bar = cur();
+    let tipo = bs().hits.iter().find(|h| p.x >= h.r.left && p.x < h.r.right).map(|h| h.kind);
+    confere_painel();
+    let antes = s().painel.or_else(|| s().painel_antes.filter(|a| unsafe { GetTickCount() }.wrapping_sub(a.2) < 500).map(|a| (a.0, a.1)));
+    clique(p, right);
+    confere_painel();
+    let Some(k) = tipo else { return };
+    if painel_aberto(k) {
+        s().painel = Some((k, bar));
+        render_all();
+    } else if !right && antes.is_some_and(|(pk, pb)| pk == k && pb != bar) {
+        s().painel_antes = None;
+        // os painéis não reabrem nos primeiros 300 ms depois de fechar
+        unsafe { SetTimer(bar, TM_REABRE, 340, None) };
+        REABRE.store(((p.x * ui::scale(bar)).round() as i32).max(0), Ordering::Relaxed);
+    }
+}
+const TM_REABRE: usize = 0x5EAB;
+static REABRE: AtomicI32 = AtomicI32::new(0);
+/// os ícones da bandeja estão guardados sem a setinha e há algum para listar
+fn guardados_na_central() -> bool {
+    shell::setting("barra_icones_todos", "0") != "1" && shell::setting("barra_seta", "0") != "1" && tray::icons().iter().any(|t| !t.hidden && !t.icon.0.is_null() && !tray::is_privacy(t))
+}
+fn clique(p: Ponto, right: bool) {
+    // como no Mac: o canto esquerdo da tela (antes do fundo da maçã) também abre o menu da maçã, em todos os temas
+    let achado = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right).or_else(|| {
+        let i = bs().hits.iter().position(|h| h.kind == Kind::Logo)?;
+        (p.x < bs().hits[i].r.left).then_some(i)
+    });
     // PR #552 (Enesuygurs): clicar na barra fecha os painéis abertos pelos outros botões (Som, Central de Controle,
     // Notificações): a barra não ativa, então eles não percebiam o clique. O botão do próprio painel continua alternando
     let tipo = achado.map(|i| bs().hits[i].kind);
@@ -3238,7 +3485,7 @@ fn click(p: Ponto, right: bool) {
     }
     let Some(hit) = achado else { return };
     let hit = hit as i32;
-    if !right && hit == s().closed_hit && unsafe { GetTickCount() }.wrapping_sub(s().closed_hit_at) < 400 {
+    if !right && hit == s().closed_hit && s().closed_bar == cur() && unsafe { GetTickCount() }.wrapping_sub(s().closed_hit_at) < 400 {
         s().closed_hit = -1; // clique no mesmo título: só fechou
         return;
     }
@@ -3250,7 +3497,17 @@ fn click(p: Ponto, right: bool) {
         let _ = GetWindowRect(cur(), &mut wr);
     }
     let spt = POINT { x: wr.left + ((h.r.left + h.r.right) / 2.0 * sc).round() as i32, y: wr.bottom };
-    match h.kind {
+    // "Guardados (botão direito na Central de Controle)", em Ajustes > Ícones de apps: aqui a lista só abre por este
+    // clique. Nas outras duas opções o botão direito abre a própria Central, como no macOS
+    let kind = if h.kind == Kind::Cc && right && guardados_na_central() {
+        if central::is_open() {
+            central::toggle();
+        }
+        Kind::More
+    } else {
+        h.kind
+    };
+    match kind {
         Kind::Logo => {
             let id = show_at(hit, &logo_menu());
             if (4000..4010).contains(&id) {
@@ -3305,7 +3562,7 @@ fn click(p: Ponto, right: bool) {
         Kind::Tray => tray::click(h.index as usize, if right { WM_RBUTTONUP } else { WM_LBUTTONUP }, spt),
         Kind::More => {
             // lista dos ícones guardados: abrir, menu do app, mostrar na barra. O botão direito da Central de Controle
-            // abria esta lista; no macOS ele abre a própria Central, como o esquerdo
+            // só chega aqui com os ícones guardados (guardados_na_central); no macOS ele abre a própria Central
             let icons = tray::icons();
             let mut items = Vec::new();
             // PR #517 (Enesuygurs): os ícones já desenhados na barra vão para um submenu "Barra de Menus", para não
@@ -3315,7 +3572,7 @@ fn click(p: Ponto, right: bool) {
             // as opções do WacOS de cada ícone (abrir, mostrar na barra, ícone, encerrar), num submenu no fim da lista
             let mut opcoes = Vec::new();
             for (i, t) in icons.iter().enumerate() {
-                if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) {
+                if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) || tray::hidden_by_option(t) {
                     continue;
                 }
                 let mut name = tray_key(t);
@@ -3558,7 +3815,7 @@ fn render_if_changed() {
     *ULTIMA_LETRA.get() = letra;
     sig.push_str(&shell::setting("barra_sigla_teclado", "pais"));
     sig.push_str(&shell::setting("barra_teclado_toque", "0"));
-    sig += &format!("|{}{}{}{}{}{}|{:?}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.battery, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
+    sig += &format!("|{}{}{}{}{}{}{}{}|{:?}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.wifi_radio as i32, st.wifi_sinal / 10, st.bt as i32, st.sound as i32, st.muted as i32, st.battery, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
     for t in tray::icons() {
         sig += &format!("|{}{}{}", t.icon.0 as isize, t.hidden as i32, is_shown(&t) as i32);
     }
@@ -3656,6 +3913,8 @@ fn assenta() {
         s().vao_e = e;
         s().vao_d = d;
         let _ = SetWindowPos(s().bar, HWND_TOPMOST, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOACTIVATE);
+        // issue #1056: a barra vinha para cima da Ilha, que parava de receber o ponteiro e os cliques
+        crate::ilha::raise();
         let mut rg = HRGN::default();
         if d > e {
             rg = CreateRectRgn(0, 0, q.right - q.left, q.bottom - q.top);
@@ -4011,11 +4270,16 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 fim_da_troca();
                 return LRESULT(0);
             }
+            // a resposta chega fora do clique: sem dizer a barra, o menu abria na do monitor principal
+            let keep = s().cur;
+            s().cur = h;
             if r.hit < 0 || r.hit as usize >= bs().hits.len() || bs().hits[r.hit as usize].kind != Kind::Menu {
+                s().cur = keep;
                 fim_da_troca();
                 return LRESULT(0); // a barra mudou durante a leitura
             }
             let id = show_at(r.hit, &r.items);
+            s().cur = keep;
             if id != 0 {
                 manda_comando(target, id);
             }
@@ -4023,6 +4287,11 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
+            if w_.0 == TM_REABRE {
+                let _ = KillTimer(h, TM_REABRE);
+                let _ = PostMessageW(h, WM_LBUTTONDOWN, WPARAM(1), makelparam(REABRE.load(Ordering::Relaxed), (4.0 * ui::scale(h)) as i32));
+                return LRESULT(0);
+            }
             if w_.0 == TM_LETRA {
                 if TM_LETRA_ARMADO.load(Ordering::Relaxed) && IsWindowVisible(h).as_bool() {
                     let letra = ilha::letra_texto();
@@ -4369,6 +4638,7 @@ fn revela(on: bool) {
             }
         }
     }
+    crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
     shell::devolve_alheias(&alheias);
 }
 /// ponteiro no topo de um monitor com barra por ~120 ms: mostra; fora dela por ~400 ms: esconde
@@ -4473,6 +4743,7 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
                 let _ = SetWindowPos(b, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
+        crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
         shell::devolve_alheias(&alheias);
     }
 }
@@ -4624,6 +4895,7 @@ pub fn displays() {
         if !baixo {
             let alheias = shell::alheias_no_topo();
             let _ = SetWindowPos(s().bar, HWND_TOPMOST, prim.1.left, prim.1.top, prim.1.right - prim.1.left, height_on(prim.0), SWP_NOACTIVATE);
+            crate::ilha::raise(); // a Ilha fica acima da barra (issue #1056)
             shell::devolve_alheias(&alheias);
         }
         // sobrando (monitor desligado): fecha
@@ -4654,6 +4926,9 @@ pub fn displays() {
             let hide = escondida(*b, others[i].0);
             let _ = SetWindowPos(*b, HWND_TOPMOST, r.left, r.top, r.right - r.left, height_on(others[i].0), SWP_NOACTIVATE | if hide { SWP_HIDEWINDOW } else { SWP_SHOWWINDOW });
         }
+        if !s().extras.is_empty() {
+            crate::ilha::raise(); // a Ilha pode estar no monitor de uma destas barras
+        }
         if ocultar() {
             s().revelada = false;
             for b in todas() {
@@ -4682,6 +4957,13 @@ pub fn displays() {
     }
     render_all();
     crate::apply_work_area();
+}
+/// Sequoia: SF 13 normal nos títulos e no relógio e 13 negrito no nome do app (larguras medidas no macOS 15)
+fn fontes_sequoia() -> (IDWriteTextFormat, IDWriteTextFormat) {
+    thread_local! {
+        static TF_SEQ: (IDWriteTextFormat, IDWriteTextFormat) = (ui::fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL), ui::fmt(13.0, DWRITE_FONT_WEIGHT_BOLD));
+    }
+    TF_SEQ.with(|t| (t.0.clone(), t.1.clone()))
 }
 fn formats() {
     // o Mac desenha a barra com vibrância: as letras parecem mais cheias

@@ -363,16 +363,9 @@ fn apagar() {
     recarregar(false);
     atualizar_menu();
 }
-fn verbo(v: &str, p: &str) {
-    let (vw, pw) = (wz(v), wz(p));
-    let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_INVOKEIDLIST, hwnd: wnd(), lpVerb: pc(&vw), lpFile: pc(&pw), nShow: SW_SHOWNORMAL.0, ..Default::default() };
-    unsafe {
-        let _ = ShellExecuteExW(&mut se);
-    }
-}
 fn compartilhar() {
     if let Some(it) = sel_item() {
-        verbo("windows.modernshare", &it.caminho);
+        let _ = comum::compartilhar::mostrar(wnd(), &[it.caminho.clone()]);
     }
 }
 fn abrir_item() {

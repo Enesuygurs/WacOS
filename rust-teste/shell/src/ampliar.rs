@@ -74,6 +74,8 @@ struct Anim {
     fade_at: u32,
     /// flags 4: conferindo se a janela de verdade já está desenhada
     poll_start: u32,
+    /// Prazo relativo a poll_start, para não depender da volta do GetTickCount.
+    next_sample_ms: u32,
     /// a foto não some antes disto (fim do movimento)
     min_hold: u32,
     sig_first: Vec<u8>,
@@ -347,8 +349,20 @@ fn schedule_show(h: HWND, delay_ms: u32) {
     }
 }
 
+// T_FADE também anima outras janelas a cada 15 ms. Limita só a leitura de pixels desta janela.
+fn sample_due(next: &mut u32, elapsed: u32, custom: bool) -> bool {
+    if elapsed < *next {
+        return false;
+    }
+    let interval = if elapsed < 200 { 45 } else if custom { 75 } else { 60 };
+    // Se a captura falhar, check_ready pode encerrar a espera já neste prazo.
+    let fallback = if custom { 350 } else { 100 };
+    *next = if elapsed < fallback { (elapsed + interval).min(fallback) } else { elapsed + interval };
+    true
+}
+
 /// A janela de verdade (que reapareceu por baixo da foto) já está desenhada? O Chrome/Electron mostram primeiro a imagem
-/// velha e só depois pintam o tamanho novo (layout_velho, limite de 1,2 s); nos outros apps espera parar de mudar, com
+/// velha e só depois pintam o tamanho novo (layout_velho, limite de 500 ms); nos outros apps espera parar de mudar, com
 /// limite de 350 ms.
 fn check_ready(an: &mut Anim, now: u32) -> bool {
     let movendo = an.min_hold != 0 && (now.wrapping_sub(an.min_hold) as i32) < 0;
@@ -371,6 +385,9 @@ fn check_ready(an: &mut Anim, now: u32) -> bool {
             log!("ampliar: a página não mudou de layout em {el} ms, a foto sai assim mesmo");
             return true;
         }
+        if !sample_due(&mut an.next_sample_ms, el, true) {
+            return false;
+        }
         let Some(sig) = signature(an.h, an.to) else { return !movendo && el >= 350 };
         // a janela de verdade mudou desde que apareceu e parou de mudar: o layout novo chegou
         if an.sig_first.is_empty() {
@@ -389,6 +406,9 @@ fn check_ready(an: &mut Anim, now: u32) -> bool {
     }
     if el >= 350 {
         return true;
+    }
+    if !sample_due(&mut an.next_sample_ms, el, false) {
+        return false;
     }
     let Some(sig) = signature(an.h, an.to) else { return el >= 100 };
     if an.sig_first.is_empty() {
@@ -653,19 +673,63 @@ unsafe fn draw_chrome(dc: &ID2D1DeviceContext, h: HWND, w: u32, px: &[u8], flags
 pub(crate) fn canto_na_maximizada() -> bool {
     shell::setting("cantos_dwm", "0") == "1" && shell::setting("cantos_maximizada", "1") != "0" && comum::cantos_dwm::instalado()
 }
-/// o raio que o DWM dá às janelas (o mesmo de comum::cantos_dwm::raio_do_tema), em pixels
+/// O raio de verdade dos cantos da janela `h`, em pixels: a foto das animações (fechar, ampliar, gênio) usa o mesmo, senão
+/// os cantos trocam de tamanho na hora em que a foto entra no lugar da janela (fechando, a janela "voltava aos cantos do
+/// sistema" antes de sumir). Antes era sempre 16/12 pt (e 12 pt no recorte da foto), com ou sem os cantos do DWM:
+/// - os apps do WacOS desenham o próprio canto no Tahoe/Golden Gate (comum::tahoe::window_r: 26 / 16 pt);
+/// - com os cantos do DWM (cantos_dwm, o WacOSCantos instalado): o raio do tema (comum::cantos_dwm::raio_do_tema);
+/// - sem eles: o canto do Windows 11 (8 pt).
 pub(crate) fn raio_janela(h: HWND) -> f32 {
-    (if liquid::on() { 16.0 } else { 12.0 }) * dpi_of(h) / 96.0
+    let dpi = dpi_of(h) / 96.0;
+    let exe = crate::apps::exe_of_window(h).to_lowercase();
+    let nome = exe.rsplit('\\').next().unwrap_or("");
+    if liquid::on() && nome.starts_with("wacos") {
+        return comum::tahoe::window_r(liquid::golden()) * dpi;
+    }
+    let pt = if shell::setting("cantos_dwm", "0") == "1" && comum::cantos_dwm::instalado() {
+        if liquid::on() { 16.0 } else { 12.0 }
+    } else {
+        8.0
+    };
+    pt * dpi
 }
 /// Foto da janela no retângulo `vis` (tela), com os botões e o título, numa camada nova (ainda sem movimento).
 /// bar: cor da barra a usar (a segunda foto, da janela escondida, vem com a barra preta); a == 0: lê da foto
+/// A tela de agora em `r`, no tamanho da foto (BGRA). Só serve se o tamanho bater com o da foto
+fn tela_em(r: RECT, fw: u32, fh: u32) -> Option<Vec<u8>> {
+    let (w, hh) = (r.right - r.left, r.bottom - r.top);
+    if w != fw as i32 || hh != fh as i32 || !(4..=16384).contains(&w) || !(4..=16384).contains(&hh) {
+        return None;
+    }
+    unsafe {
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let sdc = GetDC(None);
+        let mdc = CreateCompatibleDC(sdc);
+        let mut bits = std::ptr::null_mut();
+        let mut px = None;
+        if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mdc, bm);
+            let ok = BitBlt(mdc, 0, 0, w, hh, sdc, r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+            let _ = GdiFlush();
+            SelectObject(mdc, old);
+            if ok {
+                px = Some(std::slice::from_raw_parts(bits as *const u8, w as usize * hh as usize * 4).to_vec());
+            }
+            let _ = DeleteObject(bm);
+        }
+        let _ = DeleteDC(mdc);
+        ReleaseDC(None, sdc);
+        px
+    }
+}
 fn make_layer(l: &mut Layer, h: HWND, vis: RECT, flags: i32, w: &mut u32, hh: &mut u32, bar: &mut Cor, keep: Option<&mut Vec<u8>>) -> bool {
     let Some(dev) = ui::comp() else { return false };
     let wr = win_rect(h);
     let src = RECT { left: vis.left - wr.left, top: vis.top - wr.top, right: vis.right - wr.left, bottom: vis.bottom - wr.top };
     let dpi = dpi_of(h);
     let zoomed = unsafe { IsZoomed(h).as_bool() } && !canto_na_maximizada();
-    let Some((mut px, fw, fh)) = fotojanela::window(h, src, if zoomed { 0.0 } else { 12.0 * dpi / 96.0 }) else { return false };
+    let raio = if zoomed { 0.0 } else { raio_janela(h) };
+    let Some((mut px, fw, fh)) = fotojanela::window(h, src, raio) else { return false };
     if fw == 0 || fh == 0 {
         return false;
     }
@@ -688,14 +752,34 @@ fn make_layer(l: &mut Layer, h: HWND, vis: RECT, flags: i32, w: &mut u32, hh: &m
     }
     {
         // Electron/Chromium entregam a foto com partes transparentes: opaca, menos nos cantos arredondados
-        let rad = if zoomed { 0 } else { (13.0 * dpi / 96.0) as u32 };
+        let rad = if zoomed { 0 } else { raio.ceil() as u32 + 1 };
+        // janela de vidro (fundo desfocado do DWM): a parte translúcida vem preta na foto e o fechar mostrava uma
+        // sombra preta. Por baixo dela vai a tela de agora, onde a própria janela ainda aparece com o vidro
+        let mut translucido = 0usize;
+        let mut i = 3;
+        while i < px.len() {
+            if px[i] < 250 {
+                translucido += 1;
+            }
+            i += 4 * 61;
+        }
+        let tela = if translucido * 61 * 50 > px.len() / 4 { tela_em(vis, fw, fh) } else { None };
         for y in 0..fh {
             let edge_y = y < rad || y + rad >= fh;
             for x in 0..fw {
                 if edge_y && (x < rad || x + rad >= fw) {
                     continue;
                 }
-                px[((y * fw + x) * 4 + 3) as usize] = 255;
+                let i = ((y * fw + x) * 4) as usize;
+                if let Some(t) = &tela {
+                    let a = px[i + 3] as u32;
+                    if a < 255 {
+                        for c in 0..3 {
+                            px[i + c] = (px[i + c] as u32 + t[i + c] as u32 * (255 - a) / 255).min(255) as u8;
+                        }
+                    }
+                }
+                px[i + 3] = 255;
             }
         }
     }
@@ -1080,6 +1164,7 @@ pub fn shown(h: HWND) {
         if an.h == h && (an.b.v.is_some() || an.show_at != 0) && an.fade_at == 0 && an.poll_start == 0 {
             if an.flags & 4 != 0 {
                 an.poll_start = tick(); // confere a janela (check_ready)
+                an.next_sample_ms = 0;
                 an.end = an.poll_start + 2500;
                 continue;
             }
@@ -1363,6 +1448,29 @@ pub fn second_photo(h: HWND) {
 #[cfg(test)]
 mod ampliar_tests {
     use super::*;
+
+    #[test]
+    fn readiness_samples_skip_ticks_but_keep_capture_fallbacks() {
+        let mut next = 0;
+        assert!(sample_due(&mut next, 0, false));
+        assert!(!sample_due(&mut next, 15, false));
+        assert!(sample_due(&mut next, 45, false));
+        assert!(sample_due(&mut next, 90, false));
+        assert!(sample_due(&mut next, 100, false));
+        assert!(sample_due(&mut next, 210, false));
+        assert_eq!(next, 270);
+        assert!(sample_due(&mut next, 270, true));
+        assert_eq!(next, 345);
+        assert!(sample_due(&mut next, 345, true));
+        assert!(sample_due(&mut next, 350, true));
+    }
+
+    #[test]
+    fn normal_window_timeout_precedes_next_sample() {
+        let mut an = Anim { poll_start: u32::MAX - 200, next_sample_ms: 380, ..Default::default() };
+        assert!(!check_ready(&mut an, 148));
+        assert!(check_ready(&mut an, 149));
+    }
 
     fn show_job(gen: u32, delay_ms: u64) -> ShowJob {
         ShowJob { wnd: 0, gen, due: Instant::now() + Duration::from_millis(delay_ms) }

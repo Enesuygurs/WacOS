@@ -375,9 +375,10 @@ fn c() -> &'static mut C {
 fn tahoe() -> bool {
     liquid::on()
 }
-/// a Central desenhada pelo shader do rust-glass ("Animações líquidas" com o vidro real)
+/// a Central desenhada pelo shader do rust-glass ("Animações líquidas" com o vidro real). Num monitor sem o vidro real
+/// o shader não desenha nada e os controles deslizantes ficavam sem o trilho (issue #1098): lá vale o desenho comum
 fn liq_on() -> bool {
-    comum::liquido::ligado() && !liquid::leopard() && backdrop::real() && c().foto.is_none() && !comum::liquido_gpu::falhou()
+    comum::liquido::ligado() && !liquid::leopard() && backdrop::real_em(c().wnd) && c().foto.is_none() && !comum::liquido_gpu::falhou()
 }
 fn sc() -> f32 {
     if c().foto.is_some() {
@@ -825,6 +826,10 @@ fn localsend() -> Option<String> {
 /// notificação, os apps sabem que é para não incomodar) e o ToastEnabled, que os banners do WacOS e a Central leem.
 /// Só o registro não bastava: o Windows não percebe a mudança dele até reiniciar, e o som das notificações continuava
 fn aplica_foco(on: bool) {
+    // quem liga ou desliga por qualquer caminho cancela o "Por 1 hora" anterior; o menu do Foco grava a hora nova depois
+    if !shell::foto() && shell::setting("foco_ate", "0") != "0" {
+        shell::set_setting("foco_ate", "0");
+    }
     reg_set_dw(PUSH, "ToastEnabled", if on { 0 } else { 1 });
     if !shell::foto() {
         assistente_de_foco(on);
@@ -1496,6 +1501,9 @@ fn set_radio(k: usize, on: bool) {
     }
     let w = c().wnd.0 as isize;
     RADIO_BUSY[k].store(true, Ordering::SeqCst);
+    if k == 0 {
+        menubar::wifi_pedido(on);
+    }
     std::thread::spawn(move || {
         let ci = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if RADIOS.lock().unwrap()[k].is_none() {
@@ -1513,6 +1521,9 @@ fn set_radio(k: usize, on: bool) {
             }
         }
         RADIO_BUSY[k].store(false, Ordering::SeqCst);
+        if k == 0 {
+            menubar::wifi_pronto(on, actual);
+        }
         if ci.is_ok() {
             unsafe { CoUninitialize() };
         }
@@ -1651,7 +1662,9 @@ fn colors() -> Pal {
         return Pal { tint: col(1.0, 1.0, 1.0, 0.96), tile: col(0.0, 0.0, 0.0, 0.045), tile_line: col(0.0, 0.0, 0.0, 0.16), text: col(0.0, 0.0, 0.0, 0.92), text2: col(0.0, 0.0, 0.0, 0.55), off: col(1.0, 1.0, 1.0, 1.0), off_glyph: col(0.25, 0.25, 0.27, 1.0), track: col(0.0, 0.0, 0.0, 0.2), fill: col(0.24, 0.47, 0.87, 1.0), knob_icon: col(0.0, 0.0, 0.0, 0.6) };
     }
     if ui::dark() {
-        return Pal { tint: if tahoe() { col(0.11, 0.11, 0.12, 0.42) } else { crate::som::tinta_sequoia(true) }, tile: col(1.0, 1.0, 1.0, 0.09), tile_line: col(1.0, 1.0, 1.0, 0.10), text: col(1.0, 1.0, 1.0, 0.94), text2: col(1.0, 1.0, 1.0, 0.55), off: col(1.0, 1.0, 1.0, 0.16), off_glyph: col(1.0, 1.0, 1.0, 0.9), track: col(1.0, 1.0, 1.0, 0.14), fill: col(1.0, 1.0, 1.0, 0.95), knob_icon: col(0.0, 0.0, 0.0, 0.55) };
+        // Sequoia no escuro, medido numa captura do macOS 15: o módulo é um cinza que clareia o vidro escuro e escurece
+        // o claro, com um fio preto em volta; o trilho e os círculos apagados são brancos a 26 % e 23 %
+        return Pal { tint: if tahoe() { col(0.11, 0.11, 0.12, 0.42) } else { crate::som::tinta_sequoia(true) }, tile: if tahoe() { col(1.0, 1.0, 1.0, 0.09) } else { col(0.33, 0.33, 0.33, 0.46) }, tile_line: if tahoe() { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.22) }, text: col(1.0, 1.0, 1.0, if tahoe() { 0.94 } else { 0.90 }), text2: col(1.0, 1.0, 1.0, if tahoe() { 0.55 } else { 0.82 }), off: col(1.0, 1.0, 1.0, if tahoe() { 0.16 } else { 0.23 }), off_glyph: col(1.0, 1.0, 1.0, if tahoe() { 0.9 } else { 0.97 }), track: col(1.0, 1.0, 1.0, if tahoe() { 0.14 } else { 0.26 }), fill: col(1.0, 1.0, 1.0, if tahoe() { 0.95 } else { 1.0 }), knob_icon: col(0.0, 0.0, 0.0, 0.55) };
     }
     Pal { tint: if tahoe() { col(0.96, 0.96, 0.97, 0.42) } else { crate::som::tinta_sequoia(false) }, tile: col(1.0, 1.0, 1.0, 0.55), tile_line: col(0.0, 0.0, 0.0, 0.06), text: col(0.0, 0.0, 0.0, 0.88), text2: col(0.0, 0.0, 0.0, 0.50), off: col(0.0, 0.0, 0.0, 0.10), off_glyph: col(0.0, 0.0, 0.0, 0.75), track: col(0.0, 0.0, 0.0, 0.09), fill: col(1.0, 1.0, 1.0, 1.0), knob_icon: col(0.0, 0.0, 0.0, 0.55) }
 }
@@ -1719,10 +1732,11 @@ unsafe fn sym_peso(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &st
                 let y = y0 + (lh - q) * i as f32 / 2.0;
                 dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(x0, y, x0 + q, y + q), radiusX: q * 0.22, radiusY: q * 0.22 }, br);
             }
-            // a janela grande é a camada secundária do símbolo (mais apagada que os três quadradinhos)
+            // Tahoe: a janela grande é a camada secundária do símbolo. No Sequoia ela é tão branca quanto os quadradinhos
             let caixa = rf(x0 + lw * 0.29 + wd / 2.0, y0 + wd / 2.0, x0 + lw - wd / 2.0, y0 + lh - wd / 2.0);
-            br.SetColor(&col(cl.r, cl.g, cl.b, cl.a * 0.55));
-            dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: caixa, radiusX: lw * 0.11, radiusY: lw * 0.11 }, br, wd, None);
+            let (opaca, raio) = if liquid::on() { (0.55, 0.11) } else { (1.0, 0.08) };
+            br.SetColor(&col(cl.r, cl.g, cl.b, cl.a * opaca));
+            dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: caixa, radiusX: lw * raio, radiusY: lw * raio }, br, wd, None);
             br.SetColor(&cl);
         }
         return;
@@ -1809,6 +1823,32 @@ unsafe fn sym_peso(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &st
         if !simbolo::draw(&rt, "camera.fill", rf(cx - q, cy - q, cx + q, cy + q), &br.cast().unwrap()) {
             dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: rf(cx - q, cy - q * 0.7, cx + q, cy + q * 0.7), radiusX: q * 0.2, radiusY: q * 0.2 }, br);
         }
+        return;
+    }
+    // Bluetooth desligado: o mesmo símbolo cortado por um risco, com um vão dos dois lados do risco
+    if name == "proprio.bluetooth.slash" {
+        let (cx, cy, hh) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, (r.right - r.left).min(r.bottom - r.top));
+        let (wd, q) = (hh * 0.095, hh * 0.345);
+        let (a, b) = (pt(cx - q, cy - q), pt(cx + q, cy + q));
+        // o vão: tudo menos uma faixa ao longo do risco (45 graus)
+        let (direita, esquerda, longe) = (wd * 1.25 * std::f32::consts::SQRT_2, wd * 0.95 * std::f32::consts::SQRT_2, hh * 4.0);
+        if let Ok(g) = ui::d2d().CreatePathGeometry() {
+            if let Ok(sk) = g.Open() {
+                for (d, fora) in [(direita, longe), (-esquerda, -longe)] {
+                    sk.BeginFigure(pt(cx - longe + d, cy - longe), D2D1_FIGURE_BEGIN_FILLED);
+                    sk.AddLines(&[pt(cx + longe + d, cy + longe), pt(cx + longe + fora, cy + longe), pt(cx - longe + fora, cy - longe)]);
+                    sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }
+                let _ = sk.Close();
+                push_geo(dc, &g.cast().unwrap(), 1.0);
+                sym_peso(dc, br, "proprio.bluetooth", fb, r, cl, 0.0);
+                dc.PopLayer();
+            }
+        }
+        br.SetColor(&cl);
+        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+        let ss = ui::d2d().CreateStrokeStyle(&props, None).ok();
+        draw_strokes(dc, br, &[(a, b)], wd, ss.as_ref());
         return;
     }
     // Bluetooth e Calculadora: desenhados aqui com a altura e o peso dos símbolos SF (issue #8)
@@ -1967,6 +2007,13 @@ unsafe fn tile(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, r: R
         dc.DrawLine(pt(r.left + 5.0, r.top + 1.5), pt(r.right - 5.0, r.top + 1.5), br, 1.0, None);
         return;
     }
+    // Sequoia no escuro: uma sombra curta em volta do módulo, só do lado de fora
+    if ui::dark() {
+        for (d, a) in [(0.5f32, 0.08f32), (1.5, 0.05), (2.5, 0.025)] {
+            br.SetColor(&col(0.0, 0.0, 0.0, a));
+            dc.DrawRoundedRectangle(&comum::rr(rf(r.left - d, r.top - d, r.right + d, r.bottom + d), TILE_R + d, TILE_R + d), br, 1.0, None);
+        }
+    }
     br.SetColor(&p.tile);
     dc.FillRoundedRectangle(&comum::rr(r, TILE_R, TILE_R), br);
     br.SetColor(&p.tile_line);
@@ -1997,7 +2044,14 @@ unsafe fn circle(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, cc
     // Sequoia: o símbolo ocupa ~55% do círculo e é semibold, como nas capturas do Mac (com 45% e o traço regular
     // ficava pequeno e fino); os círculos apagados do Tahoe continuam com 45%
     let sequoia = !liquid::on();
-    let s = r * if sequoia { 0.55 } else { 0.45 };
+    // (a lua e a saída de áudio um pouco menores, medidas no macOS 15)
+    let s = r
+        * match sy {
+            _ if !sequoia => 0.45,
+            "moon.fill" => 0.48,
+            "airplay.audio" => 0.52,
+            _ => 0.55,
+        };
     sym_peso(dc, br, sy, fb, rf(cc.x - s, cc.y - s, cc.x + s, cc.y + s), if on { col(1.0, 1.0, 1.0, 1.0) } else { p.off_glyph }, if sequoia { 0.18 } else { 0.0 });
 }
 /// controle deslizante grosso do Sequoia: trilho translúcido, parte cheia branca e botão redondo na ponta
@@ -2040,6 +2094,32 @@ unsafe fn slider(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, t:
     dc.FillEllipse(&ell(pt(x - rad, (t.top + t.bottom) / 2.0 + 0.5), rad + 0.6, rad + 0.6), br);
     br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
     dc.FillEllipse(&ell(pt(x - rad, (t.top + t.bottom) / 2.0), rad, rad), br);
+    // Sequoia: o símbolo é preto a 36 %. O sol cheio tem 10,6 pt; o alto-falante mostra sempre as três ondas, com as que
+    // passam do volume apagadas (medido no macOS 15 com o controle de 22)
+    let cinza = col(0.0, 0.0, 0.0, 0.36);
+    let cy = (t.top + t.bottom) / 2.0;
+    if sy == "sun.max.fill" {
+        // desenhado aqui: os raios do Mac são mais curtos e grossos que os do glifo neste tamanho
+        let (k, cx) = (h / 22.0, t.left + h * 0.475);
+        br.SetColor(&cinza);
+        dc.FillEllipse(&ell(pt(cx, cy), 2.7 * k, 2.7 * k), br);
+        let raios: Vec<(Ponto, Ponto)> = (0..8)
+            .map(|i| {
+                let (sen, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                (pt(cx + cos * 4.2 * k, cy + sen * 4.2 * k), pt(cx + cos * 4.8 * k, cy + sen * 4.8 * k))
+            })
+            .collect();
+        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, ..Default::default() };
+        draw_strokes(dc, br, &raios, 1.05 * k, ui::d2d().CreateStrokeStyle(&props, None).ok().as_ref());
+        return;
+    }
+    if sy == "speaker.wave.3.fill" {
+        let apagadas: &[usize] = if v < 0.005 { &[1, 2, 3] } else if v < 0.34 { &[2, 3] } else if v < 0.67 { &[3] } else { &[] };
+        br.SetColor(&cinza);
+        if simbolo::draw_camadas(&rt_of(dc), sy, rf(t.left + h * 0.14, cy - h * 0.24, t.left + h * 0.80, cy + h * 0.24), &br.cast().unwrap(), apagadas, 0.3) {
+            return;
+        }
+    }
     let s = h * 0.30;
     sym(dc, br, sy, fb, rf(t.left + h * 0.5 - s, (t.top + t.bottom) / 2.0 - s, t.left + h * 0.5 + s, (t.top + t.bottom) / 2.0 + s), p.knob_icon);
 }
@@ -2080,6 +2160,7 @@ fn push_opacity(dc: &ID2D1DeviceContext, op: f32, clip: Option<RectF>) {
 unsafe fn push_geo(dc: &ID2D1DeviceContext, g: &ID2D1Geometry, op: f32) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(Some(g.clone())), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
     dc.PushLayer(&lp, None);
+    drop(std::mem::ManuallyDrop::into_inner(lp.geometricMask)); // o D2D guarda a própria referência
 }
 /// a capa em cantos arredondados (preenchendo a caixa)
 unsafe fn draw_art(dc: &ID2D1DeviceContext, art: RectF, rad: f32, side: f32) {
@@ -2219,7 +2300,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     };
     let rows = [
         (HitId::WifiBtn, HitId::Wifi, "wifi", 0xE701u16, "Wi‑Fi".to_string(), wifi_sub, st.radio[0] == 1),
-        (HitId::BtBtn, HitId::Bt, "proprio.bluetooth", 0xE702, "Bluetooth".into(), bt_sub, st.radio[1] == 1),
+        (HitId::BtBtn, HitId::Bt, if st.radio[1] != 1 && !leo && !liquid::on() { "proprio.bluetooth.slash" } else { "proprio.bluetooth" }, 0xE702, "Bluetooth".into(), bt_sub, st.radio[1] == 1),
         (HitId::Airdrop, HitId::Airdrop, "proprio.airdrop", 0xE72D, "AirDrop".into(), air_sub, st.airdrop > 0),
     ];
     for (i, row) in rows.iter().enumerate() {
@@ -2255,7 +2336,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         }
         let cx = (r.left + r.right) / 2.0;
         // Sequoia: o símbolo maior e semibold, como no Mac
-        let (meio, alto, peso) = if liquid::on() || leo { (10.0, 16.0, 0.0) } else { (10.6, 16.2, 0.18) };
+        let (meio, alto, peso) = if liquid::on() || leo { (10.0, 16.0, 0.0) } else { (10.6, 15.2, 0.18) };
         sym_peso(dc, &br, sy, fb, rf(cx - meio, r.top + 10.5, cx + meio, r.top + 10.5 + alto), if aceso { col(1.0, 1.0, 1.0, 1.0) } else { p.text }, peso);
         text(dc, &br, &label, rf(r.left + 2.0, r.top + 30.0, r.right - 2.0, r.bottom - 4.0), &tf_tile, p.text);
         hit(id, r);
@@ -2267,7 +2348,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     text(dc, &br, &tr("Tela"), rf(disp.left + 12.0, disp.top + 6.0, disp.right - 12.0, disp.top + 26.0), &tf_bold, p.text);
     hit(HitId::Display, rf(disp.left, disp.top, disp.right, disp.top + 28.0));
     let bt = rf(disp.left + 12.0, disp.top + 32.0, disp.right - 12.0, disp.top + 54.0);
-    slider(dc, &br, &p, bt, if st.bright >= 0.0 { st.bright } else { 1.0 }, "sun.max", 0xE706);
+    slider(dc, &br, &p, bt, if st.bright >= 0.0 { st.bright } else { 1.0 }, if leo { "sun.max" } else { "sun.max.fill" }, 0xE706);
     if st.bright >= 0.0 {
         hit(HitId::Bright, bt);
     }
@@ -2278,7 +2359,7 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     text(dc, &br, &tr("Som"), rf(snd.left + 12.0, snd.top + 6.0, snd.right - 12.0, snd.top + 26.0), &tf_bold, p.text);
     hit(HitId::Sound, rf(snd.left, snd.top, snd.right - 50.0, snd.top + 28.0));
     let vt = rf(snd.left + 12.0, snd.top + 32.0, snd.right - 50.0, snd.top + 54.0);
-    slider(dc, &br, &p, vt, if st.mute { 0.0 } else { st.volume }, if st.mute || st.volume == 0.0 { "speaker.fill" } else { "speaker.wave.2.fill" }, 0xE767);
+    slider(dc, &br, &p, vt, if st.mute { 0.0 } else { st.volume }, if !leo { "speaker.wave.3.fill" } else if st.mute || st.volume == 0.0 { "speaker.fill" } else { "speaker.wave.2.fill" }, 0xE767);
     hit(HitId::Volume, vt);
     let oc = pt(snd.right - 26.0, (vt.top + vt.bottom) / 2.0);
     circle(dc, &br, &p, oc, 14.0, false, "airplay.audio", 0xE7F5, blue);
@@ -2292,18 +2373,33 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
         draw_art(dc, art, 7.0, 44.0);
     } else {
         br.SetColor(&p.off);
-        dc.FillRoundedRectangle(&comum::rr(art, 7.0, 7.0), &br);
-        sym(dc, &br, "music.note", 0xEC4F, rf(art.left + 13.0, art.top + 12.0, art.right - 13.0, art.bottom - 12.0), col(1.0, 0.24, 0.33, 1.0));
+        let raio = if leo { 7.0 } else { 2.0 };
+        dc.FillRoundedRectangle(&comum::rr(art, raio, raio), &br);
+        // sem mídia o Sequoia mostra o app Música: o ícone de 17 no meio de um quadrado cinza
+        let icone = if leo { None } else { icone_musica(dc) };
+        if let Some(b) = &icone {
+            let (cx, cy) = ((art.left + art.right) / 2.0, (art.top + art.bottom) / 2.0);
+            dc.DrawBitmap(b, Some(&rf(cx - 9.5, cy - 9.5, cx + 9.5, cy + 9.5)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+        } else {
+            sym(dc, &br, "music.note", 0xEC4F, rf(art.left + 13.0, art.top + 12.0, art.right - 13.0, art.bottom - 12.0), col(1.0, 0.24, 0.33, 1.0));
+        }
     }
-    let title = if st.has_media && !st.title.is_empty() { st.title.clone() } else { tr("Nada tocando") };
+    let title = if st.has_media && !st.title.is_empty() { st.title.clone() } else if leo { tr("Nada tocando") } else { tr("Música") };
     text(dc, &br, &title, rf(art.right + 10.0, if st.has_media { med.top + 14.0 } else { med.top }, med.right - 70.0, if st.has_media { med.top + 32.0 } else { med.bottom }), &tf_bold, p.text);
     if st.has_media {
         text(dc, &br, &st.artist, rf(art.right + 10.0, med.top + 32.0, med.right - 70.0, med.top + 48.0), &tf_small, p.text2);
     }
-    let ctl = if st.has_media { p.text } else { p.text2 };
     let cy = (med.top + med.bottom) / 2.0;
-    sym(dc, &br, if st.playing { "pause.fill" } else { "play.fill" }, 0xE768, rf(med.right - 58.0, cy - 8.0, med.right - 44.0, cy + 8.0), ctl);
-    sym(dc, &br, "forward.fill", 0xE893, rf(med.right - 32.0, cy - 7.0, med.right - 12.0, cy + 7.0), ctl);
+    let toca = if st.playing { "pause.fill" } else { "play.fill" };
+    if leo {
+        let ctl = if st.has_media { p.text } else { p.text2 };
+        sym(dc, &br, toca, 0xE768, rf(med.right - 58.0, cy - 8.0, med.right - 44.0, cy + 8.0), ctl);
+        sym(dc, &br, "forward.fill", 0xE893, rf(med.right - 32.0, cy - 7.0, med.right - 12.0, cy + 7.0), ctl);
+    } else {
+        // Sequoia: o tocar de 13 de altura, o avançar de 17 de largura; sem mídia só o avançar fica apagado
+        sym(dc, &br, toca, 0xE768, rf(med.right - 55.4, cy - 6.6, med.right - 42.2, cy + 6.6), col(p.text.r, p.text.g, p.text.b, if ui::dark() { 0.97 } else { p.text.a }));
+        sym(dc, &br, "forward.fill", 0xE893, rf(med.right - 30.8, cy - 6.0, med.right - 14.0, cy + 6.0), col(p.text.r, p.text.g, p.text.b, if st.has_media { 0.97 } else { 0.5 }));
+    }
     hit(HitId::Play, rf(med.right - 64.0, med.top, med.right - 38.0, med.bottom));
     hit(HitId::Next, rf(med.right - 38.0, med.top, med.right, med.bottom));
     // Editar controles e Captura de Tela
@@ -2317,6 +2413,18 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, _wpx: i32) {
     sym(dc, &br, "camera.fill", 0xE722, rf(shot.left + 11.0, shot.top + 11.0, shot.right - 11.0, shot.bottom - 11.0), p.text);
     hit(HitId::Shot, shot);
     dc.PopLayer();
+}
+/// o ícone do app Música (o do pacote do tema), para o "Tocando agora" sem mídia
+fn icone_musica(dc: &ID2D1DeviceContext) -> Option<ID2D1Bitmap> {
+    static BMP: Global<Option<(isize, Option<ID2D1Bitmap>)>> = Global::new(None);
+    let rt = rt_of(dc);
+    let k = ui::chave_alvo(&rt) as isize;
+    let g = BMP.get();
+    if g.as_ref().map(|x| x.0) != Some(k) {
+        let img = Some(ui::pack_icon("Apple Music")).filter(|f| !f.is_empty()).and_then(|f| ui::load_png(&f));
+        *g = Some((k, img.and_then(|i| ui::bitmap(&rt, i.w, i.h, &i.px))));
+    }
+    g.as_ref().and_then(|x| x.1.clone())
 }
 /// o monitor em que a Central abriu (0: o principal)
 static CC_MON: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -3423,9 +3531,10 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             }
         }
-        hit(btn, rf(cc.x - 22.0, cc.y - 22.0, cc.x + 22.0, cc.y + 22.0), -1);
-        if txt != btn {
-            hit(txt, rf(cc.x + 24.0, r.top, r.right, r.bottom), -1);
+        let (area_btn, area_txt) = areas_capsula(r, cc, txt != btn);
+        hit(btn, area_btn, -1);
+        if let Some(a) = area_txt {
+            hit(txt, a, -1);
         }
     };
     let circle_c = |r: RectF, id: HitId, sy: &str, fb: u16, on: bool, on_color: Cor, arg: i32, pieces: &mut Vec<backdrop::Piece>| {
@@ -3873,6 +3982,10 @@ struct Gal {
     tf: Option<[IDWriteTextFormat; 5]>,
 }
 static GAL: Global<Option<Gal>> = Global::new(None);
+thread_local! {
+    /// o relógio da rolagem com inércia da galeria
+    static GAL_REL: std::cell::RefCell<comum::liquido::Relogio> = std::cell::RefCell::new(comum::liquido::Relogio::default());
+}
 fn gal() -> &'static mut Gal {
     GAL.get().get_or_insert_with(|| Gal { w: HWND::default(), back: HWND::default(), press_item: -1, press_pt: pt(0.0, 0.0), dragging: false, s: ui::GpuSurface::default(), glass: false, open: false, cat: String::new(), query: String::new(), scroll: 0.0, scroll_m: anim::MomentumScroll::new(), content_h: 0.0, hits: Vec::new(), cats: Vec::new(), tf: None })
 }
@@ -4142,12 +4255,16 @@ unsafe extern "system" fn gal_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                 g.scroll = g.scroll_m.pos();
                 gal_paint();
             } else {
-                let _ = SetTimer(h, 0x4741, 16, None);
+                GAL_REL.with(|r| r.borrow_mut().parar());
+                let _ = SetTimer(h, 0x4741, comum::liquido::QUADRO_MS, None);
             }
             return LRESULT(0);
         }
         WM_TIMER if wp.0 == 0x4741 => {
-            let moving = g.scroll_m.step(0.016);
+            // o tempo de verdade desde o último tique: com 0,016 fixo a rolagem andava na velocidade dos tiques do timer
+            // (15,6 ou 31 ms conforme a resolução do sistema), não do relógio
+            let dt = GAL_REL.with(|r| r.borrow_mut().dt());
+            let moving = g.scroll_m.step(dt);
             g.scroll = g.scroll_m.pos();
             gal_paint();
             if !moving {
@@ -5658,6 +5775,34 @@ pub fn fantasma_esconde() {
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
         }
+    }
+}
+/// as áreas de clique de uma cápsula da Central: o círculo e, à direita, o texto. Quando os dois fazem a mesma coisa
+/// (AirDrop), a cápsula inteira é uma área só
+fn areas_capsula(r: RectF, cc: Ponto, separadas: bool) -> (RectF, Option<RectF>) {
+    let circulo = rf(cc.x - 22.0, cc.y - 22.0, cc.x + 22.0, cc.y + 22.0);
+    if separadas {
+        (circulo, Some(rf(cc.x + 24.0, r.top, r.right, r.bottom)))
+    } else {
+        (r, None)
+    }
+}
+#[cfg(test)]
+mod testes_capsula {
+    use super::*;
+    #[test]
+    fn capsula_de_uma_acao_so_aceita_o_clique_no_texto() {
+        let (r, cc) = (rf(0.0, 0.0, 140.0, 64.0), pt(32.0, 32.0));
+        let (a, b) = areas_capsula(r, cc, false);
+        assert!(inside(&a, pt(110.0, 32.0)) && inside(&a, cc) && b.is_none());
+    }
+    #[test]
+    fn capsula_de_duas_acoes_separa_o_circulo_do_texto() {
+        let (r, cc) = (rf(0.0, 0.0, 140.0, 64.0), pt(32.0, 32.0));
+        let (a, b) = areas_capsula(r, cc, true);
+        let b = b.unwrap();
+        assert!(inside(&a, cc) && !inside(&a, pt(110.0, 32.0)));
+        assert!(inside(&b, pt(110.0, 32.0)) && !inside(&b, cc));
     }
 }
 #[cfg(test)]

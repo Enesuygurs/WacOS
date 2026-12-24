@@ -9,6 +9,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 
 use comum::windows::Win32::Graphics::DirectWrite::*;
+use comum::windows::Win32::Globalization::{GetACP, WideCharToMultiByte, WC_NO_BEST_FIT_CHARS};
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::LibraryLoader::*;
 use comum::windows::Win32::UI::Controls::RichEdit::*;
@@ -58,6 +59,8 @@ struct App {
     path: String,
     plain: bool,
     encoding: TextEncoding,
+    /// o arquivo de verdade, quando a conversão (texto simples / formatado) trocou a extensão e ainda não salvou
+    origem: Option<String>,
     btns: Vec<(B, RectF)>,
     hover: i32,
     spacing: f32,
@@ -217,6 +220,8 @@ enum TextEncoding {
     #[default]
     Utf8Bom,
     Utf16Le,
+    /// a página de código do Windows (1254 num PC em turco), dos .txt antigos
+    Ansi,
 }
 impl TextEncoding {
     fn detect(prefix: &[u8]) -> Self {
@@ -228,9 +233,17 @@ impl TextEncoding {
             Self::Utf8
         }
     }
+    /// sem BOM: UTF-8 só se o conteúdo inteiro for UTF-8 válido. Um .txt antigo lido como UTF-8 perdia os acentos ao salvar
+    fn sem_bom(dados: &[u8]) -> Self {
+        if std::str::from_utf8(dados).is_ok() {
+            Self::Utf8
+        } else {
+            Self::Ansi
+        }
+    }
     fn bom(self) -> &'static [u8] {
         match self {
-            Self::Utf8 => &[],
+            Self::Utf8 | Self::Ansi => &[],
             Self::Utf8Bom => &[0xef, 0xbb, 0xbf],
             Self::Utf16Le => &[0xff, 0xfe],
         }
@@ -238,9 +251,35 @@ impl TextEncoding {
     fn format(self) -> u32 {
         match self {
             Self::Utf16Le => SF_TEXT | SF_UNICODE,
+            Self::Ansi => SF_TEXT | SF_USECODEPAGE | (ansi_cp() << 16),
             _ => SF_TEXT | SF_USECODEPAGE | (65001 << 16),
         }
     }
+}
+
+fn ansi_cp() -> u32 {
+    match unsafe { GetACP() } {
+        65001 => 1252, // "UTF-8 no mundo todo" ligado no Windows: não há página antiga, a mais comum serve
+        cp => cp,
+    }
+}
+/// todo o texto cabe na página de código?
+fn cabe_em(cp: u32, texto: &str) -> bool {
+    if texto.is_empty() {
+        return true;
+    }
+    let t: Vec<u16> = texto.encode_utf16().collect();
+    let mut trocou = BOOL(0);
+    unsafe { WideCharToMultiByte(cp, WC_NO_BEST_FIT_CHARS, &t, None, PCSTR::null(), Some(&mut trocou)) > 0 && !trocou.as_bool() }
+}
+
+#[test]
+fn old_windows_text_is_not_utf8() {
+    assert_eq!(TextEncoding::sem_bom(b"\xfe\xf0\xfd\xdd"), TextEncoding::Ansi); // "şğıİ" em 1254
+    assert_eq!(TextEncoding::sem_bom("şğıİ".as_bytes()), TextEncoding::Utf8);
+    assert_eq!(TextEncoding::sem_bom(b""), TextEncoding::Utf8);
+    assert!(cabe_em(1254, "şğıİ çöü"));
+    assert!(!cabe_em(1254, "日本"));
 }
 
 #[test]
@@ -271,6 +310,9 @@ fn load_file(p: &str) -> bool {
                 return false;
             }
             encoding = TextEncoding::detect(&prefix[..n as usize]);
+            if encoding == TextEncoding::Utf8 {
+                encoding = std::fs::read(p).map_or(encoding, |b| TextEncoding::sem_bom(&b));
+            }
             // O RichEdit recebe só o conteúdo. O BOM é gravado separadamente ao salvar.
             if SetFilePointer(f, encoding.bom().len() as i32, None, FILE_BEGIN) == u32::MAX {
                 let _ = CloseHandle(f);
@@ -289,6 +331,7 @@ fn load_file(p: &str) -> bool {
         a().plain = plain;
         a().encoding = encoding;
         a().path = p.to_string();
+        a().origem = None;
         apply_theme();
         send(EM_SETMODIFY, 0, 0);
         SHAddToRecentDocs(SHARD_PATHW.0 as u32, Some(w_.as_ptr() as *const _));
@@ -331,6 +374,9 @@ fn save_to(p: &str) -> bool {
             return false;
         };
         let rtf = !plain_document(p);
+        if a().encoding == TextEncoding::Ansi && !cabe_em(ansi_cp(), &edit_text()) {
+            a().encoding = TextEncoding::Utf8Bom; // entrou uma letra que a página antiga não tem
+        }
         let encoding = a().encoding;
         let bom = encoding.bom();
         let mut bom_ok = true;
@@ -369,6 +415,7 @@ fn save_to(p: &str) -> bool {
             layout();
         }
         a().path = p.to_string();
+        a().origem = None;
         send(EM_SETMODIFY, 0, 0);
         SHAddToRecentDocs(SHARD_PATHW.0 as u32, Some(w_.as_ptr() as *const _));
         set_title();
@@ -380,6 +427,10 @@ fn save() -> bool {
         save_as()
     } else {
         let p = a().path.clone();
+        // convertido, o documento tem outro nome: se já há um arquivo com ele, a pessoa escolhe (o painel pergunta)
+        if a().origem.as_ref().is_some_and(|o| !o.eq_ignore_ascii_case(&p)) && std::path::Path::new(&p).exists() {
+            return save_as();
+        }
         save_to(&p)
     }
 }
@@ -437,7 +488,8 @@ fn toggle_plain() {
     }
     if !a().path.is_empty() {
         let p = std::path::Path::new(&a().path).with_extension(if a().plain { "txt" } else { "rtf" });
-        a().path = p.to_string_lossy().into_owned();
+        let antes = std::mem::replace(&mut a().path, p.to_string_lossy().into_owned());
+        a().origem.get_or_insert(antes);
     }
     apply_theme();
     send(EM_SETMODIFY, 1, 0);

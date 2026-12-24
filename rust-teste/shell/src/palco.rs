@@ -768,6 +768,8 @@ struct PendingBring {
 }
 struct S {
     strip: HWND,
+    /// a dona invisível do menu da faixa: a faixa nunca vira a janela da frente (WS_EX_NOACTIVATE)
+    menu_owner: HWND,
     s: ui::GpuSurface,
     hook_frente: HWINEVENTHOOK,
     hook_obj: HWINEVENTHOOK,
@@ -815,6 +817,7 @@ static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
     SS.get().get_or_insert_with(|| S {
         strip: HWND::default(),
+        menu_owner: HWND::default(),
         s: ui::GpuSurface::default(),
         hook_frente: HWINEVENTHOOK::default(),
         hook_obj: HWINEVENTHOOK::default(),
@@ -1492,8 +1495,9 @@ enum StripZTarget {
 }
 
 /// Dada a pilha Z de topo para baixo `(hwnd, is_strip, is_sequoia_mesa, is_explorer_desk, visible, covers_work)`,
-/// escolhe onde posicionar a faixa logo acima da janela da área de trabalho.
-fn pick_strip_z_target(wins: &[(isize, bool, bool, bool, bool, bool)]) -> StripZTarget {
+/// escolhe onde posicionar a faixa logo acima da janela da área de trabalho e dos widgets que ficam nela (issue #1164:
+/// colada na mesa, a faixa ficava por baixo deles).
+fn pick_strip_z_target(wins: &[(isize, bool, bool, bool, bool, bool)], widget: impl Fn(isize) -> bool) -> StripZTarget {
     let desk_idx = wins
         .iter()
         .position(|&(_, _, seq, _, vis, cov)| vis && seq && cov)
@@ -1502,10 +1506,20 @@ fn pick_strip_z_target(wins: &[(isize, bool, bool, bool, bool, bool)]) -> StripZ
     let Some(di) = desk_idx else {
         return StripZTarget::Bottom;
     };
-    if di > 0 && wins[di - 1].1 {
+    // do alto dos widgets; entre eles e a mesa principal pode haver a mesa de outro monitor
+    let mut topo = di;
+    for i in (0..di).rev() {
+        let (h, faixa, seq, exp, ..) = wins[i];
+        if widget(h) || (faixa && i + 1 == topo) {
+            topo = i;
+        } else if !(faixa || seq || exp) {
+            break;
+        }
+    }
+    if topo < di && wins[topo].1 {
         return StripZTarget::AlreadyPlaced;
     }
-    if let Some(prev) = (0..di).rev().find(|&i| !wins[i].1) {
+    if let Some(prev) = (0..topo).rev().find(|&i| !wins[i].1) {
         StripZTarget::After(wins[prev].0)
     } else {
         StripZTarget::TopOfNormal
@@ -1550,7 +1564,7 @@ fn place_strip() {
         let _ = GetWindowRect(st.strip, &mut cur);
         let mesmo_ret = cur.left == x_pos && cur.top == wa.top && cur.right - cur.left == w_ && cur.bottom - cur.top == wa.bottom - wa.top;
         let is_topmost = (GetWindowLongW(st.strip, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-        let target = pick_strip_z_target(&wins);
+        let target = pick_strip_z_target(&wins, |h| crate::widgets::is_ours(hw(h)));
         if mesmo_ret && !is_topmost && target == StripZTarget::AlreadyPlaced && IsWindowVisible(st.strip).as_bool() {
             return;
         }
@@ -1822,7 +1836,35 @@ fn strip_zone_covered() -> bool {
     false
 }
 
-fn open_tile_context_menu(h: HWND, screen: POINT, tile_idx: usize) {
+unsafe extern "system" fn proc_dono(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(h, m, w_, l)
+}
+/// mostra o menu da faixa. O menu fecha quando a dona não é a janela da frente, e a faixa nunca é: com ela de dona o
+/// menu fechava assim que abria (issue #1095). Como no Dock e nos widgets, uma dona invisível vem à frente enquanto o
+/// menu está aberto; depois a janela que estava na frente volta. Devolve o item e essa janela
+fn mostra_menu(screen: POINT, items: &[MItem]) -> (i32, HWND) {
+    let dono = s().menu_owner;
+    unsafe {
+        let fg = GetForegroundWindow();
+        let ft = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let att = ft != 0 && ft != me && AttachThreadInput(me, ft, true).as_bool();
+        let _ = ShowWindow(dono, SW_SHOWNA);
+        let _ = SetForegroundWindow(dono);
+        if att {
+            let _ = AttachThreadInput(me, ft, false);
+        }
+        let id = ctxmenu::show_items(dono, screen, items);
+        // um clique noutra janela já trouxe ela à frente: só devolve o foco se ele ainda está com a dona
+        if GetForegroundWindow() == dono && !fg.0.is_null() {
+            let _ = SetForegroundWindow(fg);
+        }
+        let _ = ShowWindow(dono, SW_HIDE);
+        (id, fg)
+    }
+}
+
+fn open_tile_context_menu(screen: POINT, tile_idx: usize) {
     let st = s();
     let Some(g) = st.grupos.get(st.tiles[tile_idx].grupo).cloned() else { return };
     let can_split_group = g.len() > 1;
@@ -1841,7 +1883,8 @@ fn open_tile_context_menu(h: HWND, screen: POINT, tile_idx: usize) {
         MItem::new(tr_pick("Mostrar Uma Janela por Vez", "Show Windows One at a Time"), 5).checked(one_win),
     ];
 
-    match ctxmenu::show_items(h, screen, &items) {
+    let (id, frente) = mostra_menu(screen, &items);
+    match id {
         1 => {
             let mut prox = s().palco.clone();
             for a in g {
@@ -1858,7 +1901,7 @@ fn open_tile_context_menu(h: HWND, screen: POINT, tile_idx: usize) {
             }
         }
         3 => {
-            let keep = dono_raiz(unsafe { GetForegroundWindow() });
+            let keep = dono_raiz(frente);
             let keep_key = acha_jan(keep).map(|j| j.key).unwrap_or_default();
             let (mut palco, mut grupos) = (s().palco.clone(), s().grupos.clone());
             if split_stage_list(&mut palco, &mut grupos, &keep_key) {
@@ -2135,7 +2178,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if let Some(i) = hit_tile(x, y) {
                 let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
                 let _ = ClientToScreen(h, &mut sp);
-                open_tile_context_menu(h, sp, i);
+                open_tile_context_menu(sp, i);
             }
             LRESULT(0)
         }
@@ -2161,6 +2204,13 @@ fn turn_on() {
     }
     st.s.hwnd = st.strip;
     apps::ours().push(st.strip);
+    unsafe {
+        let hi = shell::inst();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_dono), hInstance: hi, lpszClassName: w!("ShellOrganizadorDono"), ..Default::default() });
+        st.menu_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, w!("ShellOrganizadorDono"), w!(""), WS_POPUP, -32000, -32000, 1, 1, None, None, hi, None).unwrap_or_default();
+        let _ = SetLayeredWindowAttributes(st.menu_owner, COLORREF(0), 0, LWA_ALPHA);
+    }
+    apps::ours().push(st.menu_owner);
     st.on = true;
     st.palco.clear();
     st.grupos.clear();
@@ -2235,6 +2285,14 @@ fn turn_off() {
             let _ = DestroyWindow(sp);
         }
         st.strip = HWND::default();
+    }
+    if !st.menu_owner.0.is_null() {
+        let dono = st.menu_owner;
+        apps::ours().retain(|&h| h != dono);
+        unsafe {
+            let _ = DestroyWindow(dono);
+        }
+        st.menu_owner = HWND::default();
     }
     let n = st.vagas.len();
     traz_todas();
@@ -2403,7 +2461,7 @@ mod palco_tests {
             (4, false, false, true, true, true),
             (5, false, false, true, true, true),
         ];
-        assert_eq!(pick_strip_z_target(&wins), StripZTarget::After(2));
+        assert_eq!(pick_strip_z_target(&wins, |_| false), StripZTarget::After(2));
 
         // Strip already right above SequoiaMesa -> AlreadyPlaced
         let placed = vec![
@@ -2412,7 +2470,7 @@ mod palco_tests {
             (3, false, true, false, true, true),
             (4, false, false, true, true, true),
         ];
-        assert_eq!(pick_strip_z_target(&placed), StripZTarget::AlreadyPlaced);
+        assert_eq!(pick_strip_z_target(&placed, |_| false), StripZTarget::AlreadyPlaced);
 
         // Hidden/tiny WorkerW helper above apps + real SequoiaMesa below apps -> still targets After(App)
         let helper_worker = vec![
@@ -2421,7 +2479,7 @@ mod palco_tests {
             (1, false, false, false, true, true),
             (3, false, true, false, true, true),
         ];
-        assert_eq!(pick_strip_z_target(&helper_worker), StripZTarget::After(1));
+        assert_eq!(pick_strip_z_target(&helper_worker, |_| false), StripZTarget::After(1));
 
         // Explorer-only mode (no SequoiaMesa)
         let explorer_only = vec![
@@ -2429,7 +2487,7 @@ mod palco_tests {
             (4, false, false, true, true, true),
             (5, false, false, true, true, true),
         ];
-        assert_eq!(pick_strip_z_target(&explorer_only), StripZTarget::After(1));
+        assert_eq!(pick_strip_z_target(&explorer_only, |_| false), StripZTarget::After(1));
 
         // No app windows above SequoiaMesa -> TopOfNormal
         let no_apps = vec![
@@ -2441,7 +2499,27 @@ mod palco_tests {
             (3, false, true, false, true, true),
             (99, true, false, false, true, false),
         ];
-        assert_eq!(pick_strip_z_target(&mesa_on_top), StripZTarget::TopOfNormal);
+        assert_eq!(pick_strip_z_target(&mesa_on_top, |_| false), StripZTarget::TopOfNormal);
+    }
+
+    #[test]
+    fn strip_stays_above_desktop_widgets() {
+        let app = (1, false, false, false, true, true);
+        let (w1, w2) = ((21, false, false, false, false, false), (22, false, false, false, false, false));
+        let faixa = (99, true, false, false, false, false);
+        let mesa = (3, false, true, false, true, true);
+        let widget = |h: isize| h == 21 || h == 22;
+        // colada na mesa, por baixo dos widgets: sobe para logo abaixo do app
+        assert_eq!(pick_strip_z_target(&[app, w1, w2, faixa, mesa], widget), StripZTarget::After(1));
+        assert_eq!(pick_strip_z_target(&[app, w1, faixa, w2, mesa], widget), StripZTarget::After(1));
+        // já por cima dos widgets
+        assert_eq!(pick_strip_z_target(&[app, faixa, w1, w2, mesa], widget), StripZTarget::AlreadyPlaced);
+        // a mesa de outro monitor entre os widgets e a principal
+        let mesa2 = (4, false, true, false, true, false);
+        assert_eq!(pick_strip_z_target(&[app, w1, mesa2, faixa, mesa], widget), StripZTarget::After(1));
+        assert_eq!(pick_strip_z_target(&[app, faixa, w1, mesa2, mesa], widget), StripZTarget::AlreadyPlaced);
+        // sem app aberto
+        assert_eq!(pick_strip_z_target(&[w1, w2, faixa, mesa], widget), StripZTarget::TopOfNormal);
     }
 
     #[test]

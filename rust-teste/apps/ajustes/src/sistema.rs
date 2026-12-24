@@ -413,8 +413,20 @@ pub fn bt_toggle_audio(address: u64, connect: bool) {
         crate::rebuild();
     });
 }
+/// avisa o Shell, para o ícone do Wi-Fi na barra de menus mudar junto com o botão daqui (o Windows demora a contar)
+fn avisa_wifi(msg: u32, pronto: bool, on: bool, ficou: bool) {
+    if let Some(sh) = crate::paginas2::shell_msg_window() {
+        unsafe {
+            let _ = PostMessageW(sh, msg, WPARAM(pronto as usize), LPARAM(on as isize | (ficou as isize) << 1));
+        }
+    }
+}
 pub fn set_radio(which: usize, on: bool) {
     RSTATE[which].store(on as i32, Ordering::Relaxed);
+    let msg = comum::reg_msg("ShellWifiMudou");
+    if which == RADIO_WIFI {
+        avisa_wifi(msg, false, on, on);
+    }
     let gen = if which == RADIO_BT { BT_RADIO_GEN.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
     std::thread::spawn(move || {
         let ci = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -430,6 +442,9 @@ pub fn set_radio(which: usize, on: bool) {
                 actual = s == wdr::RadioState::On;
                 RSTATE[which].store(actual as i32, Ordering::Relaxed);
             }
+        }
+        if which == RADIO_WIFI {
+            avisa_wifi(msg, true, on, actual);
         }
         if ci.is_ok() {
             unsafe { CoUninitialize() };
@@ -539,8 +554,6 @@ pub fn interfaces() -> Vec<NetIf> {
 }
 
 // ================= Energia
-const SUB_VIDEO: GUID = GUID::from_u128(0x7516b95f_f776_4464_8c53_06167f40cc99);
-const VIDEO_OFF: GUID = GUID::from_u128(0x3c0bc021_c8a8_4e07_a973_6b14cbcb2b7e);
 const SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const SLEEP_IDLE: GUID = GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
 const MODE_SAVER: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
@@ -628,12 +641,6 @@ pub fn set_power_mode(m: i32) {
             });
         }
     }
-}
-pub fn display_off_minutes() -> i32 {
-    read_power(&SUB_VIDEO, &VIDEO_OFF)
-}
-pub fn set_display_off_minutes(m: i32) {
-    write_power(&SUB_VIDEO, &VIDEO_OFF, m)
 }
 pub fn sleep_minutes() -> i32 {
     read_power(&SUB_SLEEP, &SLEEP_IDLE)

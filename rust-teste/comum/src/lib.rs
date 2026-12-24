@@ -24,6 +24,7 @@ pub mod barramac;
 pub mod cfmt;
 pub mod cidades;
 pub mod cjk;
+pub mod compartilhar; // a janela de Compartilhar do Windows (issue #1101)
 pub mod ctxmenu;
 pub mod cursor;
 pub mod dica; // a dica dos controles dos apps, mostrada pelo Shell (a do rust-glass em vidro)

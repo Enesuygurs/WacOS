@@ -185,6 +185,18 @@ fn find(n: &NotifyIconData32) -> Option<usize> {
 pub fn is_privacy(t: &TrayIcon) -> bool {
     t.guid.data1 == 0x7820AE82
 }
+/// ícones de sistema do Explorador (volume 0x7820AE73, bateria 0x7820AE75): com a bandeja própria
+/// do Shell os cliques nestes não chegam ao Explorador — ficam como ícones mortos — e duplicam os
+/// símbolos que o Shell já desenha. "Ocultar ícones do sistema" (barra_ocultar_sistema, ligado por
+/// padrão) remove estes da barra por completo: não entram na lista visível nem na contagem de
+/// escondidos, então também não aparecem na seta/gaveta da direita. É uma opção própria, distinta
+/// de "não fixado na barra" (is_shown) e da gaveta de ícones que não couberam.
+pub fn is_system_status(t: &TrayIcon) -> bool {
+    matches!(t.guid.data1, 0x7820AE73 | 0x7820AE75)
+}
+pub fn hidden_by_option(t: &TrayIcon) -> bool {
+    is_system_status(t) && shell::setting("barra_ocultar_sistema", "1") == "1"
+}
 /// pelo texto do ícone (em qualquer idioma do Windows que conhecemos): 1 microfone, 2 câmera
 pub fn privacy_bits() -> i32 {
     let mut bits = 0;
@@ -691,6 +703,50 @@ fn retorno_no_explorador(hwnd: HWND, uid: u32) -> u32 {
         let _ = CloseHandle(proc_);
         achado
     }
+}
+/// O clique no Dock num app que está só na bandeja (o WeChat, o QQ e outros "fechar = minimizar para a bandeja": o processo
+/// roda, mas sem nenhuma janela visível). Antes o Dock abria o .exe de novo; o QQ NT e o WeChat 4 aceitam várias
+/// instâncias, então abria um segundo app que avisava "já conectado". Agora o clique vai ao ícone da bandeja do próprio
+/// processo, como o clique no ícone da barra de menus, e a janela que já existe volta. `exe`: o caminho do app (ou só o
+/// nome do .exe). true = havia um ícone desse processo e ele recebeu o clique.
+pub fn abrir_pelo_icone(exe: &str) -> bool {
+    let alvo = exe.trim().trim_matches('"').replace('/', "\\").to_lowercase();
+    if alvo.is_empty() {
+        return false;
+    }
+    let nome = |p: &str| p.rsplit('\\').next().unwrap_or(p).to_string();
+    let alvo_nome = nome(&alvo);
+    let mut por_nome: Option<usize> = None;
+    let mut achado: Option<usize> = None;
+    for (i, c) in s().icons.iter().enumerate() {
+        if c.hidden || !unsafe { IsWindow(c.hwnd).as_bool() } {
+            continue;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(c.hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            continue;
+        }
+        let dono = crate::apps::exe_of_pid(pid).to_lowercase();
+        if dono.is_empty() || dono.ends_with("\\explorer.exe") {
+            continue;
+        }
+        if dono == alvo {
+            achado = Some(i);
+            break;
+        }
+        if por_nome.is_none() && nome(&dono) == alvo_nome {
+            por_nome = Some(i);
+        }
+    }
+    let Some(i) = achado.or(por_nome) else { return false };
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    log!("dock: {} só na bandeja; abrindo pelo ícone dela (sem abrir outra instância)", alvo_nome);
+    click(i, WM_LBUTTONUP, p);
+    true
 }
 pub fn click(i: usize, button: u32, p: POINT) {
     let Some(c) = s().icons.get(i).cloned() else { return };

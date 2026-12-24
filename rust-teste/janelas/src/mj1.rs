@@ -700,6 +700,11 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
     if *BARRA_DOCUMENTOS.get_or_init(|| jogos::barra_de_documentos(&exe_name())) {
         return 0;
     }
+    // O preview de vídeo do REAPER reutiliza a mesma janela ao entrar em tela cheia.
+    // A moldura do WacOS deixava o recorte do tamanho antigo e a sombra sobre o vídeo (#984).
+    if class_name(h) == "REAPERVideoMainwnd" {
+        return 0;
+    }
     // diálogo de progresso (WinRAR, 7-Zip, instaladores: issue #491, a extração congelava): fica o do Windows
     if class_name(h) == "#32770" && unsafe { FindWindowExW(h, None, w!("msctls_progress32"), None) }.is_ok_and(|c| !c.0.is_null()) {
         return 0;

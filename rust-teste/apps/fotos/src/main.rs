@@ -46,6 +46,7 @@ struct Thumb {
     bmp: Option<ID2D1Bitmap>,
     px: Option<(u32, u32, Vec<u8>)>, // chegou da thread; vira bitmap no próximo desenho
     asked: bool,
+    retry_after: u64,
     used: u64,
 }
 #[derive(Clone, Copy)]
@@ -446,9 +447,13 @@ fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF 
     if t.bmp.is_none() {
         if let Some((tw, th, px)) = t.px.take() {
             t.bmp = unsafe { bitmap_bgra(app2d::rt(), tw, th, &px) };
+            if t.bmp.is_none() {
+                t.asked = false;
+                t.retry_after = now + 5000;
+            }
         }
     }
-    if t.bmp.is_none() && !t.asked {
+    if t.bmp.is_none() && !t.asked && now >= t.retry_after {
         t.asked = true;
         ask_thumb(&path);
     }
@@ -737,7 +742,9 @@ fn paint() {
     }
     end_paint();
     if a().thumbs.len() > 900 {
-        a().thumbs.retain(|_, t| t.bmp.is_none() || now - t.used <= 20000);
+        let mut ages: Vec<_> = a().thumbs.values().map(|t| t.used).collect();
+        let cutoff = *ages.select_nth_unstable_by(899, |a, b| b.cmp(a)).1;
+        a().thumbs.retain(|_, t| t.used >= cutoff && now.saturating_sub(t.used) <= 20000);
     }
 }
 
@@ -1198,7 +1205,12 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
             3 => zoom(1.0 / 1.2),
             4 => zoom(1.2),
             5 => toggle_fav(),
-            6 => verb("windows.modernshare"),
+            6 => {
+                let p = sel_path();
+                if !p.is_empty() {
+                    let _ = comum::compartilhar::mostrar(wnd(), &[p]);
+                }
+            }
             7 => verb("properties"),
             8 => edit_open(&sel_path()),
             10 => {
@@ -1282,8 +1294,12 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_THUMB => {
                 let d = *Box::from_raw(l.0 as *mut ThumbData);
-                if let (Some(img), Some(t)) = (d.img, a().thumbs.get_mut(&d.path)) {
-                    t.px = Some(img);
+                if let Some(t) = a().thumbs.get_mut(&d.path) {
+                    if d.img.is_none() {
+                        t.asked = false;
+                        t.retry_after = GetTickCount64() + 5000;
+                    }
+                    t.px = d.img;
                     invalidate();
                 }
             }

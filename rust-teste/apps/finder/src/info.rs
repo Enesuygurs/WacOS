@@ -878,15 +878,25 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
 fn scale(h: HWND) -> f32 {
     unsafe { GetDpiForWindow(h) as f32 / 96.0 }
 }
-fn fit_height(inf: &Info) {
-    let sc = scale(inf.hwnd);
+fn tamanho_px(largura: f32, altura: f32, sc: f32) -> (i32, i32) {
+    ((largura * sc).round() as i32, (altura * sc).round() as i32)
+}
+fn fit_size(inf: &Info) {
+    // --info-arquivo não tem janela âncora. Só depois de CreateWindow sabemos o DPI
+    // do monitor de destino; use a mesma escala do Direct2D para as duas dimensões.
+    let (wpx, hpx) = tamanho_px(wid(), content_height(inf), scale(inf.hwnd));
     unsafe {
         let mut r = RECT::default();
-        let _ = GetWindowRect(inf.hwnd, &mut r);
-        let hpx = (content_height(inf) * sc).round() as i32;
-        if r.bottom - r.top != hpx {
-            let _ = SetWindowPos(inf.hwnd, None, 0, 0, r.right - r.left, hpx, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if GetWindowRect(inf.hwnd, &mut r).is_err() || (r.right - r.left == wpx && r.bottom - r.top == hpx) {
+            return;
         }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut x, mut y) = (r.left, r.top);
+        if GetMonitorInfoW(MonitorFromWindow(inf.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            x = x.min(mi.rcWork.right - wpx).max(mi.rcWork.left);
+            y = y.min(mi.rcWork.bottom - hpx).max(mi.rcWork.top);
+        }
+        let _ = SetWindowPos(inf.hwnd, None, x, y, wpx, hpx, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 fn ensure_target(inf: &mut Info) {
@@ -1002,7 +1012,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 inf.icon = None;
                 inf.prev = None;
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                fit_height(inf);
+                fit_size(inf);
             }
             return LRESULT(0);
         }
@@ -1028,7 +1038,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_INFO_CALC => {
             if let Some(inf) = inf {
                 update_calc_text(inf);
-                fit_height(inf);
+                fit_size(inf);
                 let _ = InvalidateRect(h, None, false);
             }
             return LRESULT(0);
@@ -1066,7 +1076,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             for k in 0..S_COUNT {
                 if inr(&inf.sec_hit[k], p) {
                     inf.open[k] = !inf.open[k];
-                    fit_height(inf);
+                    fit_size(inf);
                     let _ = InvalidateRect(h, None, false);
                     return LRESULT(0);
                 }
@@ -1103,7 +1113,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                             let _ = MessageBeep(MB_ICONWARNING);
                         }
                         gather_perms(inf);
-                        fit_height(inf);
+                        fit_size(inf);
                     }
                     let _ = InvalidateRect(h, None, false);
                     return LRESULT(0);
@@ -1210,14 +1220,16 @@ pub fn show(path: &str, anchor: HWND, family: &str, dark: bool, admin: bool, px:
         let mut count = 0;
         let mut w2 = FindWindowExW(None, None, w!("ArquivosInfo"), PCWSTR::null()).unwrap_or_default();
         while !w2.0.is_null() {
-            if let Some(o) = info_of(w2) {
-                if o.path.eq_ignore_ascii_case(path) {
+            // FindWindowEx também enumera as janelas --info-arquivo de OUTROS processos.
+            // O ponteiro Info em GWLP_USERDATA só é válido na thread que criou esta janela.
+            if GetWindowThreadProcessId(w2, None) == GetCurrentThreadId() {
+                if info_of(w2).is_some_and(|o| o.path.eq_ignore_ascii_case(path)) {
                     let _ = ShowWindow(w2, SW_RESTORE);
                     let _ = SetForegroundWindow(w2);
                     return;
                 }
+                count += 1;
             }
-            count += 1;
             w2 = FindWindowExW(None, w2, w!("ArquivosInfo"), PCWSTR::null()).unwrap_or_default();
         }
         let mut inf = Box::new(Info { path: path.into(), admin, unlocked: admin, can_write: true, active: true, press_light: -1, open: [true, false, false, false, false, true, false], ..Default::default() });
@@ -1232,8 +1244,7 @@ pub fn show(path: &str, anchor: HWND, family: &str, dark: bool, admin: bool, px:
             let _ = GetWindowRect(anchor, &mut nr);
         }
         let sc = if anchor.0.is_null() { 1.0 } else { GetDpiForWindow(anchor) as f32 / 96.0 };
-        let wpx = (wid() * sc).round() as i32;
-        let hpx = (content_height(&inf) * sc).round() as i32;
+        let (wpx, hpx) = tamanho_px(wid(), content_height(&inf), sc);
         let step = (22.0 * sc) as i32;
         let mut x = nr.right + (12.0 * sc) as i32 + count * step;
         let mut y = nr.top + count * step;
@@ -1263,7 +1274,7 @@ pub fn show(path: &str, anchor: HWND, family: &str, dark: bool, admin: bool, px:
         let mg = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 1, cyBottomHeight: 0 }; // mantém a sombra do sistema
         let _ = DwmExtendFrameIntoClientArea(h, &mg);
         let _ = SetWindowPos(h, None, x, y, wpx, hpx, SWP_FRAMECHANGED | SWP_NOZORDER);
-        fit_height(&*raw);
+        fit_size(&*raw);
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(h);
         start_calc(&mut *raw);
@@ -1293,5 +1304,19 @@ pub fn foto(path: &str, family: &str, dark: bool, out: &str) -> Result<()> {
         paint(&mut inf, &rt);
         rt.EndDraw(None, None)?;
         app2d::salvar_png(&bmp, out)
+    }
+}
+
+#[cfg(test)]
+mod info_tests {
+    use super::*;
+
+    #[test]
+    fn escala_as_duas_dimensoes_da_ficha() {
+        assert_eq!(tamanho_px(265.0, 610.5, 1.0), (265, 611));
+        assert_eq!(tamanho_px(265.0, 610.5, 1.25), (331, 763));
+        assert_eq!(tamanho_px(265.0, 610.5, 1.5), (398, 916));
+        assert_eq!(tamanho_px(265.0, 610.5, 2.0), (530, 1221));
+        assert_eq!(tamanho_px(301.5, 610.5, 2.0), (603, 1221));
     }
 }

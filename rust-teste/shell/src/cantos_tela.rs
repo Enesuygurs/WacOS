@@ -32,6 +32,10 @@ static ESTADO: Global<Estado> = Global::new(Estado { janelas: Vec::new(), chave:
 static ESCONDIDOS: AtomicBool = AtomicBool::new(false);
 static REFAZER: AtomicBool = AtomicBool::new(false);
 
+/// um dos nossos cantos: fica sempre no topo, acima até das janelas "sempre por cima" dos outros programas
+pub fn eh_canto(h: HWND) -> bool {
+    shell::class_name(h) == "WacOSCantosTela"
+}
 fn ligado() -> bool {
     shell::setting("cantos_tela", "0") == "1" && !shell::foto()
 }

@@ -585,10 +585,14 @@ pub fn agora_utc() -> windows::Win32::Foundation::SYSTEMTIME {
 /// agora na hora local (na foto com o agora fixo: no fuso da foto)
 pub fn agora_local() -> windows::Win32::Foundation::SYSTEMTIME {
     use windows::Win32::System::Time::*;
-    if let (Some(u), Some(z)) = (foto_agora_utc(), foto_fuso()) {
-        let mut out = windows::Win32::Foundation::SYSTEMTIME::default();
-        if unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&z), &u, &mut out) }.is_ok() {
-            return out;
+    // Do not enumerate Windows time zones on every live clock read.
+    // The tuple evaluated foto_fuso() even without WACOS_FOTO_AGORA.
+    if let Some(u) = foto_agora_utc() {
+        if let Some(z) = foto_fuso() {
+            let mut out = windows::Win32::Foundation::SYSTEMTIME::default();
+            if unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&z), &u, &mut out) }.is_ok() {
+                return out;
+            }
         }
     }
     unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
@@ -670,4 +674,96 @@ fn json_texto_le_a_pasta_do_lively() {
     let t = "{\r\n  \"SavedURL\": \"https://x\",\r\n  \"WallpaperDir\": \"D:\\\\Lively\\\\Library\",\r\n  \"X\": 1\r\n}";
     assert_eq!(json_texto(t, "WallpaperDir").as_deref(), Some("D:\\Lively\\Library"));
     assert_eq!(json_texto(t, "Nada"), None);
+}
+
+/// Cor de destaque por nome ("azul", "roxo", ...). No Golden Gate usa os valores Claro/Escuro do macOS 27.
+pub fn accent_rgb(name: &str, dark: bool, golden: bool) -> Option<u32> {
+    if !golden {
+        return match name {
+            "azul" => Some(0x007AFF),
+            "roxo" => Some(0x953D96),
+            "rosa" => Some(0xF74F9E),
+            "vermelho" => Some(0xE0383E),
+            "laranja" => Some(0xF7821B),
+            "amarelo" => Some(0xFCB827),
+            "verde" => Some(0x62BA46),
+            "grafite" => Some(0x8C8C8C),
+            "lavanda" => Some(0x98A8D9),
+            _ => None,
+        };
+    }
+    match name {
+        "azul" => Some(0x007AFF),
+        "roxo" => Some(if dark { 0xA550A7 } else { 0x953D96 }),
+        "rosa" => Some(0xF74F9E),
+        "vermelho" => Some(if dark { 0xFF5257 } else { 0xE0383E }),
+        "laranja" => Some(0xF7821B),
+        "amarelo" => Some(if dark { 0xFFC600 } else { 0xFFC726 }),
+        "verde" => Some(0x62BA46),
+        "grafite" => Some(if dark { 0x8C8C8C } else { 0x989898 }),
+        "lavanda" => Some(0x98A8D9),
+        _ => None,
+    }
+}
+
+/// Converte cores de sistema (Sequoia) para os equivalentes Claro/Escuro do macOS 27 (Golden Gate).
+pub fn system_color_27(color: u32, dark: bool) -> u32 {
+    match color {
+        0x0A84FF => if dark { 0x0091FF } else { 0x0088FF },
+        0x34C759 => if dark { 0x30D158 } else { 0x34C759 },
+        0x8E8E93 => if dark { 0x98989D } else { 0x8E8E93 },
+        0xFF3B30 => if dark { 0xFF4245 } else { 0xFF383C },
+        0xFF2D55 => if dark { 0xFF375F } else { 0xFF2D55 },
+        0x5856D6 => if dark { 0x6D7CFF } else { 0x6155F5 },
+        0xAF52DE => if dark { 0xDB34F2 } else { 0xCB30E0 },
+        0x32ADE6 => if dark { 0x3CD3FE } else { 0x00C0E8 },
+        0xFF9500 => if dark { 0xFF9230 } else { 0xFF8D28 },
+        0x30B0C7 => if dark { 0x00D2E0 } else { 0x00C3D0 },
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod golden_tokens_tests {
+    use super::*;
+
+    #[test]
+    fn accent_rgb_preserves_legacy_when_not_golden_and_shifts_in_golden_dark() {
+        assert_eq!(accent_rgb("amarelo", false, false), Some(0xFCB827));
+        assert_eq!(accent_rgb("amarelo", true, false), Some(0xFCB827));
+        assert_eq!(accent_rgb("vermelho", true, false), Some(0xE0383E));
+        assert_eq!(accent_rgb("multicor", false, false), None);
+
+        assert_eq!(accent_rgb("roxo", false, true), Some(0x953D96));
+        assert_eq!(accent_rgb("roxo", true, true), Some(0xA550A7));
+        assert_eq!(accent_rgb("vermelho", false, true), Some(0xE0383E));
+        assert_eq!(accent_rgb("vermelho", true, true), Some(0xFF5257));
+        assert_eq!(accent_rgb("amarelo", false, true), Some(0xFFC726));
+        assert_eq!(accent_rgb("amarelo", true, true), Some(0xFFC600));
+        assert_eq!(accent_rgb("grafite", false, true), Some(0x989898));
+        assert_eq!(accent_rgb("grafite", true, true), Some(0x8C8C8C));
+        assert_eq!(accent_rgb("multicor", true, true), None);
+    }
+
+    #[test]
+    fn system_color_27_maps_all_system_palette_entries_and_keeps_unknown() {
+        let cases = [
+            (0x0A84FF, 0x0088FF, 0x0091FF),
+            (0x34C759, 0x34C759, 0x30D158),
+            (0x8E8E93, 0x8E8E93, 0x98989D),
+            (0xFF3B30, 0xFF383C, 0xFF4245),
+            (0xFF2D55, 0xFF2D55, 0xFF375F),
+            (0x5856D6, 0x6155F5, 0x6D7CFF),
+            (0xAF52DE, 0xCB30E0, 0xDB34F2),
+            (0x32ADE6, 0x00C0E8, 0x3CD3FE),
+            (0xFF9500, 0xFF8D28, 0xFF9230),
+            (0x30B0C7, 0x00C3D0, 0x00D2E0),
+        ];
+        for (src, light, dark) in cases {
+            assert_eq!(system_color_27(src, false), light);
+            assert_eq!(system_color_27(src, true), dark);
+        }
+        assert_eq!(system_color_27(0x123456, false), 0x123456);
+        assert_eq!(system_color_27(0x123456, true), 0x123456);
+    }
 }

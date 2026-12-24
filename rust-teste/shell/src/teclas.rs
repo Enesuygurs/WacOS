@@ -2,7 +2,7 @@
 //! quiser no Launchpad, Spotlight e todos os outros recursos"). Cada ação pode ter um atalho próprio no ajustes.txt
 //! (`atalho_<ação>` = "ctrl+alt+shift+win+<código da tecla>", gravado pelos Ajustes > Teclado), que vale antes dos
 //! atalhos fixos; e a tecla Windows sozinha abre a ação de `tecla_win_sozinha` (padrão: Launchpad).
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::RwLock;
 
 use crate::shell;
@@ -27,6 +27,8 @@ static TABELA: RwLock<Vec<Atalho>> = RwLock::new(Vec::new());
 static PROPRIOS: RwLock<Vec<comum::atalhos_proprios::Atalho>> = RwLock::new(Vec::new());
 pub const PROPRIO: u8 = 100;
 static WIN_SOZINHA: AtomicU8 = AtomicU8::new(1);
+/// issue #1147: as ações com atalho escolhido pelo usuário (um bit por índice de ACOES)
+static TROCADAS: AtomicU32 = AtomicU32::new(0);
 
 /// "ctrl+win+75" → (mods, vk)
 pub fn le(s: &str) -> Option<(u8, u32)> {
@@ -42,6 +44,23 @@ pub fn le(s: &str) -> Option<(u8, u32)> {
         }
     }
     (vk != 0).then_some((mods, vk))
+}
+
+/// Win+L fica reservado ao bloqueio do Windows: gravado numa ação, não vale (os Ajustes mostram o atalho padrão)
+fn reservado(mods: u8, vk: u32) -> bool {
+    mods == WIN && vk == 0x4C
+}
+
+/// os bits das ações da tabela que trocaram de atalho
+fn bits_trocadas(t: &[Atalho]) -> u32 {
+    t.iter().filter(|a| (1..=ACOES.len() as u8).contains(&a.acao) && !reservado(a.mods, a.vk)).fold(0, |b, a| b | 1 << (a.acao - 1))
+}
+
+/// issue #1147: a ação tem um atalho escolhido pelo usuário? Então o atalho padrão dela deixa de ser nosso e volta para
+/// o Windows (Win+S, Win+Tab...), como os Ajustes mostram: o novo no lugar do padrão
+pub fn trocada(acao: &str) -> bool {
+    let b = TROCADAS.load(Ordering::Relaxed);
+    b != 0 && ACOES.iter().position(|a| *a == acao).is_some_and(|i| b & (1 << i) != 0)
 }
 
 /// relê os ajustes (na partida e quando o ajustes.txt muda)
@@ -64,6 +83,7 @@ pub fn recarregar() {
     if let Ok(mut p) = PROPRIOS.write() {
         *p = proprios;
     }
+    TROCADAS.store(bits_trocadas(&v), Ordering::Relaxed);
     if let Ok(mut t) = TABELA.write() {
         *t = v;
     }
@@ -74,8 +94,9 @@ pub fn recarregar() {
 
 /// dentro do gancho: a ação do atalho apertado (só teclas que não são modificadoras)
 pub fn procura(mods: u8, vk: u32) -> Option<u8> {
-    // Win+L fica reservado ao bloqueio do Windows.
-    if mods == WIN && vk == 0x4C { return None; }
+    if reservado(mods, vk) {
+        return None;
+    }
     let t = TABELA.try_read().ok()?;
     t.iter().find(|a| a.mods == mods && a.vk == vk).map(|a| a.acao)
 }
@@ -146,5 +167,21 @@ mod tests {
         assert_eq!(le("ctrl+shift+win+75"), Some((CTRL | SHIFT | WIN, 75)));
         assert_eq!(le(""), None);
         assert_eq!(le("alt"), None);
+    }
+
+    #[test]
+    fn atalho_trocado_libera_o_padrao_so_da_acao_dele() {
+        let bit = |a: &str| 1u32 << ACOES.iter().position(|x| *x == a).unwrap();
+        let cod = |a: &str| ACOES.iter().position(|x| *x == a).unwrap() as u8 + 1;
+        let t = [
+            Atalho { mods: CTRL | SHIFT, vk: 0x42, acao: cod("siri") },
+            Atalho { mods: CTRL | SHIFT, vk: 0x56, acao: cod("mission") },
+            // um atalho próprio não é uma ação fixa
+            Atalho { mods: CTRL, vk: 0x4B, acao: PROPRIO },
+            // Win+L é do Windows: a ação continua no atalho padrão
+            Atalho { mods: WIN, vk: 0x4C, acao: cod("finder") },
+        ];
+        assert_eq!(bits_trocadas(&t), bit("siri") | bit("mission"));
+        assert_eq!(bits_trocadas(&[]), 0);
     }
 }

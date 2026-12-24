@@ -23,7 +23,22 @@ enum H {
     Options,
 }
 
+struct Snapshot {
+    has_config: bool,
+    target: String,
+    target_url: String,
+    until: String,
+    state: Option<u32>,
+    status: FH_BACKUP_STATUS,
+    freq: u64,
+}
+
+const WM_SNAPSHOT: u32 = WM_APP + 1;
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SNAPSHOT: std::sync::Mutex<Option<(usize, Snapshot)>> = std::sync::Mutex::new(None);
+
 struct App {
+    generation: usize,
     cfg: Option<IFhConfigMgr>,
     has_config: bool,
     target: String,
@@ -60,17 +75,20 @@ fn state_text(s: u32) -> String {
     })
 }
 
-fn refresh() {
-    let a = a();
-    a.target.clear();
-    a.target_url.clear();
-    a.until.clear();
-    a.state.clear();
-    let Some(cfg) = &a.cfg else { return };
+fn read_snapshot(cfg: &IFhConfigMgr) -> Snapshot {
+    let mut a = Snapshot {
+        has_config: false,
+        target: String::new(),
+        target_url: String::new(),
+        until: String::new(),
+        state: None,
+        status: FH_STATUS_DISABLED,
+        freq: 3600,
+    };
     unsafe {
         a.has_config = cfg.LoadConfiguration().is_ok();
         if !a.has_config {
-            return;
+            return a;
         }
         if let Ok(s) = cfg.GetBackupStatus() {
             a.status = s;
@@ -86,7 +104,7 @@ fn refresh() {
         let mut st = 0u32;
         let mut until = BSTR::new();
         if cfg.QueryProtectionStatus(&mut st, &mut until).is_ok() {
-            a.state = state_text(st);
+            a.state = Some(st);
             a.until = until.to_string();
         }
         if let Ok(f) = cfg.GetLocalPolicy(FH_FREQUENCY) {
@@ -94,6 +112,46 @@ fn refresh() {
                 a.freq = f;
             }
         }
+    }
+    a
+}
+
+fn apply_snapshot(result: Snapshot) {
+    let a = a();
+    a.has_config = result.has_config;
+    a.target = result.target;
+    a.target_url = result.target_url;
+    a.until = result.until;
+    a.state = result.state.map(state_text).unwrap_or_default();
+    a.status = result.status;
+    a.freq = result.freq;
+}
+
+fn refresh() {
+    a().generation = a().generation.wrapping_add(1);
+    if let Some(cfg) = a().cfg.clone() {
+        apply_snapshot(read_snapshot(&cfg));
+    }
+}
+
+fn poll(h: HWND) {
+    use std::sync::atomic::Ordering;
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let generation = a().generation;
+    let hwnd = h.0 as isize;
+    if std::thread::Builder::new().name("file-history-status".into()).spawn(move || unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
+            if let Ok(cfg) = CoCreateInstance::<_, IFhConfigMgr>(&FhConfigMgr, None, CLSCTX_INPROC_SERVER) {
+                *SNAPSHOT.lock().unwrap() = Some((generation, read_snapshot(&cfg)));
+                let _ = PostMessageW(HWND(hwnd as *mut _), WM_SNAPSHOT, WPARAM(0), LPARAM(0));
+            }
+            CoUninitialize();
+        }
+        BUSY.store(false, Ordering::Release);
+    }).is_err() {
+        BUSY.store(false, Ordering::Release);
     }
 }
 
@@ -346,8 +404,19 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_TIMER => {
-                refresh();
-                invalidate();
+                if !IsIconic(h).as_bool() {
+                    poll(h);
+                }
+                return LRESULT(0);
+            }
+            WM_SNAPSHOT => {
+                let result = SNAPSHOT.lock().unwrap().take();
+                if let Some((generation, snapshot)) = result {
+                    if generation == a().generation {
+                        apply_snapshot(snapshot);
+                        invalidate();
+                    }
+                }
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN => {
@@ -423,6 +492,7 @@ fn main() {
     }
     let cfg: Option<IFhConfigMgr> = unsafe { CoCreateInstance(&FhConfigMgr, None, CLSCTX_INPROC_SERVER).ok() };
     *A.get() = Some(App {
+        generation: 0,
         cfg,
         has_config: false,
         target: String::new(),

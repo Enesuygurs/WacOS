@@ -251,14 +251,30 @@ fn write_file(path: &str, s: &str) -> bool {
     }
     std::fs::rename(&tmp, path).is_ok()
 }
+#[test]
+fn failed_write_does_not_replace_note() {
+    let dir = std::env::temp_dir().join(format!("wacos-notes-failure-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("previous.nota");
+    std::fs::write(&path, "previous").unwrap();
+    let blocked = dir.join("previous.nota.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(!write_file(path.to_str().unwrap(), "new"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(blocked).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 fn mtime(path: &str) -> u64 {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64 / 100 + 116444736000000000).unwrap_or(0)
+    use std::os::windows::fs::MetadataExt;
+    std::fs::metadata(path).map(|m| m.last_write_time()).unwrap_or(0)
 }
 /// lê um .nota (None se estiver estragado ou se já passou 30 dias em Apagadas Recentemente: aí apaga)
-fn read_note(path: &str, id: &str) -> Option<Box<Note>> {
+fn read_note(path: &str, id: &str, disk_time: u64, folders: &[NFolder]) -> Option<Box<Note>> {
     let txt = read_file(path)?;
     let sep = txt.find("\n---\n")?;
-    let mut n = Box::new(Note { id: id.to_string(), disk_time: mtime(path), ..Default::default() });
+    let mut n = Box::new(Note { id: id.to_string(), disk_time, ..Default::default() });
     for line in txt[..sep].lines() {
         let Some((k, v)) = line.trim_end_matches('\r').split_once('=') else { continue };
         match k {
@@ -272,7 +288,7 @@ fn read_note(path: &str, id: &str) -> Option<Box<Note>> {
         }
     }
     n.paras = deserialize(&txt[sep + 5..]);
-    if n.folder.is_empty() || (n.folder != "apagadas" && find_folder(&n.folder).is_none()) {
+    if n.folder.is_empty() || (n.folder != "apagadas" && !folders.iter().any(|f| f.id == n.folder)) {
         n.folder = "notas".into();
     }
     let (t, month) = (now(), 30u64 * 24 * 3600 * 10_000_000);
@@ -282,25 +298,43 @@ fn read_note(path: &str, id: &str) -> Option<Box<Note>> {
     }
     Some(n)
 }
-fn note_files() -> Vec<(String, String)> {
-    let dir = data_dir();
-    std::fs::read_dir(&dir)
-        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.to_lowercase().ends_with(".nota")).map(|n| (format!("{dir}\\{n}"), n[..n.len() - 5].to_string())).collect())
-        .unwrap_or_default()
+fn note_files(dir: &str) -> std::io::Result<Vec<(String, String, u64)>> {
+    use std::os::windows::fs::MetadataExt;
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Some((id, ext)) = name.rsplit_once('.') else { continue };
+        if !ext.eq_ignore_ascii_case("nota") { continue; }
+        // Windows supplies this metadata with directory enumeration.
+        let meta = entry.metadata()?;
+        if meta.is_file() {
+            files.push((format!("{dir}\\{name}"), id.to_owned(), meta.last_write_time()));
+        }
+    }
+    Ok(files)
 }
-/// outro processo (a Nota Rápida do canto da tela) gravou notas: traz as novas e as mudadas
+
 pub fn sync(keep: *const Note) -> bool {
+    let dir = data_dir();
+    sync_dir(store(), &dir, keep)
+}
+
+fn sync_dir(st: &mut Store, dir: &str, keep: *const Note) -> bool {
+    // Only a complete enumeration can establish that a file was deleted.
+    let Ok(files) = note_files(dir) else { return false };
     let mut changed = false;
-    let files = note_files();
-    for (path, id) in &files {
-        let st = store();
-        let idx = st.notes.iter().position(|n| &n.id == id);
+    let ids: std::collections::HashSet<_> = files.iter().map(|(_, id, _)| id.as_str()).collect();
+    let index: std::collections::HashMap<_, _> = st.notes.iter().enumerate()
+        .map(|(i, n)| (n.id.clone(), i)).collect();
+    for (path, id, timestamp) in &files {
+        let idx = index.get(id).copied();
         if let Some(i) = idx {
-            if st.notes[i].dirty || st.notes[i].disk_time >= mtime(path) {
+            if st.notes[i].dirty || std::ptr::eq(&*st.notes[i], keep) || st.notes[i].disk_time == *timestamp {
                 continue;
             }
         }
-        let Some(n) = read_note(path, id) else { continue };
+        let Some(n) = read_note(path, id, *timestamp, &st.folders) else { continue };
         match idx {
             None => {
                 st.notes.push(n);
@@ -324,9 +358,8 @@ pub fn sync(keep: *const Note) -> bool {
         }
     }
     // apagadas por fora (Nota Rápida vazia que sumiu ao fechar)
-    let st = store();
     let antes = st.notes.len();
-    st.notes.retain(|n| &**n as *const Note == keep || n.dirty || n.disk_time == 0 || files.iter().any(|f| f.1 == n.id));
+    st.notes.retain(|n| &**n as *const Note == keep || n.dirty || n.disk_time == 0 || ids.contains(n.id.as_str()));
     changed || st.notes.len() != antes
 }
 /// a nota aberta foi gravada por outra janela (Nota Rápida e Notas são processos separados): pega o que está no disco
@@ -335,7 +368,8 @@ pub fn recarrega(n: &mut Note) -> bool {
     if n.dirty || n.disk_time == 0 || mtime(&p) <= n.disk_time {
         return false;
     }
-    let Some(d) = read_note(&p, &n.id) else { return false };
+    let t = mtime(&p);
+    let Some(d) = read_note(&p, &n.id, t, &store().folders) else { return false };
     n.disk_time = d.disk_time;
     n.paras = d.paras;
     n.folder = d.folder;
@@ -347,6 +381,40 @@ pub fn recarrega(n: &mut Note) -> bool {
     n.redo.clear();
     true
 }
+#[test]
+fn activation_preserves_notes_on_scan_failure_and_merges_large_folders() {
+    let root = std::env::temp_dir().join(format!("wacos-notes-{}-{}", std::process::id(), now()));
+    std::fs::create_dir(&root).unwrap();
+    let dir = root.to_str().unwrap();
+    let mut st = Store { notes: vec![], folders: vec![], dir: String::new(), dir_override: String::new() };
+    for i in 0..5000 {
+        std::fs::write(root.join(format!("{i}.nota")), "pasta=notas\n---\n").unwrap();
+    }
+    assert!(sync_dir(&mut st, dir, std::ptr::null()));
+    assert_eq!(st.notes.len(), 5000);
+    let start = std::time::Instant::now();
+    assert!(!sync_dir(&mut st, dir, std::ptr::null()));
+    eprintln!("5000 unchanged notes: {:?}", start.elapsed());
+    assert!(!sync_dir(&mut st, root.join("0.nota").to_str().unwrap(), std::ptr::null()));
+    assert_eq!(st.notes.len(), 5000);
+    let keep = &*st.notes[0] as *const Note;
+    st.notes[1].dirty = true;
+    for note in &st.notes[..3] {
+        std::fs::remove_file(root.join(format!("{}.nota", note.id))).unwrap();
+    }
+    st.notes[3].disk_time = u64::MAX;
+    st.notes[3].pinned = true;
+    assert!(sync_dir(&mut st, dir, keep));
+    assert_eq!(st.notes.len(), 4999);
+    assert!(std::ptr::eq(&*st.notes[0], keep));
+    assert!(st.notes[1].dirty);
+    assert!(!st.notes[2].pinned);
+    for entry in std::fs::read_dir(&root).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    std::fs::remove_dir(root).unwrap();
+}
+
 pub fn attach_dir() -> String {
     let d = format!("{}\\anexos", data_dir());
     let _ = std::fs::create_dir_all(&d);
@@ -417,10 +485,12 @@ pub fn remove_note(n: *const Note) {
     }
 }
 pub fn load() {
+    let dir = data_dir();
+    let files = note_files(&dir);
+    if files.is_err() && !store().notes.is_empty() { return; }
     let st = store();
     st.notes.clear();
     st.folders.clear();
-    let dir = data_dir();
     if let Some(s) = read_file(&format!("{dir}\\pastas.txt")) {
         for line in s.lines() {
             let f: Vec<&str> = line.split('\t').collect();
@@ -446,9 +516,10 @@ pub fn load() {
     ensure("math", "Notas Matemáticas", true);
     ensure("rapidas", "Notas Rápidas", false);
     ensure("mac", "Notas", false);
-    for (path, id) in note_files() {
-        if let Some(n) = read_note(&path, &id) {
-            store().notes.push(n);
+    let st = store();
+    for (path, id, timestamp) in files.unwrap_or_default() {
+        if let Some(n) = read_note(&path, &id, timestamp, &st.folders) {
+            st.notes.push(n);
         }
     }
 }
@@ -489,7 +560,7 @@ fn is_id_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 /// número em pt-BR ou en: "1.500", "1500,5", "1,800" (milhar), "2.5"
-fn parse_number(s: &[char], i: &mut usize) -> f64 {
+fn parse_number(s: &[char], i: &mut usize, virgula: bool) -> f64 {
     let mut raw = String::new();
     while *i < s.len() && (s[*i].is_ascii_digit() || ((s[*i] == '.' || s[*i] == ',') && *i + 1 < s.len() && s[*i + 1].is_ascii_digit())) {
         raw.push(s[*i]);
@@ -503,7 +574,8 @@ fn parse_number(s: &[char], i: &mut usize) -> f64 {
             c.and_then(|c| {
                 let cnt = raw.matches(c).count();
                 let last = raw.rfind(c).unwrap();
-                let tres = raw.len() - last - 1 == 3 && last <= 3;
+                // "0,125" nunca é milhar, nem o separador decimal do idioma: "1,125" em turco é 1,125
+                let tres = raw.len() - last - 1 == 3 && last <= 3 && &raw[..last] != "0" && (c == ',') != virgula;
                 let milhar = cnt > 1 || tres;
                 (!milhar).then_some(c)
             })
@@ -532,7 +604,7 @@ fn lex(s: &[char], start: usize, end: usize) -> Vec<Tok> {
             continue;
         }
         if c.is_ascii_digit() {
-            let mut v = parse_number(s, &mut i);
+            let mut v = parse_number(s, &mut i, idioma::decimal_comma());
             if i < end && s[i] == '%' {
                 v /= 100.0;
                 i += 1;
@@ -803,10 +875,22 @@ mod testes {
         Para { text: s.encode_utf16().collect(), at: vec![0; s.encode_utf16().count()], ..Para::body() }
     }
     #[test]
+    fn tres_casas_decimais() {
+        let n = |t: &str, virgula| parse_number(&t.chars().collect::<Vec<_>>(), &mut 0, virgula);
+        assert_eq!(n("0,125", true), 0.125);
+        assert_eq!(n("0.125", true), 0.125);
+        assert_eq!(n("1,125", true), 1.125);
+        assert_eq!(n("1.500", true), 1500.0);
+        assert_eq!(n("1,500", false), 1500.0);
+        assert_eq!(n("1.500.000", true), 1500000.0);
+        assert_eq!(n("1.234,567", true), 1234.567);
+    }
+    #[test]
     fn matematica() {
         let ps = vec![linha("largura = 1.500"), linha("2 largura ="), linha("10% x 200 ="), linha("1,5 + 2 =")];
         let m = eval_math(&ps);
-        assert_eq!(m[1].result, "3.000");
+        // "1.500" é milhar só onde a vírgula é o separador decimal; em inglês é 1,5
+        assert_eq!(m[1].result, if idioma::decimal_comma() { "3.000" } else { "3" });
         assert_eq!(m[2].result, "20");
         assert_eq!(m[3].result, "3,5");
     }

@@ -198,7 +198,9 @@ pub fn recarregar() {
     let sem: Vec<String> = s.get("vidro_animacoes_sem").map(|v| v.split(['|', ',']).map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     let este_sem = sem.iter().any(|x| x == exe_atual());
     *SEM.lock().unwrap_or_else(|x| x.into_inner()) = sem;
-    if um("vidro_animacoes", "1") && !este_sem {
+    // só com o Liquid Glass: nos Ajustes o controle fica apagado sem ele, mas o valor padrão (1) continuava valendo e
+    // o Sequoia (e os outros temas sem o Liquid Glass) ganhava as molas sem poder desligar
+    if um("vidro_animacoes", "1") && um("liquid_glass", "0") && !este_sem {
         f |= F_LIGADO;
     }
     // System 1 guarda o jeito do Mac de 1984: o que lá era instantâneo continua instantâneo (sem molas)
@@ -241,7 +243,7 @@ pub fn ligado() -> bool {
     flags() & F_LIGADO != 0
 }
 /// Ajustes > Animações líquidas > "Onde usar": "Como no macOS" (padrão: só os controles de vidro, as cápsulas das
-/// barras, a Central crescendo para o detalhe, menus e popovers saindo do botão, as seleções do Alt+Tab e das abas, a
+/// barras, a Central crescendo para o detalhe, popovers saindo do botão (os menus aparecem na hora, como no Mac), as seleções do Alt+Tab e das abas, a
 /// Ilha, a lente e a rolagem elástica) ou "Em tudo" (vidro_animacoes_escopo=tudo: também as janelas abrindo, fechando
 /// e ampliando em molas, o Dock esticando no toque, o Mission Control e as notificações inchando, os itens da barra
 /// de menus esticando e o Launchpad, o Spotlight e os alertas entrando em molas). true = ligado e "Em tudo"
@@ -1282,6 +1284,27 @@ impl Vidro {
         let m = &self.material;
         expandir(self.bounds(), m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0 + self.fuse * 0.3)
     }
+    /// A sombra de fora só até onde ela cabe em `area` (a janela que recebe o desenho, em pontos). O shader pinta a
+    /// sombra em todo pixel fora da forma (`cov < 1`): numa peça do tamanho da janela (Spotlight, alertas, painéis) ou
+    /// encostada na borda durante uma mola, a sombra não tinha para onde se espalhar e enchia os cantos entre o canto
+    /// redondo e a borda reta da janela, cortada reta: o "retângulo escuro" de cantos retos em volta do vidro
+    /// (issues #997 e #1052). Agora a sombra encolhe junto com a folga que sobra até a borda; sem folga, não há sombra.
+    pub fn sombra_que_cabe(mut self, area: RectF) -> Self {
+        let b = self.bounds();
+        let m = &mut self.material;
+        let precisa = m.shadow_radius * 2.0 + m.shadow_y.abs();
+        if m.shadow <= 0.0 || precisa <= 0.0 {
+            return self;
+        }
+        let folga = (b.left - area.left).min(b.top - area.top).min(area.right - b.right).min(area.bottom - b.bottom);
+        let f = (folga / precisa).clamp(0.0, 1.0);
+        if f < 1.0 {
+            m.shadow *= f;
+            m.shadow_radius *= f;
+            m.shadow_y *= f;
+        }
+        self
+    }
 }
 
 /// Os números de um vidro para o shader (GlassInst + GShapeInst do rust-glass), em pixels. Layout = o cbuffer do
@@ -1352,7 +1375,10 @@ pub fn instancia(g: &Vidro, s: f32, o: V2) -> Option<Inst> {
     let solid = (solid_ui * 0.9).max(frost * 0.72);
     let target = lerp(0.97, 0.13, d);
     if m.tint.is_none() {
-        lo *= 1.0 - 0.05 * clear;
+        // tinta do vidro abaixo do padrão (estilo Nítido): o vidro vai para a faixa do Material::CLEAR e deixa o fundo
+        // aparecer com a cor dele, como o Clear do macOS 26 (antes só baixava 5 % e o Dock ficava leitoso sobre o
+        // papel de parede escuro)
+        lo = lerp(lo, lerp(0.10, 0.04, d), 0.85 * clear);
         hi = lerp(hi, 1.0, 0.25 * clear);
     }
     if m.tint.is_none() || m.tint_follow > 0.5 {
@@ -1539,6 +1565,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sombra_some_sem_folga_e_fica_inteira_com_folga() {
+        let rf = |left: f32, top: f32, right: f32, bottom: f32| RectF { left, top, right, bottom };
+        let v = Vidro::new(rf(0.0, 0.0, 200.0, 100.0), Corner::Radius(20.0), Material::THICK);
+        // a peça do tamanho da janela: nenhuma sombra (antes enchia os cantos retos da janela)
+        let s0 = v.sombra_que_cabe(rf(0.0, 0.0, 200.0, 100.0));
+        assert_eq!(s0.material.shadow, 0.0);
+        // folga de sobra: a sombra fica como estava
+        let m = v.material;
+        let longe = m.shadow_radius * 2.0 + m.shadow_y.abs() + 10.0;
+        let s1 = v.sombra_que_cabe(rf(-longe, -longe, 200.0 + longe, 100.0 + longe));
+        assert_eq!(s1.material.shadow, m.shadow);
+        assert_eq!(s1.material.shadow_radius, m.shadow_radius);
+        // meia folga: a sombra encolhe e cabe
+        let meio = (m.shadow_radius * 2.0 + m.shadow_y.abs()) / 2.0;
+        let s2 = v.sombra_que_cabe(rf(-meio, -meio, 200.0 + meio, 100.0 + meio));
+        assert!(s2.material.shadow > 0.0 && s2.material.shadow < m.shadow);
+        assert!(s2.material.shadow_radius * 2.0 + s2.material.shadow_y.abs() <= meio + 1e-3);
+    }
+
+    #[test]
     fn primeiro_passo_pula() {
         let mut s = Spring::default();
         assert!(!s.step(5.0, Tuning::PRESS, 0.016));
@@ -1628,7 +1674,9 @@ pub fn rolando(campo: &f32) -> bool {
     let p = campo as *const f32 as *mut f32;
     ROLANDO.with(|r| r.borrow().0.iter().any(|e| e.campo == p))
 }
-unsafe extern "system" fn tique_rolagem(_: windows::Win32::Foundation::HWND, _: u32, id: usize, _: u32) {
+/// Um passo das rolagens desta thread (a mola de cada campo, com o dt de verdade). true = alguma ainda anda.
+/// Os campos são válidos até `esquecer_rolagem` (o contrato de `rolar_campo`), como no timer de antes.
+unsafe fn passo_rolagens() -> bool {
     ROLANDO.with(|r| {
         let mut r = r.borrow_mut();
         r.0.retain_mut(|e| {
@@ -1658,11 +1706,28 @@ unsafe extern "system" fn tique_rolagem(_: windows::Win32::Foundation::HWND, _: 
             let _ = windows::Win32::Graphics::Gdi::InvalidateRect(windows::Win32::Foundation::HWND(e.janela as *mut _), None, false);
             mexe || e.roda_em.elapsed().as_secs_f32() <= 0.12
         });
-        if r.0.is_empty() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(None, id);
-            r.1 = 0;
-        }
-    });
+        !r.0.is_empty()
+    })
+}
+unsafe extern "system" fn tique_rolagem(_: windows::Win32::Foundation::HWND, _: u32, id: usize, _: u32) {
+    if !passo_rolagens() {
+        ROLANDO.with(|r| {
+            let mut r = r.borrow_mut();
+            if r.0.is_empty() && r.1 == id {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(None, id);
+                r.1 = 0;
+            }
+        });
+    }
+}
+/// A rolagem no ritmo da tela: chame no começo do WM_PAINT e peça o próximo quadro enquanto devolver true. O timer
+/// de QUADRO_MS anda fora de fase com a tela: o EndDraw/Present espera a atualização, e o tique que chegava tarde no
+/// quadro deixava pouco tempo para pintar; o quadro era perdido e o seguinte pulava o dobro (a barra lateral do
+/// Finder "travando": no vídeo de 21/12, deslocamentos de +21 +0 +30 +0 +43 px por quadro). Dando o passo no próprio
+/// quadro, cada pintura sai logo depois da atualização da tela, com a mola no tempo certo. O timer continua como
+/// reserva (janela coberta, quadro que não espera a tela).
+pub fn rolagem_no_quadro() -> bool {
+    unsafe { passo_rolagens() }
 }
 /// o campo vai deixar de existir (um menu fechando): a rolagem dele para de escrever nele
 pub fn esquecer_rolagem(campo: *const f32) {

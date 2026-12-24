@@ -62,17 +62,50 @@ fn enviar(r: Resposta) {
 // ---- rodar o winget
 fn winget(args: &[&str]) -> Option<std::process::Child> {
     let mut c = Command::new("winget");
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(SEM_JANELA);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(SEM_JANELA);
     c.env("NO_COLOR", "1");
     c.spawn().ok()
 }
-fn saida(args: &[&str]) -> String {
-    let Some(mut ch) = winget(args) else { return String::new() };
-    let mut b = Vec::new();
-    if let Some(o) = ch.stdout.as_mut() {
-        let _ = o.read_to_end(&mut b);
+// A stalled package must not monopolize the only queue worker.
+const OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+const TIMEOUT_MSG: &[u8] = b"winget: tempo limite excedido";
+
+fn pipe_output(mut child: std::process::Child, timeout: std::time::Duration, mut consume: impl FnMut(&str)) -> (bool, Vec<u8>) {
+    let start = std::time::Instant::now();
+    let mut out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        while let Ok(n) = out.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut output = Vec::new();
+    loop {
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            return (false, TIMEOUT_MSG.to_vec());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(data) => {
+                consume(&String::from_utf8_lossy(&data));
+                output.extend_from_slice(&data);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match child.try_wait() {
+                Ok(Some(status)) => return (status.success(), output),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Err(_) => return (false, output),
+            }
+        }
     }
-    let _ = ch.wait();
+}
+
+fn saida(args: &[&str]) -> String {
+    let Some(ch) = winget(args) else { return String::new() };
+    let (_, b) = pipe_output(ch, std::time::Duration::from_secs(120), |_| {});
     String::from_utf8_lossy(&b).into_owned()
 }
 
@@ -362,22 +395,11 @@ fn rodar(op: Op) {
     let (ok, tudo) = match r {
         Some(r) => r,
         None => {
-            let Some(mut ch) = winget(&args) else {
+            let Some(ch) = winget(&args) else {
                 enviar(Resposta::Fim { id: op.id, acao: op.acao, ok: false, msg: "winget".into() });
                 return;
             };
-            let mut out = ch.stdout.take().unwrap();
-            let mut tudo = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = match out.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                tudo.extend_from_slice(&buf[..n]);
-                tratar(&String::from_utf8_lossy(&buf[..n]));
-            }
-            (ch.wait().map(|s| s.success()).unwrap_or(false), tudo)
+            pipe_output(ch, OP_TIMEOUT, tratar)
         }
     };
     let txt = sem_vt(&String::from_utf8_lossy(&tudo));
@@ -517,10 +539,19 @@ unsafe fn pty(args: &[&str], cada: &mut dyn FnMut(&str)) -> Option<(bool, Vec<u8
         }
         cada(&sem_vt(&t));
     };
+    let start = std::time::Instant::now();
+    let mut timed_out = false;
     loop {
+        if start.elapsed() >= OP_TIMEOUT {
+            timed_out = true;
+            let _ = TerminateProcess(pi.hProcess, 1);
+            break;
+        }
         match rx.recv_timeout(std::time::Duration::from_millis(200)) {
             Ok(v) => entrega(v, &mut tudo, &mut resto, cada),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             Err(_) => {}
         }
         if WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0 {
@@ -528,15 +559,21 @@ unsafe fn pty(args: &[&str], cada: &mut dyn FnMut(&str)) -> Option<(bool, Vec<u8
         }
     }
     let mut cod = 1u32;
-    let _ = WaitForSingleObject(pi.hProcess, INFINITE);
-    let _ = GetExitCodeProcess(pi.hProcess, &mut cod);
+    if !timed_out {
+        let _ = GetExitCodeProcess(pi.hProcess, &mut cod);
+    }
     // fechar o pseudoconsole solta o leitor (fim do arquivo); o que ainda estava no cano chega antes
     ClosePseudoConsole(hpc);
     while let Ok(v) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
         entrega(v, &mut tudo, &mut resto, cada);
     }
     fechar(out_r);
-    let _ = th.join();
+    if th.is_finished() {
+        let _ = th.join();
+    }
+    if timed_out {
+        tudo = TIMEOUT_MSG.to_vec();
+    }
     fechar(in_w);
     fechar(pi.hProcess);
     fechar(pi.hThread);

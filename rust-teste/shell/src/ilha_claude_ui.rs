@@ -115,11 +115,11 @@ unsafe fn claude_mascote(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, x: 
 fn claude_dur(ms: i64) -> String {
     let s_ = (ms.max(0) / 1000) as i64;
     if s_ < 60 {
-        format!("{s_}s")
+        tr("{s}s").replace("{s}", &s_.to_string())
     } else if s_ < 3600 {
-        format!("{}m {:02}s", s_ / 60, s_ % 60)
+        tr("{m}m {ss}s").replace("{m}", &(s_ / 60).to_string()).replace("{ss}", &format!("{:02}", s_ % 60))
     } else {
-        format!("{}h {:02}m", s_ / 3600, s_ / 60 % 60)
+        tr("{h}h {mm}m").replace("{h}", &(s_ / 3600).to_string()).replace("{mm}", &format!("{:02}", s_ / 60 % 60))
     }
 }
 fn claude_agora_ms() -> i64 {
@@ -224,11 +224,11 @@ fn claude_nivel(pct: u8) -> Cor {
 fn claude_falta(ms: i64) -> String {
     let m = (ms.max(0) + 59_999) / 60_000;
     if m < 60 {
-        format!("{m}m")
+        tr("{m}m").replace("{m}", &m.to_string())
     } else if m < 24 * 60 {
-        format!("{}h {:02}m", m / 60, m % 60)
+        tr("{h}h {mm}m").replace("{h}", &(m / 60).to_string()).replace("{mm}", &format!("{:02}", m % 60))
     } else {
-        format!("{}d {}h", m / (24 * 60), m / 60 % 24)
+        tr("{d}d {h}h").replace("{d}", &(m / (24 * 60)).to_string()).replace("{h}", &(m / 60 % 24).to_string())
     }
 }
 /// uma linha em pedaços de cores diferentes, um depois do outro (cortada no fim da caixa)

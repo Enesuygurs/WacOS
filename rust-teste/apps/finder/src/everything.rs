@@ -307,7 +307,9 @@ impl Everything {
             lpData: bytes.as_mut_ptr().cast(),
         };
         let remaining = deadline.checked_duration_since(Instant::now())?;
-        let timeout = remaining.as_millis().min(u128::from(SEND_TIMEOUT_MS)) as u32;
+        // Everything may search synchronously during WM_COPYDATA. Share the
+        // search deadline across the send, the reply and any further pages.
+        let timeout = remaining.as_millis() as u32;
         if timeout == 0 || !alive() {
             return None;
         }
@@ -395,6 +397,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum Response {
         Empty,
+        SlowEmpty,
         Reject,
         NoReply,
         Invalid,
@@ -421,6 +424,7 @@ mod tests {
         match response {
             Response::Reject => return LRESULT(0),
             Response::NoReply => return LRESULT(1),
+            Response::SlowEmpty => std::thread::sleep(Duration::from_millis(200)),
             _ => {}
         }
         let request = &*(l.0 as *const COPYDATASTRUCT);
@@ -448,6 +452,7 @@ mod tests {
     fn bounded_receiver_distinguishes_empty_success_from_failure() {
         for (response, expected) in [
             (Response::Empty, true),
+            (Response::SlowEmpty, true),
             (Response::Reject, false),
             (Response::NoReply, false),
             (Response::Invalid, false),

@@ -200,13 +200,20 @@ fn handle(hv: isize) {
             comum::aspas_caminho(&folder)
         };
         let antes = finders();
+        let inicio = std::time::Instant::now();
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_FINDER), &arg, "", SW_SHOWNORMAL);
         let cmd = wz(&format!("\"{}\\{}\" {arg}", shell::dir(), nomes::EXE_FINDER));
         let mut novo = 0isize;
-        for _ in 0..60 {
-            // até 3 s
+        // Esperava só 3 s: um Finder que demorava mais para abrir (disco ocupado, primeira abertura) fazia o Explorador
+        // voltar à tela e logo depois o Finder aparecer por cima, com o Explorador indo para trás ("abre o Explorador,
+        // ele some e aparece o Finder"). Agora espera enquanto um processo do Finder estiver rodando (até 15 s); sem
+        // nenhum Finder depois de 1,5 s, a abertura falhou e o Explorador volta como antes
+        for i in 0..300 {
             std::thread::sleep(std::time::Duration::from_millis(50));
+            if i >= 30 && i % 10 == 0 && !finder_rodando() {
+                break;
+            }
             if let Some(f) = finders().into_iter().find(|f| !antes.contains(f)) {
                 novo = f;
                 break;
@@ -234,7 +241,7 @@ fn handle(hv: isize) {
                 invisivel(h, false);
                 let _ = ShowWindowAsync(h, SW_SHOWNORMAL);
             }
-            log!("pastas: Finder não apareceu; Explorador restaurado ({arg})");
+            log!("pastas: Finder não apareceu em {:.1} s; Explorador restaurado ({arg})", inicio.elapsed().as_secs_f32());
             CoUninitialize();
             return;
         }
@@ -242,9 +249,29 @@ fn handle(hv: isize) {
             let _ = ShowWindowAsync(h, SW_HIDE);
             let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
         }
-        log!("pastas: Explorador trocado pelo Finder ({arg}); Finder {}, na frente: {}", if novo != 0 { "apareceu" } else { "NÃO apareceu em 3 s" }, shell::class_name(GetForegroundWindow()));
+        log!("pastas: Explorador trocado pelo Finder ({arg}); Finder apareceu em {:.1} s, na frente: {}", inicio.elapsed().as_secs_f32(), shell::class_name(GetForegroundWindow()));
         CoUninitialize();
     });
+}
+/// há um processo do Finder rodando (abrindo ou já aberto)
+fn finder_rodando() -> bool {
+    use comum::windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let alvo = nomes::EXE_FINDER.to_ascii_lowercase();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return true };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut achou = false;
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            if from_w(&e.szExeFile).to_ascii_lowercase() == alvo {
+                achou = true;
+                break;
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = comum::windows::Win32::Foundation::CloseHandle(snap);
+        achou
+    }
 }
 fn is_recycle_bin(folder: &str) -> bool {
     matches!(folder.to_ascii_lowercase().as_str(),
@@ -288,20 +315,45 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, 
     let _ = SetPropW(h, w!("ShellPastaVista"), HANDLE(1 as *mut _));
     handle(h.0 as isize);
 }
+/// a thread só do gancho (0 = parado)
+static THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn start() {
-    if shell::foto() || HOOK.load(Ordering::Relaxed) != 0 {
+    // u32::MAX reserva a vaga até a thread nova dizer o id dela
+    if shell::foto() || THREAD.compare_exchange(0, u32::MAX, Ordering::AcqRel, Ordering::Relaxed).is_err() {
         return;
     }
     unsafe { resgatar_antigas() };
-    // CREATE (0x8000) até SHOW (0x8002): pega a janela já ao nascer
-    let h = unsafe { SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
-    HOOK.store(h.0 as isize, Ordering::Relaxed);
+    // O gancho fora de contexto entrega os avisos na fila da thread que o pôs. Na thread da interface (Dock, barra de
+    // menus, animações) o aviso de CREATE chegava atrasado quando ela estava ocupada: a janela do Explorador já
+    // aparecia na tela e só então ficava invisível e ia para fora dela ("abre o Explorador, ele minimiza e aparece o
+    // Finder"). Numa thread só dele, que não faz mais nada, o aviso é tratado na hora
+    std::thread::spawn(|| unsafe {
+        use comum::windows::Win32::System::Threading::GetCurrentThreadId;
+        // CREATE (0x8000) até SHOW (0x8002): pega a janela já ao nascer
+        let h = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if h.0.is_null() {
+            let _ = THREAD.compare_exchange(u32::MAX, 0, Ordering::AcqRel, Ordering::Relaxed);
+            return;
+        }
+        HOOK.store(h.0 as isize, Ordering::Relaxed);
+        if THREAD.compare_exchange(u32::MAX, GetCurrentThreadId(), Ordering::AcqRel, Ordering::Relaxed).is_err() {
+            let _ = UnhookWinEvent(h); // parado antes de começar
+            return;
+        }
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        let _ = UnhookWinEvent(h); // na mesma thread que o pôs
+        HOOK.store(0, Ordering::Relaxed);
+    });
 }
 pub fn stop() {
-    let h = HOOK.swap(0, Ordering::Relaxed);
-    if h != 0 {
+    let t = THREAD.swap(0, Ordering::AcqRel);
+    if t != 0 && t != u32::MAX {
         unsafe {
-            let _ = UnhookWinEvent(HWINEVENTHOOK(h as *mut _));
+            let _ = PostThreadMessageW(t, WM_QUIT, WPARAM(0), LPARAM(0));
         }
     }
 }

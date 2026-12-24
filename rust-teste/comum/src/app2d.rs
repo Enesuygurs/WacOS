@@ -333,6 +333,19 @@ fn quer_barra() -> bool {
 pub fn bar_button(r: RectF) {
     s().bar_buttons.push(r);
 }
+/// WM_SETTEXT numa janela sem a barra do Windows: o DefWindowProc pintava a barra clássica (com o nome novo) por cima do
+/// topo do app, por um quadro, a cada troca de título (issue #281). Sem o WS_VISIBLE durante a troca ele só guarda o texto
+pub unsafe fn troca_titulo(h: HWND, padrao: impl FnOnce() -> LRESULT) -> LRESULT {
+    let estilo = crate::util::get_wlp(h, GWL_STYLE);
+    let visivel = WS_VISIBLE.0 as isize;
+    if estilo & visivel == 0 {
+        return padrao();
+    }
+    crate::util::set_wlp(h, GWL_STYLE, estilo & !visivel);
+    let r = padrao();
+    crate::util::set_wlp(h, GWL_STYLE, crate::util::get_wlp(h, GWL_STYLE) | visivel);
+    r
+}
 pub extern "system" fn unified_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     unsafe {
         if m == WM_NCCALCSIZE && w.0 != 0 {
@@ -369,6 +382,9 @@ pub extern "system" fn unified_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usi
                 }
             }
             return LRESULT(HTCAPTION as isize);
+        }
+        if m == WM_SETTEXT {
+            return troca_titulo(h, || DefSubclassProc(h, m, w, l));
         }
         DefSubclassProc(h, m, w, l)
     }
@@ -789,6 +805,79 @@ pub fn read_store(path: &std::path::Path, allow_missing: bool) -> std::io::Resul
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).lines().map(str::to_owned).collect())
 }
 
+#[cfg(test)]
+mod titulo_tests {
+    use super::*;
+
+    static GUARDA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    const FUNDO: u32 = 0x0000FF00;
+
+    static INTEIRA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// a moldura das janelas com a barra unificada (sem a parte de cima, o resto igual) ou a do Terminal (INTEIRA: nenhuma)
+    extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if m == WM_NCCALCSIZE && w.0 != 0 {
+                if INTEIRA.load(std::sync::atomic::Ordering::Relaxed) {
+                    return LRESULT(0);
+                }
+                let top = (*(l.0 as *const NCCALCSIZE_PARAMS)).rgrc[0].top;
+                let r = DefWindowProcW(h, m, w, l);
+                (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0].top = top;
+                return r;
+            }
+            if m == WM_SETTEXT && GUARDA.load(std::sync::atomic::Ordering::Relaxed) {
+                return troca_titulo(h, || DefWindowProcW(h, m, w, l));
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+    }
+    /// quantos pontos do topo deixaram de ser do app depois da troca do título
+    unsafe fn pintados(h: HWND, titulo: &str) -> usize {
+        let dc = GetDC(h);
+        let mut r = RECT::default();
+        let _ = GetClientRect(h, &mut r);
+        let b = CreateSolidBrush(COLORREF(FUNDO));
+        FillRect(dc, &r, b);
+        let _ = DeleteObject(b);
+        let _ = SetWindowTextW(h, pc(&wz(titulo)));
+        let _ = GdiFlush();
+        let n = (0..r.right).step_by(4).filter(|x| GetPixel(dc, *x, 12).0 != FUNDO).count();
+        ReleaseDC(h, dc);
+        n
+    }
+
+    #[test]
+    fn changing_the_title_does_not_paint_the_classic_caption() {
+        unsafe {
+            let hi = HINSTANCE(GetModuleHandleW(None).unwrap().0);
+            let classe = wz("WacOSTesteTitulo");
+            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: pc(&classe), ..Default::default() };
+            RegisterClassW(&wc);
+            // transparente: não aparece na tela de quem roda o teste
+            let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, pc(&classe), w!("a"), WS_OVERLAPPEDWINDOW, 50, 50, 500, 200, None, None, hi, None).unwrap();
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA);
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            for inteira in [false, true] {
+                INTEIRA.store(inteira, std::sync::atomic::Ordering::Relaxed);
+                let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                GUARDA.store(false, std::sync::atomic::Ordering::Relaxed);
+                println!("inteira={inteira}, sem a guarda: {} pontos", pintados(h, "sem.png"));
+                GUARDA.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(pintados(h, "novo.png"), 0);
+            }
+            assert!(IsWindowVisible(h).as_bool());
+            let mut t = [0u16; 32];
+            let n = GetWindowTextW(h, &mut t) as usize;
+            assert_eq!(String::from_utf16_lossy(&t[..n]), "novo.png");
+            // escondida continua escondida
+            let _ = ShowWindow(h, SW_HIDE);
+            let _ = SetWindowTextW(h, w!("outro.png"));
+            assert!(!IsWindowVisible(h).as_bool());
+            let _ = DestroyWindow(h);
+        }
+    }
+}
 #[cfg(test)]
 mod store_tests {
     use super::read_store;
@@ -1326,20 +1415,18 @@ pub fn set_app_setting(key: &str, v: &str) {
                 return;
             }
         }
+        // com a trava dos ajustes e sem gravar se a leitura falhar: antes, um erro ao ler deixava o arquivo só com esta chave
         let path = data_path("ajustes.txt");
-        let want = format!("{key}=");
-        let mut lines = read_lines(&path);
-        let mut done = false;
-        for l in lines.iter_mut() {
-            if l.starts_with(&want) {
-                *l = kv.clone();
-                done = true;
+        for _ in 0..3 {
+            if crate::ajustes::atualizar(&path, |m| {
+                m.insert(key.to_string(), v.to_string());
+            })
+            .is_ok()
+            {
+                break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        if !done {
-            lines.push(kv);
-        }
-        write_lines(&path, &lines);
         if let Some(sh) = sh {
             let _ = PostMessageW(sh, reg_msg("ShellAjustesMudaram"), WPARAM(0), LPARAM(0));
         }

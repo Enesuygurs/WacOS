@@ -1004,6 +1004,7 @@ pub fn on_list_result(res: crate::listing::ListResult) {
                     s().anchor = anchor;
                 }
             }
+            crate::vistas::rename_segue();
             if is_reload {
                 if let Some(sc) = sc_keep {
                     let m = sc.min(max_scroll());

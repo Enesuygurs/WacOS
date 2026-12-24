@@ -152,7 +152,10 @@ fn target(h: HWND, t: &mut RECT) -> i32 {
         let available = (wa.right - wa.left).min(wa.bottom - wa.top);
         let corner = ((available as f32 * 0.15) as i32).clamp((72.0 * k) as i32, (160.0 * k) as i32);
         let (left, right) = (m.left.max(wa.left) + edge, m.right.min(wa.right) - 1 - edge);
-        let (top, bottom) = (m.top.max(wa.top) + edge, m.bottom.min(wa.bottom) - 1 - edge);
+        // em cima, a zona é a própria barra de menus, como no Mac: 12 pt abaixo dela já era a barra de título de uma
+        // janela no alto da tela, e mover um pouco a janela enchia a tela com ela
+        let top = if wa.top > m.top { wa.top - 1 } else { m.top + 1 };
+        let bottom = m.bottom.min(wa.bottom) - 1 - edge;
         let (mx, my) = (wa.left + (wa.right - wa.left) / 2, wa.top + (wa.bottom - wa.top) / 2);
         let (left_side, right_side) = (c.x <= left, c.x >= right);
         let (near_top, near_bottom) = (c.y <= top + corner, c.y >= bottom - corner);

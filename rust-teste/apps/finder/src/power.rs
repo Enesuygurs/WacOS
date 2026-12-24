@@ -158,15 +158,15 @@ pub fn plan_bulk_rename(paths: &[String], rule: &RenameRule) -> Result<Vec<(Stri
         let is_d = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
         let next_name = apply_rule_name(&name, is_d, idx, rule).trim().to_string();
         if invalid_win_filename(&next_name) {
-            return Err(format!("Invalid target name: '{next_name}'"));
+            return Err(format!("{} '{next_name}'", tr_pick("Nome inválido:", "Invalid target name:")));
         }
         let next_path = join(&parent(raw), &next_name);
         let key = next_path.to_lowercase();
         if !seen_dst.insert(key.clone()) {
-            return Err(format!("Duplicate target name: '{next_name}'"));
+            return Err(format!("{} '{next_name}'", tr_pick("Nome repetido:", "Duplicate target name:")));
         }
         if !same_path(raw, &next_path) && !src_set.contains(&key) && fs::symlink_metadata(&next_path).is_ok() {
-            return Err(format!("Already exists on disk: '{next_name}'"));
+            return Err(format!("{} '{next_name}'", tr_pick("Já existe no disco:", "Already exists on disk:")));
         }
         plan.push((raw.clone(), next_path));
     }
@@ -230,39 +230,41 @@ pub enum PaletteCmd {
     FinderSettings,
 }
 
-pub const ALL_CMDS: &[(PaletteCmd, &str, &str)] = &[
-    (PaletteCmd::BulkRename, "Bulk Rename Selected Items…", "rename batch prefix suffix replace"),
-    (PaletteCmd::NewFolder, "New Folder", "mkdir create ctrl+shift+n"),
-    (PaletteCmd::NewTab, "New Tab", "ctrl+t"),
-    (PaletteCmd::CloseTab, "Close Tab", "ctrl+w"),
-    (PaletteCmd::CopyPath, "Copy Full Path", "ctrl+alt+c pathname"),
-    (PaletteCmd::ToggleHidden, "Toggle Hidden Files", "ctrl+shift+. dotfiles"),
-    (PaletteCmd::TogglePathBar, "Toggle Path Bar", "ctrl+alt+p breadcrumb"),
-    (PaletteCmd::ToggleFolderSizes, "Toggle Background Folder Sizes", "size dir measure"),
-    (PaletteCmd::ToggleGitBadges, "Toggle Git Status Badges", "git repo modified"),
-    (PaletteCmd::ViewIcons, "View as Icons", "ctrl+1 grid"),
-    (PaletteCmd::ViewList, "View as List", "ctrl+2 details"),
-    (PaletteCmd::ViewColumns, "View as Columns", "ctrl+3 miller"),
-    (PaletteCmd::ViewGallery, "View as Gallery", "ctrl+4 coverflow"),
-    (PaletteCmd::SortName, "Sort by Name", "order"),
-    (PaletteCmd::SortDate, "Sort by Date Modified", "order"),
-    (PaletteCmd::SortSize, "Sort by Size", "order"),
-    (PaletteCmd::SortKind, "Sort by Kind", "order type"),
-    (PaletteCmd::QuickLook, "Quick Look Preview", "space"),
-    (PaletteCmd::Compress, "Compress Selected to ZIP", "archive zip"),
-    (PaletteCmd::FinderSettings, "Finder Settings…", "ctrl+, preferences"),
+/// comando, nome em português, nome em inglês e palavras extras para a busca
+pub const ALL_CMDS: &[(PaletteCmd, &str, &str, &str)] = &[
+    (PaletteCmd::BulkRename, "Renomear Itens Selecionados em Lote…", "Bulk Rename Selected Items…", "rename batch prefix suffix replace"),
+    (PaletteCmd::NewFolder, "Nova Pasta", "New Folder", "mkdir create ctrl+shift+n"),
+    (PaletteCmd::NewTab, "Nova Aba", "New Tab", "ctrl+t"),
+    (PaletteCmd::CloseTab, "Fechar Aba", "Close Tab", "ctrl+w"),
+    (PaletteCmd::CopyPath, "Copiar Caminho Completo", "Copy Full Path", "ctrl+alt+c pathname"),
+    (PaletteCmd::ToggleHidden, "Mostrar ou Ocultar Arquivos Ocultos", "Toggle Hidden Files", "ctrl+shift+. dotfiles"),
+    (PaletteCmd::TogglePathBar, "Mostrar ou Ocultar Barra de Caminho", "Toggle Path Bar", "ctrl+alt+p breadcrumb"),
+    (PaletteCmd::ToggleFolderSizes, "Ativar ou Desativar Tamanhos de Pastas", "Toggle Background Folder Sizes", "size dir measure"),
+    (PaletteCmd::ToggleGitBadges, "Mostrar ou Ocultar Estado do Git", "Toggle Git Status Badges", "git repo modified"),
+    (PaletteCmd::ViewIcons, "Ver como Ícones", "View as Icons", "ctrl+1 grid"),
+    (PaletteCmd::ViewList, "Ver como Lista", "View as List", "ctrl+2 details"),
+    (PaletteCmd::ViewColumns, "Ver como Colunas", "View as Columns", "ctrl+3 miller"),
+    (PaletteCmd::ViewGallery, "Ver como Galeria", "View as Gallery", "ctrl+4 coverflow"),
+    (PaletteCmd::SortName, "Ordenar por Nome", "Sort by Name", "order"),
+    (PaletteCmd::SortDate, "Ordenar por Data de Modificação", "Sort by Date Modified", "order"),
+    (PaletteCmd::SortSize, "Ordenar por Tamanho", "Sort by Size", "order"),
+    (PaletteCmd::SortKind, "Ordenar por Tipo", "Sort by Kind", "order type"),
+    (PaletteCmd::QuickLook, "Visualização Rápida", "Quick Look Preview", "space"),
+    (PaletteCmd::Compress, "Comprimir Seleção em ZIP", "Compress Selected to ZIP", "archive zip"),
+    (PaletteCmd::FinderSettings, "Ajustes do Finder…", "Finder Settings…", "ctrl+, preferences"),
 ];
 
 pub fn filter_commands(q: &str) -> Vec<usize> {
-    let ql = q.trim().to_ascii_lowercase();
+    let ql = q.trim().to_lowercase();
     if ql.is_empty() {
         return (0..ALL_CMDS.len()).collect();
     }
     let toks: Vec<&str> = ql.split_whitespace().collect();
     let mut scored: Vec<(i32, usize)> = Vec::new();
-    for (i, (_, label, keys)) in ALL_CMDS.iter().enumerate() {
-        let ll = label.to_ascii_lowercase();
-        let kl = keys.to_ascii_lowercase();
+    for (i, (_, pt, en, keys)) in ALL_CMDS.iter().enumerate() {
+        let ll = tr_pick(pt, en).to_lowercase();
+        // o nome em inglês continua valendo na busca em qualquer idioma
+        let kl = format!("{} {keys}", en.to_lowercase());
         if !toks.iter().all(|t| ll.contains(t) || kl.contains(t)) {
             continue;
         }
@@ -555,6 +557,9 @@ pub fn palette_open(on: bool) {
 }
 
 pub fn bulk_rename_open() {
+    if s().tag_view == VIEW_TRASH {
+        return; // os arquivos internos da Lixeira não mudam de nome (ver start_rename)
+    }
     let paths = selected_paths();
     if paths.len() < 2 {
         flash(&tr("Selecione 2 ou mais itens para renomear em lote"));
@@ -631,7 +636,7 @@ fn accept_overlay() {
         OverlayMode::BulkRename => {
             let spec = s().power_field.string();
             let Some(rule) = parse_bulk_command(&spec) else {
-                s().power_err = "Use s/old/new, find -> replace, prefix:text, suffix:text, or format:Name 1".into();
+                s().power_err = tr_pick("Use s/antigo/novo, buscar -> trocar, prefix:texto, suffix:texto ou format:Nome 1", "Use s/old/new, find -> replace, prefix:text, suffix:text, or format:Name 1");
                 crate::invalidate();
                 return;
             };
@@ -647,7 +652,7 @@ fn accept_overlay() {
             match execute_bulk_rename(&plan) {
                 Ok(n) => {
                     palette_open(false);
-                    flash(&format!("{n} item(ns) renomeado(s)"));
+                    flash(&tr_pick("{n} item(ns) renomeado(s)", "{n} item(s) renamed").replace("{n}", &n.to_string()));
                     reload();
                 }
                 Err(e) => {
@@ -741,8 +746,8 @@ pub unsafe fn draw_overlay(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
     let tff = s().f.go_field.clone();
     if s().power_field.is_empty() {
         b.SetColor(&pal.text2);
-        let hint = if s().power_mode == OverlayMode::Palette { "Type a command…" } else { "prefix: / suffix: / s/old/new / format:Base 1" };
-        text(rt, hint, &tff, fr, &bb);
+        let hint = if s().power_mode == OverlayMode::Palette { tr_pick("Digite um comando…", "Type a command…") } else { tr_pick("prefix: / suffix: / s/antigo/novo / format:Base 1", "prefix: / suffix: / s/old/new / format:Base 1") };
+        text(rt, &hint, &tff, fr, &bb);
     }
     if let (Ok(sel), Ok(txt)) = (rt.CreateSolidColorBrush(&col(pal.accent.r, pal.accent.g, pal.accent.b, 0.30), None), rt.CreateSolidColorBrush(&pal.text, None)) {
         let (sb, tb): (ID2D1Brush, ID2D1Brush) = (br(&sel), br(&txt));
@@ -761,7 +766,7 @@ pub unsafe fn draw_overlay(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 fill_rr(rt, b, rf(r.left + 8.0, y, r.right - 8.0, y + 22.0), 8.0, pal.accent);
             }
             b.SetColor(&if on { col(1.0, 1.0, 1.0, 1.0) } else { pal.text });
-            text(rt, ALL_CMDS[ci].1, &tfr, rf(r.left + 16.0, y, r.right - 16.0, y + 22.0), &bb);
+            text(rt, &tr_pick(ALL_CMDS[ci].1, ALL_CMDS[ci].2), &tfr, rf(r.left + 16.0, y, r.right - 16.0, y + 22.0), &bb);
         }
     } else {
         let paths = selected_paths();
@@ -785,7 +790,7 @@ pub unsafe fn draw_overlay(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             }
         } else {
             b.SetColor(&pal.text2);
-            text(rt, "Examples: prefix:2026_ | suffix:_v2 | s/foo/bar | format:Shot 1", &tfr, rf(r.left + 16.0, r.top + 44.0, r.right - 16.0, r.top + 68.0), &bb);
+            text(rt, &tr_pick("Exemplos: prefix:2026_ | suffix:_v2 | s/foo/bar | format:Foto 1", "Examples: prefix:2026_ | suffix:_v2 | s/foo/bar | format:Shot 1"), &tfr, rf(r.left + 16.0, r.top + 44.0, r.right - 16.0, r.top + 68.0), &bb);
         }
     }
 }

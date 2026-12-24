@@ -23,10 +23,11 @@ pub struct InstantAnswer {
 
 /// Folds Portuguese/Latin accents and lowercases for accent-insensitive matching.
 pub fn fold(t: &str) -> String {
-    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñ";
-    const TO: &str = "aaaaaeeeeiiiiooooouuuucn";
+    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñşğı";
+    const TO: &str = "aaaaaeeeeiiiiooooouuuucnsgi";
     t.to_lowercase()
         .chars()
+        .filter(|&c| c != '\u{307}') // "İ" em minúscula vira "i" + ponto combinante
         .map(|c| match FROM.chars().position(|f| f == c) {
             Some(i) => TO.chars().nth(i).unwrap(),
             None => c,
@@ -43,6 +44,9 @@ fn fold_char(c: char) -> char {
         'ú' | 'ù' | 'û' | 'ü' => 'u',
         'ç' => 'c',
         'ñ' => 'n',
+        'ş' => 's',
+        'ğ' => 'g',
+        'ı' => 'i',
         _ => c,
     }
 }
@@ -59,7 +63,7 @@ fn folded_chars_and_bounds(name: &str) -> (Vec<char>, Vec<bool>, String) {
     let mut prev_is_lower = false;
     for raw in name.chars() {
         let is_upper = raw.is_uppercase();
-        for lc in raw.to_lowercase() {
+        for lc in raw.to_lowercase().filter(|&c| c != '\u{307}') {
             let fc = fold_char(lc);
             let bound = prev_is_sep || (prev_is_lower && is_upper && fc.is_alphanumeric());
             chars.push(fc);
@@ -951,5 +955,16 @@ mod tests {
         let p = eval_path(&tmp.to_string_lossy()).unwrap();
         assert_eq!(p.kind, AnswerKind::DirectPath { is_dir: true });
         assert!(eval_path(r"Z:\definitely_not_a_real_path_987654321").is_none());
+    }
+}
+
+#[cfg(test)]
+mod fold_turco {
+    use super::*;
+    #[test]
+    fn i_com_ponto_e_letras_do_turco() {
+        assert_eq!(fold("İnternet"), "internet");
+        assert_eq!(fold("Işık Ağı ŞEKİL"), "isik agi sekil");
+        assert!(smart_score("İletişim", "ileti") > 0);
     }
 }

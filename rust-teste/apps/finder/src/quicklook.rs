@@ -50,6 +50,7 @@ pub fn is_text_file(e: &Entry) -> bool {
 // entrada) congelava. Agora a leitura vai para uma thread; a folha mostra "Carregando…" e o texto entra quando a
 // WM_APP_QLTEXT chega. No modo foto (sem janela) continua direto.
 pub const WM_APP_QLTEXT: u32 = WM_APP + 32; // lParam: Box<(caminho, linhas)>
+static QL_GENERATION: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// caminho com leitura em andamento (mexido só na thread da janela)
 static QL_TEXT_LOADING: Global<String> = Global::new(String::new());
 pub fn load_ql_text(path: &str) {
@@ -68,19 +69,29 @@ pub fn load_ql_text(path: &str) {
     }
     *QL_TEXT_LOADING.get() = path.into();
     let (p, hw) = (path.to_string(), s().hwnd.0 as isize);
-    std::thread::spawn(move || {
-        let linhas = ler_texto(&p);
+    let generation = QL_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+    if std::thread::Builder::new().name("finder-quicklook".into()).spawn(move || {
+        let current = || generation == QL_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+        let linhas = ler_texto_ativo(&p, current);
+        if !current() {
+            return;
+        }
         let r = Box::into_raw(Box::new((p, linhas)));
         unsafe {
-            if PostMessageW(HWND(hw as *mut _), WM_APP_QLTEXT, WPARAM(0), LPARAM(r as isize)).is_err() {
+            if PostMessageW(HWND(hw as *mut _), WM_APP_QLTEXT, WPARAM(generation), LPARAM(r as isize)).is_err() {
                 drop(Box::from_raw(r)); // a janela já fechou
             }
         }
-    });
+    }).is_err() {
+        QL_TEXT_LOADING.get().clear();
+    }
 }
 /// o texto lido pela thread (WM_APP_QLTEXT)
-pub unsafe fn ql_text_chegou(l: LPARAM) {
+pub unsafe fn ql_text_chegou(w: WPARAM, l: LPARAM) {
     let r = Box::from_raw(l.0 as *mut (String, Vec<String>));
+    if w.0 != QL_GENERATION.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let (p, linhas) = *r;
     if *QL_TEXT_LOADING.get() == p {
         QL_TEXT_LOADING.get().clear();
@@ -95,12 +106,42 @@ pub unsafe fn ql_text_chegou(l: LPARAM) {
 }
 /// Primeiros 1 MB como texto (UTF-16 com BOM, UTF-8 ou a página de código do Windows), em linhas
 fn ler_texto(path: &str) -> Vec<String> {
+    ler_texto_ativo(path, || true)
+}
+
+fn read_preview(mut input: impl std::io::Read, current: impl Fn() -> bool) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut chunk = [0; 16384];
+    while data.len() < 1024 * 1024 && current() {
+        let limit = chunk.len().min(1024 * 1024 - data.len());
+        let n = input.read(&mut chunk[..limit])?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..n]);
+    }
+    Ok(data)
+}
+
+#[test]
+fn preview_is_bounded_and_cancellable() {
+    assert_eq!(read_preview(std::io::repeat(1), || true).unwrap().len(), 1024 * 1024);
+    assert!(read_preview(std::io::repeat(1), || false).unwrap().is_empty());
+}
+
+fn ler_texto_ativo(path: &str, current: impl Fn() -> bool) -> Vec<String> {
+    if !current() {
+        return Vec::new();
+    }
     if let Some(lines) = rich::format_for_path(path, None) {
         return lines;
     }
     let mut out = Vec::new();
-    let Ok(mut b) = std::fs::read(path) else { return out };
-    b.truncate(1024 * 1024);
+    let Ok(file) = std::fs::File::open(path) else { return out };
+    let Ok(b) = read_preview(file, &current) else { return out };
+    if !current() {
+        return out;
+    }
     let text = if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
         let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&u)

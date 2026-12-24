@@ -81,6 +81,21 @@ fn tamanho() -> f32 {
 pub fn aberta() -> bool {
     s().aberto
 }
+/// a prévia está na tela com o ponteiro em cima dela (o Dock não se esconde enquanto isso)
+pub fn sob_ponteiro() -> bool {
+    let st = s();
+    if !st.aberto || st.wnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        let mut c = POINT::default();
+        let mut r = RECT::default();
+        if GetCursorPos(&mut c).is_err() || GetWindowRect(st.wnd, &mut r).is_err() {
+            return false;
+        }
+        c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom
+    }
+}
 /// o temporizador de fechar está contando (ponteiro saiu do painel ou do ícone)
 pub fn fechando() -> bool {
     s().fechando
@@ -115,6 +130,10 @@ fn cria() -> bool {
 
 /// o Dock: o ponteiro está sobre um app com estas janelas (vazio = não está sobre um app aberto)
 pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
+    if comum::ctxmenu::is_open() {
+        esconde_ja();
+        return;
+    }
     let st = s();
     let agora = agora_ms();
     st.fechadas.retain(|f| agora.saturating_sub(f.1) < 2000);
@@ -223,7 +242,7 @@ fn aplica_alfa() {
     }
 }
 /// clique no Dock, arrasto, menu: fecha já, sem fade
-fn esconde_ja() {
+pub fn esconde_ja() {
     let st = s();
     st.quer.clear();
     if st.wnd.0.is_null() {
@@ -301,6 +320,10 @@ fn posiciona(so_mover: bool) {
     }
 }
 fn mostra() {
+    if comum::ctxmenu::is_open() {
+        esconde_ja();
+        return;
+    }
     let st = s();
     if st.quer.is_empty() {
         return;
