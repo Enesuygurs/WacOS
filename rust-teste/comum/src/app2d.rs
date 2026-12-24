@@ -58,14 +58,6 @@ pub struct Estado {
     icon_family: Option<String>,
     ao_tema: Option<fn()>,
     bar_sempre: bool,
-    /// a janela desenhada sobre o vidro da barra lateral (Sequoia no Windows 10)
-    gfx: Option<crate::tahoe::Gfx>,
-    gfx_falhou: bool,
-    /// a cor do alto da janela neste quadro (topo_na_imagem_gdi)
-    topo: Cor,
-    lateral: bool,
-    /// o fundo do campo do Windows aberto (field_colors)
-    field_bg: Cor,
 }
 
 static S: Global<Estado> = Global::new(Estado {
@@ -91,11 +83,6 @@ static S: Global<Estado> = Global::new(Estado {
     icon_family: None,
     ao_tema: None,
     bar_sempre: false,
-    gfx: None,
-    gfx_falhou: false,
-    topo: Cor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
-    lateral: false,
-    field_bg: Cor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
 });
 
 #[inline]
@@ -277,9 +264,6 @@ pub fn text(t: &str, f: &IDWriteTextFormat, r: RectF, c: Cor) {
     }
 }
 pub fn fill(r: RectF, c: Cor, rad: f32) {
-    if r.top <= 0.0 && rad == 0.0 && c.a > 0.9 && s().gfx.is_some() && r.right - r.left > size().width * 0.6 {
-        s().topo = c; // uma barra de ponta a ponta no alto
-    }
     unsafe {
         br().SetColor(&c);
         if rad > 0.0 {
@@ -424,30 +408,12 @@ pub fn glass_button_radius(r: RectF, dark: bool, hot: bool, radius: f32) {
         crate::kit::vidro_botao(rt(), br(), r, dark, hot, rad);
     }
 }
-/// Campo aberto em cima da barra lateral de vidro: o EDIT do Windows é opaco, então a caixa inteira fica na cor dele
-/// (translúcida, ela mostrava um retângulo de outra cor no meio)
-pub fn campo_no_vidro(r: RectF, rad: f32) {
-    let st = s();
-    if st.gfx.is_none() || st.field.h.0.is_null() || !crate::tahoe::lateral_de_vidro() {
-        return;
-    }
-    let (mut q, k) = (RECT::default(), sc());
-    unsafe {
-        let _ = GetWindowRect(st.field.h, &mut q);
-        let mut p = POINT { x: (q.left + q.right) / 2, y: (q.top + q.bottom) / 2 };
-        let _ = ScreenToClient(st.wnd, &mut p);
-        if in_rect(&r, p.x as f32 / k, p.y as f32 / k) {
-            fill(r, st.field_bg, rad);
-        }
-    }
-}
 pub fn glass_field(r: RectF, dark: bool) {
     unsafe {
         if !crate::tema::vidro() {
             // Sequoia: o campo de busca chapado de cantos de 6 pt, sem sombra
             br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.05) });
             rt().FillRoundedRectangle(&rr(r, 6.0, 6.0), br());
-            campo_no_vidro(r, 6.0);
             return;
         }
         let rad = (r.bottom - r.top) / 2.0;
@@ -552,71 +518,8 @@ fn foto_target() {
     }
 }
 
-/// o app tem barra lateral de vidro no Sequoia: chamar antes de create_main
-pub fn com_lateral() {
-    s().lateral = true;
-}
-/// a janela desenhada pela Composição, com o vidro por baixo. Só entra com a barra lateral de vidro ligada e, uma vez
-/// criada, fica (trocar de caminho deixaria a imagem velha da Composição por cima)
-fn comeca_no_vidro() -> Option<bool> {
-    let st = s();
-    if st.gfx.is_none() {
-        if !st.lateral || st.gfx_falhou || st.hrt.is_some() || !crate::tahoe::lateral_de_vidro() {
-            return None;
-        }
-        st.gfx = crate::tahoe::Gfx::init_sobre_vidro(st.wnd);
-        if st.gfx.is_none() {
-            st.gfx_falhou = true;
-            return None;
-        }
-    }
-    let g = st.gfx.as_ref()?;
-    let Some(dc) = g.begin(sc() * 96.0) else { return Some(false) };
-    if st.hbr.is_none() {
-        st.hbr = unsafe { dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) }.ok();
-    }
-    st.rt = dc.cast().ok();
-    st.br = st.hbr.clone();
-    st.bar_buttons.clear();
-    Some(true)
-}
-/// A WacOSWindow.dll lê a cor da barra de título na imagem GDI da janela (sample_own_dc). Com a Composição ela nunca era
-/// desenhada e guardava o que estava atrás na tela: a barra saía dessa cor. Aqui o alto dela leva a cor do alto da janela
-fn topo_na_imagem_gdi() {
-    let st = s();
-    let c8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    unsafe {
-        let mut r = RECT::default();
-        let _ = GetClientRect(st.wnd, &mut r);
-        r.bottom = r.bottom.min(8);
-        let gdi = GetDC(st.wnd);
-        let b = CreateSolidBrush(colorref(c8(st.topo.r), c8(st.topo.g), c8(st.topo.b)));
-        FillRect(gdi, &r, b);
-        let _ = DeleteObject(b);
-        ReleaseDC(st.wnd, gdi);
-    }
-}
-/// O fundo da barra lateral: no Sequoia, o vidro da janela (fica transparente ali); nos outros casos a cor chapada
-pub fn lateral(r: RectF) {
-    if s().gfx.is_some() && s().foto_rt.is_none() && crate::tahoe::lateral_sequoia(wnd(), r, 0.0, dark()) {
-        if let Ok(dc) = rt().cast::<ID2D1DeviceContext>() {
-            unsafe {
-                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-                fill(r, col(0.0, 0.0, 0.0, 0.0), 0.0);
-                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-            }
-            return;
-        }
-    }
-    fill(r, sidebar_color(), 0.0);
-}
 pub fn begin_paint() -> bool {
     foto_target();
-    if s().foto_rt.is_none() {
-        if let Some(ok) = comeca_no_vidro() {
-            return ok;
-        }
-    }
     let st = s();
     unsafe {
         if let Some(f) = &st.foto_rt {
@@ -653,20 +556,6 @@ pub fn end_paint() {
     let st = s();
     unsafe {
         let Some(r) = &st.rt else { return };
-        if let Some(g) = st.gfx.as_ref().filter(|_| st.foto_rt.is_none()) {
-            let (r, mostrou) = g.end_com_status();
-            topo_na_imagem_gdi();
-            if r.is_err() || mostrou.is_err() {
-                // a placa de vídeo caiu: tudo de novo no próximo desenho
-                st.rt = None;
-                st.br = None;
-                st.hbr = None;
-                st.gfx = None;
-                crate::tahoe::solta(st.wnd);
-                let _ = InvalidateRect(st.wnd, None, FALSE);
-            }
-            return;
-        }
         let res = r.EndDraw(None, None);
         let eh_janela = st.foto_rt.is_none();
         if let Err(e) = res {
@@ -682,9 +571,6 @@ pub fn end_paint() {
 }
 pub fn on_size(l: LPARAM) {
     unsafe {
-        if let Some(g) = &mut s().gfx {
-            g.resize(loword(l.0 as usize), hiword(l.0 as usize));
-        }
         if let Some(h) = &s().hrt {
             let _ = h.Resize(&D2D_SIZE_U { width: loword(l.0 as usize), height: hiword(l.0 as usize) });
         }
@@ -889,11 +775,6 @@ pub fn field_open(r: RectF, texto: &str, size: f32, bold: bool, done: impl FnMut
 }
 /// WM_CTLCOLOREDIT: fundo do app e texto do tema
 pub fn field_colors(dc: HDC, bg: COLORREF) -> LRESULT {
-    let c = rgb((bg.0 & 255) as i32, (bg.0 >> 8 & 255) as i32, (bg.0 >> 16 & 255) as i32, 1.0);
-    if s().gfx.is_some() && c != s().field_bg {
-        s().field_bg = c;
-        invalidate(); // campo_no_vidro
-    }
     unsafe {
         let d = dark();
         SetTextColor(dc, if d { COLORREF(0x00F0F0F0) } else { COLORREF(0x00141414) });
@@ -1713,7 +1594,6 @@ pub fn text_opt(t: &str, f: &IDWriteTextFormat, r: RectF, c: Cor, op: D2D1_DRAW_
     }
 }
 pub fn clear(c: Cor) {
-    s().topo = c;
     unsafe { rt().Clear(Some(&c)) }
 }
 pub fn post(h: HWND, m: u32, w_: usize, l: isize) {

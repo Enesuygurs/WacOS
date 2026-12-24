@@ -1067,7 +1067,7 @@ fn paint_lateral(h: f32) {
         }
         Visual::Sequoia => {
             let r = rf(0.0, 0.0, sb, h);
-            app2d::lateral(r);
+            fill(r, sidebar_color(), 0.0);
             fill(rf(sb - 1.0, 0.0, sb, h), if d { rgb(0, 0, 0, 0.5) } else { rgb(0, 0, 0, 0.1) }, 0.0);
             (r, 12.0, 10.0, sb - 10.0)
         }
@@ -1080,7 +1080,6 @@ fn paint_lateral(h: f32) {
             fill(f, if d { rgb(255, 255, 255, 0.08) } else { rgb(0, 0, 0, 0.05) }, 14.0);
         } else {
             fill(f, if d { rgb(255, 255, 255, 0.08) } else { rgb(0, 0, 0, 0.06) }, 7.0);
-            app2d::campo_no_vidro(f, 7.0);
         }
         icon_search(pt(f.left + 16.0, (f.top + f.bottom) / 2.0), c.cinza, 0.8);
         let s = a().busca.clone();
@@ -1901,7 +1900,6 @@ fn main() {
     }
     a().tf.insert("desc", desc);
     set_bar_wanted(52.0);
-    app2d::com_lateral();
     let Some(h) = create_main(CLASSE, &tr("App Store"), proc_, 1180, 760) else { std::process::exit(1) };
     loja::janela(h);
     winget::janela(h);

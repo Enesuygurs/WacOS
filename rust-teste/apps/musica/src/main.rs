@@ -686,7 +686,7 @@ fn paint() {
         end_paint();
         return;
     }
-    app2d::lateral(rf(0.0, tb, sb, sz.height));
+    fill(rf(0.0, tb, sb, sz.height), sidebar_color(), 0.0);
     text(&tr("Biblioteca"), tf("small"), rf(16.0, tb + 12.0, sb, tb + 30.0), gray);
     for i in 0..4 {
         let r = rf(8.0, tb + 36.0 + i as f32 * 32.0, sb - 8.0, tb + 64.0 + i as f32 * 32.0);
@@ -1047,7 +1047,6 @@ fn main() {
     }
     set_bar_wanted(52.0);
     let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
-    app2d::com_lateral();
     let Some(h) = create_main("MusicaJanela", &tr("Música"), proc_, if aq { 1145 } else { 1150 }, if aq { 735 } else { 760 }) else { std::process::exit(1) };
     if bar() > 0.0 {
         a().tb = 52.0;

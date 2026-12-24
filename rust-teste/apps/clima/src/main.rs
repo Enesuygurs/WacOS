@@ -639,7 +639,7 @@ fn paint_golden() {
         let dark = dark();
         let text_c = if dark { rgb(245, 245, 247, 1.0) } else { rgb(29, 29, 31, 1.0) };
         let gray = if dark { rgb(152, 152, 157, 1.0) } else { rgb(134, 134, 139, 1.0) };
-        app2d::lateral(rf(0.0, 0.0, sbg, sz.height));
+        fill(rf(0.0, 0.0, sbg, sz.height), sidebar_color(), 0.0);
         fill(rf(sbg - 0.5, 0.0, sbg, sz.height), if dark { rgb(0, 0, 0, 0.5) } else { rgb(0, 0, 0, 0.12) }, 0.0);
         let tb = rf(226.0, 8.0, 262.0, 44.0);
         glass_button(tb, dark, false);
@@ -1299,7 +1299,6 @@ fn main() {
     set_bar_wanted(52.0);
     set_bar_sempre(); // o Clima do macOS 15 também tem a barra unificada, com a busca na lateral
     let aq = !semaforo::leopard();
-    app2d::com_lateral();
     let Some(h) = create_main("ClimaJanela", &tr("Clima"), proc_, if aq { 1070 } else { 1080 }, if aq { 768 } else { 760 }) else { std::process::exit(1) };
     for i in 0..a().places.len() {
         fetch(i);

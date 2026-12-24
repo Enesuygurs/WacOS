@@ -34,8 +34,6 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::*;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -54,35 +52,17 @@ fn fabrica() -> Option<ID2D1Factory1> {
         crate::app2d::d2d().cast().ok()
     }
 }
-/// onde a swap chain aparece
-enum Saida {
-    /// num alvo do DirectComposition só dela
-    Direta {
-        dcomp: IDCompositionDevice,
-        #[allow(dead_code)]
-        target: IDCompositionTarget,
-        visual: IDCompositionVisual,
-    },
-    /// na mesma árvore do vidro (init_sobre_vidro), por baixo das janelas-filhas
-    SobreVidro(SpriteVisual),
-}
-impl Saida {
-    fn troca(&self, swap: &IDXGISwapChain1) -> Result<()> {
-        match self {
-            Saida::Direta { dcomp, visual, .. } => unsafe {
-                visual.SetContent(swap)?;
-                dcomp.Commit()
-            },
-            Saida::SobreVidro(folha) => folha.SetBrush(&pincel_da_swap(swap)?),
-        }
-    }
-}
 pub struct Gfx {
     d3d: ID3D11Device,
     pub d2d: ID2D1Factory1,
     pub dc: ID2D1DeviceContext,
     swap: IDXGISwapChain1,
-    saida: Saida,
+    #[allow(dead_code)]
+    dcomp: IDCompositionDevice,
+    #[allow(dead_code)]
+    target: IDCompositionTarget,
+    #[allow(dead_code)]
+    visual: IDCompositionVisual,
     backbuffer: Option<ID2D1Bitmap1>,
     janela: HWND,
     /// System 1: o alvo de verdade enquanto o quadro é desenhado à parte (tema::um_bit_comeca)
@@ -100,37 +80,6 @@ impl Gfx {
     }
 
     fn init_layer(hwnd: HWND, above_children: bool) -> Option<Gfx> {
-        Self::init_com(hwnd, |dxgi, swap| unsafe {
-            let dcomp: IDCompositionDevice = DCompositionCreateDevice(dxgi)?;
-            let target = dcomp.CreateTargetForHwnd(hwnd, above_children)?;
-            let visual = dcomp.CreateVisual()?;
-            visual.SetContent(swap)?;
-            target.SetRoot(&visual)?;
-            dcomp.Commit()?;
-            Ok(Saida::Direta { dcomp, target, visual })
-        })
-    }
-    /// O vidro (lateral_sequoia) e o desenho numa árvore só, por baixo das janelas-filhas: os apps com campo de texto do
-    /// Windows (app2d) não podem ter a swap chain por cima delas, e embaixo só cabe um alvo por janela
-    pub fn init_sobre_vidro(hwnd: HWND) -> Option<Gfx> {
-        Self::init_com(hwnd, |_, swap| {
-            let win = monta_vidro(hwnd, SIGMA_SEQUOIA)?;
-            let _ = win.root.SetIsVisible(false);
-            let comp = comp()?;
-            let folha = comp.CreateSpriteVisual()?;
-            folha.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-            folha.SetBrush(&pincel_da_swap(swap)?)?;
-            let tudo = comp.CreateContainerVisual()?;
-            tudo.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-            win.target.SetRoot(&tudo)?;
-            tudo.Children()?.InsertAtTop(&win.root)?;
-            tudo.Children()?.InsertAtTop(&folha)?;
-            est().wins.insert(hwnd.0 as isize, win);
-            Ok(Saida::SobreVidro(folha))
-        })
-    }
-
-    fn init_com(hwnd: HWND, saida: impl FnOnce(&IDXGIDevice, &IDXGISwapChain1) -> Result<Saida>) -> Option<Gfx> {
         unsafe {
             let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
             let mut d3d: Option<ID3D11Device> = None;
@@ -166,8 +115,13 @@ impl Gfx {
                 ..Default::default()
             };
             let swap = factory.CreateSwapChainForComposition(&d3d, &desc, None).ok()?;
-            let saida = saida(&dxgi, &swap).map_err(|e| log(&format!("tahoe: janela sem Composição ({:08X})", e.code().0 as u32))).ok()?;
-            let mut g = Gfx { d3d, d2d, dc, swap, saida, backbuffer: None, janela: hwnd, alvo_1bit: Default::default() };
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi).ok()?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, above_children).ok()?;
+            let visual = dcomp.CreateVisual().ok()?;
+            visual.SetContent(&swap).ok()?;
+            target.SetRoot(&visual).ok()?;
+            dcomp.Commit().ok()?;
+            let mut g = Gfx { d3d, d2d, dc, swap, dcomp, target, visual, backbuffer: None, janela: hwnd, alvo_1bit: Default::default() };
             g.bind();
             Some(g)
         }
@@ -211,7 +165,8 @@ impl Gfx {
                     desc.Width = w;
                     desc.Height = h;
                     let s = factory.CreateSwapChainForComposition(&self.d3d, &desc, None).ok()?;
-                    self.saida.troca(&s).ok()?;
+                    self.visual.SetContent(&s).ok()?;
+                    self.dcomp.Commit().ok()?;
                     Some(s)
                 })();
                 if let Some(s) = nova {
@@ -257,12 +212,8 @@ impl Gfx {
         }
     }
     pub fn valido(&self) -> bool {
-        let composta = match &self.saida {
-            Saida::Direta { dcomp, .. } => unsafe { dcomp.CheckDeviceState().is_ok_and(|v| v.as_bool()) },
-            Saida::SobreVidro(_) => true,
-        };
-        self.backbuffer.is_some() && composta && unsafe {
-            self.d3d.GetDeviceRemovedReason().is_ok()
+        self.backbuffer.is_some() && unsafe {
+            self.dcomp.CheckDeviceState().is_ok_and(|v| v.as_bool()) && self.d3d.GetDeviceRemovedReason().is_ok()
         }
     }
     /// pré-multiplicado
@@ -339,17 +290,12 @@ struct Win {
     root: ContainerVisual,
     geo: CompositionRoundedRectangleGeometry,
     tint: CompositionColorBrush,
-    blur: SpriteVisual,
-    /// o que lateral_sequoia aplicou por último: o recorte (px), o raio (px) e o tema escuro
-    lateral: Option<([i32; 4], i32, bool)>,
 }
 #[derive(Default)]
 struct Est {
     dq: Option<DispatcherQueueController>,
     comp: Option<Compositor>,
     wins: HashMap<isize, Win>,
-    /// janelas em que a barra lateral de vidro falhou: não tenta de novo a cada quadro
-    sem_vidro: Vec<isize>,
     dark: bool,
     log: Option<fn(&str)>,
 }
@@ -383,8 +329,8 @@ fn dwm(h: HWND, tahoe: bool) {
         let _ = DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY, &pol as *const _ as *const _, 4);
     }
 }
-/// fundo da janela desfocado (`sigma`; 16 no Tahoe) e com a cor reforçada (1,65), como no Shell; sem o efeito, o fundo puro
-fn frost(comp: &Compositor, sigma: f32) -> Result<CompositionBrush> {
+/// fundo da janela desfocado (16) e com a cor reforçada (1,65), como no Shell; sem o efeito, o fundo puro
+fn frost(comp: &Compositor) -> Result<CompositionBrush> {
     let r = (|| -> Result<CompositionBrush> {
         let src: IGraphicsEffectSource = CompositionEffectSourceParameter::Create(&HSTRING::from("fundo"))?.cast()?;
         let blur: IGraphicsEffect = Fx {
@@ -392,7 +338,7 @@ fn frost(comp: &Compositor, sigma: f32) -> Result<CompositionBrush> {
             id: CLSID_D2D1GaussianBlur,
             src,
             props: vec![
-                (D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, PropertyValue::CreateSingle(sigma)?),
+                (D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, PropertyValue::CreateSingle(16.0)?),
                 (D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?),
                 (D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32)?),
             ],
@@ -429,139 +375,43 @@ fn comp() -> Result<Compositor> {
     e.comp = Some(c.clone());
     Ok(c)
 }
-fn pincel_da_swap(swap: &IDXGISwapChain1) -> Result<CompositionSurfaceBrush> {
-    let comp = comp()?;
-    let ci: ICompositorInterop = comp.cast()?;
-    let b = comp.CreateSurfaceBrushWithSurface(&unsafe { ci.CreateCompositionSurfaceForSwapChain(swap)? })?;
-    // no meio de um redimensionamento o quadro velho fica preso no canto de cima, sem esticar
-    b.SetStretch(CompositionStretch::None)?;
-    b.SetHorizontalAlignmentRatio(0.0)?;
-    b.SetVerticalAlignmentRatio(0.0)?;
-    Ok(b)
-}
-/// o vidro da janela (desfoque + tinta, recortados), por baixo das janelas-filhas e do desenho
-fn monta_vidro(h: HWND, sigma: f32) -> Result<Win> {
-    let comp = comp()?;
-    let interop: ICompositorDesktopInterop = comp.cast()?;
-    // por baixo (isTopmost false): a swap chain do D2D fica por cima, no alvo do DirectComposition
-    let target = unsafe { interop.CreateDesktopWindowTarget(h, false)? };
-    let root = comp.CreateContainerVisual()?;
-    root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-    let blur = comp.CreateSpriteVisual()?;
-    blur.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-    blur.SetBrush(&frost(&comp, sigma)?)?;
-    let tint_v = comp.CreateSpriteVisual()?;
-    tint_v.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
-    let tint = comp.CreateColorBrush()?;
-    tint_v.SetBrush(&tint)?;
-    root.Children()?.InsertAtTop(&blur)?;
-    root.Children()?.InsertAtTop(&tint_v)?;
-    let geo = comp.CreateRoundedRectangleGeometry()?;
-    root.SetClip(&comp.CreateGeometricClipWithGeometry(&geo)?)?;
-    target.SetRoot(&root)?;
-    Ok(Win { target, root, geo, tint, blur, lateral: None })
-}
-
-// ---- Sequoia: a barra lateral de vidro
-/// o desfoque do material da barra lateral do macOS 15
-const SIGMA_SEQUOIA: f32 = 30.0;
-/// a janela tem a barra lateral de vidro no Sequoia? No Windows 11 quem desenha é o acrílico do DWM; o Windows 10 não tem
-/// esse acrílico (DWMWA_SYSTEMBACKDROP_TYPE) e a lateral ficava de uma cor só
-pub fn lateral_de_vidro() -> bool {
-    !crate::squircle::win11() && crate::tema::sequoia() && !crate::semaforo::system1() && !crate::app2d::modo_foto()
-}
-fn tinta_lateral(h: HWND, ativa: bool) {
-    let Some(w) = est().wins.get(&(h.0 as isize)) else { return };
-    let Some((_, _, dark)) = w.lateral else { return };
-    // como no macOS: só a janela ativa tem a lateral translúcida; nas outras ela fica chapada
-    let vidro = ativa && crate::ajustes::setting("reduzir_transparencia", "0") != "1";
-    let _ = w.blur.SetIsVisible(vidro);
-    let _ = w.tint.SetColor(ucol(match (dark, vidro) {
-        (true, true) => col(0.17, 0.17, 0.175, 0.68),
-        (true, false) => col(0.157, 0.157, 0.165, 1.0),
-        (false, true) => col(0.94, 0.94, 0.945, 0.72),
-        (false, false) => col(0.93, 0.93, 0.94, 1.0),
-    }));
-}
-unsafe extern "system" fn lateral_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, id: usize, _: usize) -> LRESULT {
-    if m == WM_NCACTIVATE {
-        tinta_lateral(h, w.0 != 0);
-    } else if m == WM_NCDESTROY {
-        est().wins.remove(&(h.0 as isize));
-        let _ = RemoveWindowSubclass(h, Some(lateral_sub), id);
-    }
-    DefSubclassProc(h, m, w, l)
-}
-/// O vidro da barra lateral do Sequoia no retângulo `r` (DIPs), com os cantos da esquerda no raio da janela. Chamar a cada
-/// desenho: só mexe no que mudou. Devolve false sem o vidro (outro tema, Windows 11, sem a Composição): quem chama pinta
-/// a cor chapada. Com true, o desenho tem de ficar transparente em `r` e opaco no resto.
-pub fn lateral_sequoia(h: HWND, r: RectF, raio: f32, dark: bool) -> bool {
-    let k = h.0 as isize;
-    if !lateral_de_vidro() || r.right <= r.left || r.bottom <= r.top {
-        if let Some(w) = est().wins.get_mut(&k).filter(|w| w.lateral.is_some()) {
-            let _ = w.root.SetIsVisible(false);
-            w.lateral = None;
-        }
-        return false;
-    }
-    if est().sem_vidro.contains(&k) {
-        return false;
-    }
-    if !est().wins.contains_key(&k) {
-        match monta_vidro(h, SIGMA_SEQUOIA) {
-            Ok(w) => {
-                est().wins.insert(k, w);
-            }
-            Err(e) => {
-                log(&format!("tahoe: vidro da lateral indisponível ({:08X})", e.code().0 as u32));
-                est().sem_vidro.push(k);
-                return false;
-            }
-        }
-    }
-    let Some(w) = est().wins.get_mut(&k) else { return false };
-    let s = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
-    let px = [(r.left * s).round() as i32, (r.top * s).round() as i32, (r.right * s).round() as i32, (r.bottom * s).round() as i32];
-    let agora = (px, (raio * s).round() as i32, dark);
-    if w.lateral == Some(agora) {
-        return true;
-    }
-    let novo = w.lateral.is_none();
-    w.lateral = Some(agora);
-    // os cantos da direita ficam por baixo do conteúdo opaco
-    let folga = agora.1 as f32 + 1.0;
-    let _ = w.geo.SetOffset(Vector2 { X: px[0] as f32, Y: px[1] as f32 });
-    let _ = w.geo.SetSize(Vector2 { X: (px[2] - px[0]) as f32 + folga, Y: (px[3] - px[1]) as f32 });
-    let _ = w.geo.SetCornerRadius(Vector2 { X: agora.1 as f32, Y: agora.1 as f32 });
-    if novo {
-        crate::vidro::pede_fundo(h);
-        let _ = w.root.SetIsVisible(true);
-        unsafe {
-            let _ = SetWindowSubclass(h, Some(lateral_sub), 0x4C53, 0);
-        }
-    }
-    tinta_lateral(h, unsafe { GetActiveWindow() } == h);
-    true
-}
 /// janela de cantos grandes com o vidro da Composição (ou de volta ao DWM)
 pub fn frame(h: HWND, on: bool) {
     let k = h.0 as isize;
     if !on {
-        if let Some(w) = est().wins.get_mut(&k) {
-            w.lateral = None;
+        if let Some(w) = est().wins.get(&k) {
             let _ = w.root.SetIsVisible(false);
         }
         dwm(h, false);
         return;
     }
     dwm(h, true);
-    if let Some(w) = est().wins.get_mut(&k) {
-        w.lateral = None;
-        let _ = w.blur.SetIsVisible(true);
+    if let Some(w) = est().wins.get(&k) {
         let _ = w.root.SetIsVisible(true);
         return;
     }
-    match monta_vidro(h, 16.0) {
+    let r = (|| -> Result<Win> {
+        let comp = comp()?;
+        let interop: ICompositorDesktopInterop = comp.cast()?;
+        // por baixo (isTopmost false): a swap chain do D2D fica por cima, no alvo do DirectComposition
+        let target = unsafe { interop.CreateDesktopWindowTarget(h, false)? };
+        let root = comp.CreateContainerVisual()?;
+        root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        let blur = comp.CreateSpriteVisual()?;
+        blur.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        blur.SetBrush(&frost(&comp)?)?;
+        let tint_v = comp.CreateSpriteVisual()?;
+        tint_v.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+        let tint = comp.CreateColorBrush()?;
+        tint_v.SetBrush(&tint)?;
+        root.Children()?.InsertAtTop(&blur)?;
+        root.Children()?.InsertAtTop(&tint_v)?;
+        let geo = comp.CreateRoundedRectangleGeometry()?;
+        root.SetClip(&comp.CreateGeometricClipWithGeometry(&geo)?)?;
+        target.SetRoot(&root)?;
+        Ok(Win { target, root, geo, tint })
+    })();
+    match r {
         Ok(w) => {
             est().wins.insert(k, w);
             let dark = est().dark;
@@ -569,10 +419,6 @@ pub fn frame(h: HWND, on: bool) {
         }
         Err(e) => log(&format!("tahoe: vidro indisponível ({:08X})", e.code().0 as u32)),
     }
-}
-/// joga fora o vidro da janela (a Composição vai ser refeita)
-pub fn solta(h: HWND) {
-    est().wins.remove(&(h.0 as isize));
 }
 pub fn is_dark_theme() -> bool {
     est().dark
