@@ -3691,9 +3691,7 @@ fn context_menu(i: usize) {
         m.push(mi(&tr("Mostrar Todas as Janelas"), 13));
         m.push(mi(&tr("Ocultar"), 14));
         if !a.finder {
-            // com o Alt (o Option do Mac) segurado, o item vira o Forçar Encerrar
-            let forcar = unsafe { comum::windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x12) } < 0;
-            m.push(if forcar { mi(&tr("Forçar Encerrar"), 25) } else { mi(&tr("Encerrar"), 15) });
+            m.push(mi(&tr("Encerrar"), 15));
         }
     } else {
         m.push(mi(&tr("Abrir"), 16));
@@ -3730,7 +3728,6 @@ fn context_menu(i: usize) {
         13 => missioncontrol::toggle_app(&apps::expose_id_of(&ap.id, &ap.exe), &ap.name), // como no Mac: o Exposé do app
         14 => apps::hide(ap),
         15 => apps::quit(ap),
-        25 => apps::force_quit(ap),
         16 => {
             apps::launch(ap, "");
             update();

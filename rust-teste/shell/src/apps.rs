@@ -2879,99 +2879,8 @@ pub fn hide(a: &mut App) {
         log!("dock: {} oculto ({} janelas)", a.name, hs.len());
     }
 }
-/// Encerrar, como no Mac: pede para fechar e o app pode perguntar se salva. Quem fecha as janelas mas continua na
-/// bandeja é encerrado depois; com alguma janela ainda aberta (a pergunta de salvar), ninguém mexe nele
+/// Encerrar = como o "Finalizar tarefa": mata os processos das janelas do app na hora
 pub fn quit(a: &mut App) {
-    let hs: Vec<isize> = a.wins.iter().map(|w| w.hwnd.0 as isize).collect();
-    let pids = processos_do_app(a);
-    for &h in &hs {
-        unsafe {
-            let _ = PostMessageW(HWND(h as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-    }
-    log!("dock: pedido para encerrar {} ({} janelas)", a.name, hs.len());
-    // abertos já aqui: um pid que o Windows desse depois a outro programa não seria confundido
-    let procs: Vec<(u32, isize)> = pids.iter().filter_map(|&p| unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, p) }.ok().map(|h| (p, h.0 as isize))).collect();
-    if procs.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        let mut sem_janela = 0;
-        // até 1 min para a pessoa responder; 5 s seguidos sem janela nenhuma: sobrou só o processo
-        for _ in 0..60 {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            // a janela de um app da Loja é do ApplicationFrameHost, não do processo dele: as próprias janelas contam também
-            let aberta = hs.iter().any(|&h| unsafe { IsWindowVisible(HWND(h as *mut _)).as_bool() }) || procs.iter().any(|&(p, _)| tem_janela_visivel(p));
-            sem_janela = if aberta { 0 } else { sem_janela + 1 };
-            if sem_janela == 5 {
-                break;
-            }
-        }
-        for (p, h) in procs {
-            unsafe {
-                let h = HANDLE(h as *mut c_void);
-                if sem_janela == 5 && !em_segundo_plano(p) && WaitForSingleObject(h, 0) == WAIT_TIMEOUT {
-                    let _ = TerminateProcess(h, 0);
-                }
-                let _ = CloseHandle(h);
-            }
-        }
-    });
-}
-/// um app nosso que fechou a janela mas ainda trabalha e pediu para ficar (o Relógio com um timer contando)
-fn em_segundo_plano(pid: u32) -> bool {
-    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
-        let f = &mut *(l.0 as *mut (u32, bool));
-        let mut p = 0;
-        GetWindowThreadProcessId(h, Some(&mut p));
-        if p == f.0 && !GetPropW(h, w!("WacOSSegundoPlano")).0.is_null() {
-            f.1 = true;
-            return FALSE;
-        }
-        TRUE
-    }
-    let mut f = (pid, false);
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut _ as isize));
-    }
-    f.1
-}
-fn tem_janela_visivel(pid: u32) -> bool {
-    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
-        let f = &mut *(l.0 as *mut (u32, bool));
-        let mut p = 0;
-        GetWindowThreadProcessId(h, Some(&mut p));
-        let mut r = RECT::default();
-        if p == f.0 && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
-            f.1 = true;
-            return FALSE;
-        }
-        TRUE
-    }
-    let mut f = (pid, false);
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut _ as isize));
-    }
-    f.1
-}
-/// Forçar Encerrar: mata os processos das janelas do app na hora, sem salvar nada
-pub fn force_quit(a: &mut App) {
-    let pids = processos_do_app(a);
-    if pids.is_empty() {
-        return quit(a); // Explorador, Finder e o próprio Shell só fecham as janelas
-    }
-    for &pid in &pids {
-        unsafe {
-            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
-                let _ = TerminateProcess(h, 1);
-                let _ = CloseHandle(h);
-            }
-        }
-    }
-    log!("dock: encerrado à força {} ({} processos)", a.name, pids.len());
-}
-/// os processos das janelas do app; ficam de fora o Finder, o Explorador e o próprio Shell
-fn processos_do_app(a: &App) -> Vec<u32> {
     let mut pids: Vec<u32> = Vec::new();
     unsafe {
         for w_ in &a.wins {
@@ -2998,14 +2907,21 @@ fn processos_do_app(a: &App) -> Vec<u32> {
                 pid = f.1;
             }
             if a.finder || pid == 0 || pid == GetCurrentProcessId() || exe == "explorer" || exe == "shell" || exe == "sequoiashell" {
+                let _ = PostMessageW(w_.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 continue;
             }
             if !pids.contains(&pid) {
                 pids.push(pid);
             }
         }
+        for &pid in &pids {
+            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(h, 1);
+                let _ = CloseHandle(h);
+            }
+        }
     }
-    pids
+    log!("dock: encerrado {} ({} processos)", a.name, pids.len());
 }
 pub fn set_pinned(id: &str, pin: bool) {
     if let Some(a) = find_by_id(id) {
